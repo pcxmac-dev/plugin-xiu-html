@@ -52,9 +52,11 @@ impl StyleMap {
     }
 }
 
-/// The style sheets of one document and what styling it needs: the UA sheet, the user's
-/// and the author's sheets, the presentational hints, and the media.
+/// The style sheets of one document and what styling it needs: the UA sheet (the built-in
+/// one, and any the caller adds), the user's and the author's sheets, the presentational
+/// hints, and the media.
 pub struct Stylist {
+    user_agent: Vec<Arc<StyleSheet>>,
     user: Vec<Arc<StyleSheet>>,
     author: Vec<Arc<StyleSheet>>,
     hints: Box<dyn PresentationalHints>,
@@ -65,6 +67,7 @@ impl Stylist {
     /// A stylist with the UA style sheet and the HTML standard's presentational hints.
     pub fn new(media: MediaContext) -> Stylist {
         Stylist {
+            user_agent: Vec::new(),
             user: Vec::new(),
             author: Vec::new(),
             hints: Box::new(HtmlPresentationalHints),
@@ -73,11 +76,13 @@ impl Stylist {
     }
 
     /// Adds a style sheet in its origin's place, after those of its origin already added
-    /// (document order for the author's).
+    /// (document order for the author's; a UA sheet after the built-in one, Standardized
+    /// HTML's for example).
     pub fn add_stylesheet(&mut self, sheet: Arc<StyleSheet>) {
         match sheet.origin {
             Origin::Author => self.author.push(sheet),
-            Origin::User | Origin::UserAgent => self.user.push(sheet),
+            Origin::User => self.user.push(sheet),
+            Origin::UserAgent => self.user_agent.push(sheet),
         }
     }
 
@@ -107,6 +112,7 @@ impl Stylist {
         if quirks_mode == QuirksMode::Quirks {
             sheets.push((quirks_stylesheet(), Origin::UserAgent));
         }
+        sheets.extend(self.user_agent.iter().map(|s| (s.as_ref(), Origin::UserAgent)));
         sheets.extend(self.user.iter().map(|s| (s.as_ref(), Origin::User)));
         let hints_position = sheets.len();
         sheets.extend(self.author.iter().map(|s| (s.as_ref(), Origin::Author)));
@@ -228,14 +234,13 @@ impl Cascade<'_> {
         }
         applicable.sort_by_key(|a| a.key);
 
-        // the winner of each longhand, and the custom properties in cascade order
+        // the winner of each longhand, and the custom properties this element declares, in
+        // cascade order
         let mut winners: Vec<Option<&PropertyDeclaration>> = vec![None; LonghandId::ALL.len()];
-        let mut custom: BTreeMap<String, Arc<Vec<crate::syntax::ComponentValue>>> = (*parent.custom).clone();
+        let mut declared: Vec<(&String, &Arc<Vec<crate::syntax::ComponentValue>>)> = Vec::new();
         for a in &applicable {
             match a.declaration {
-                PropertyDeclaration::Custom(name, value) => {
-                    custom.insert(name.clone(), value.clone());
-                }
+                PropertyDeclaration::Custom(name, value) => declared.push((name, value)),
                 declaration => {
                     if let Some(id) = declaration.id() {
                         winners[id.index()] = Some(declaration);
@@ -243,19 +248,34 @@ impl Cascade<'_> {
                 }
             }
         }
-        // custom properties referring to others are substituted once all are known;
-        // a cycle or a missing reference makes the property invalid (removed)
-        let names: Vec<String> = custom.keys().cloned().collect();
-        let snapshot = custom.clone();
-        for name in names {
-            let value = snapshot[&name].clone();
-            if crate::properties::contains_var(&value) {
-                match substitute_variables(&value, &snapshot, 1) {
-                    Some(resolved) => custom.insert(name, Arc::new(resolved)),
-                    None => custom.remove(&name),
-                };
+        // an element that declares none shares its parent's map (most elements: the map is
+        // not copied per element); one that does copies it, adds its own, and substitutes
+        // those that refer to others once all are known (a cycle or a missing reference
+        // makes the property invalid: removed). The parent's values are substituted already.
+        let custom = if declared.is_empty() {
+            parent.custom.clone()
+        } else {
+            let mut custom: BTreeMap<String, Arc<Vec<crate::syntax::ComponentValue>>> = (*parent.custom).clone();
+            for (name, value) in &declared {
+                custom.insert((*name).clone(), (*value).clone());
             }
-        }
+            let pending: Vec<String> = declared
+                .iter()
+                .filter(|(_, value)| crate::properties::contains_var(value))
+                .map(|(name, _)| (*name).clone())
+                .collect();
+            if !pending.is_empty() {
+                let snapshot = custom.clone();
+                for name in pending {
+                    let value = snapshot[&name].clone();
+                    match substitute_variables(&value, &snapshot, 1) {
+                        Some(resolved) => custom.insert(name, Arc::new(resolved)),
+                        None => custom.remove(&name),
+                    };
+                }
+            }
+            Arc::new(custom)
+        };
 
         let mut style = ComputedValues::initial();
         for &id in LonghandId::ALL {
@@ -263,7 +283,7 @@ impl Cascade<'_> {
                 style.copy_property(parent, id);
             }
         }
-        style.custom = Arc::new(custom);
+        style.custom = custom;
         let quirks_mode = self.doc.quirks_mode();
         let mut cx = ComputeContext {
             parent,
@@ -354,6 +374,52 @@ mod tests {
         assert_eq!(p.margin_top, ComputedLengthOrAuto::Length(ComputedLength::Px(16.0)));
         assert_eq!(styles.get(ids[3]).unwrap().font_style, FontStyle::Italic);
         assert_eq!(styles.get(ids[4]).unwrap().display, Display::None);
+    }
+
+    /// A caller's UA sheet ranks as the UA's: below the user's and the author's, and by
+    /// specificity against the built-in sheet (it was filed as the user's).
+    #[test]
+    fn a_callers_ua_sheet_is_the_user_agents() {
+        let (d, ids) = page(&[("div", &[])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800.0, 600.0));
+        stylist.add_stylesheet(Arc::new(StyleSheet::parse(
+            "* { display: inline; color: red !important }",
+            Origin::UserAgent,
+            None,
+            QuirksMode::NoQuirks,
+        )));
+        stylist.add_stylesheet(Arc::new(StyleSheet::parse(
+            "div { color: blue !important }",
+            Origin::User,
+            None,
+            QuirksMode::NoQuirks,
+        )));
+        let styles = stylist.style_document(&d);
+        let div = styles.get(ids[2]).unwrap();
+        // the built-in `div { display: block }` is more specific than `*`
+        assert_eq!(div.display, Display::Block);
+        // a UA !important outranks a user !important
+        assert_eq!(div.color, Rgba::new(255, 0, 0, 255));
+    }
+
+    /// Custom properties: shared with the parent when an element declares none, copied
+    /// and substituted when it does.
+    #[test]
+    fn custom_properties_are_shared_until_an_element_declares_one() {
+        let (d, ids) = page(&[("p", &[("style", "--b: var(--a) var(--a)")]), ("em", &[])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800.0, 600.0));
+        stylist.add_stylesheet(author("html { --a: 1px }"));
+        let styles = stylist.style_document(&d);
+        let (html, body, p, em) = (
+            styles.get(ids[0]).unwrap(),
+            styles.get(ids[1]).unwrap(),
+            styles.get(ids[2]).unwrap(),
+            styles.get(ids[3]).unwrap(),
+        );
+        assert!(Arc::ptr_eq(&html.custom, &body.custom) && Arc::ptr_eq(&body.custom, &em.custom));
+        assert!(!Arc::ptr_eq(&body.custom, &p.custom));
+        assert_eq!(p.custom.len(), 2);
+        assert!(!crate::properties::contains_var(&p.custom["--b"]));
     }
 
     #[test]

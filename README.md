@@ -19,8 +19,9 @@ surface yet (a node interface, declared needs, API tabs, residency): [T31](#plan
 In, for 0.1.0 ([T32](#plan): "document + base URL + viewport + resource resolver in"):
 
 - HTML from 2.0 to the Living Standard through one WHATWG parser; the DOCTYPE picks quirks, limited-quirks or
-  no-quirks mode ([D13](#plan)). Encoding sniffing (BOM, transport, the `<meta>` prescan) is complete; the tokenizer
-  and tree builder handle well-formed pages and are completed against html5lib-tests next.
+  no-quirks mode ([D13](#plan)). Encoding sniffing (BOM, transport, the `<meta>` prescan, and "change the encoding"
+  for a later `<meta>`) is complete; the tokenizer and tree builder handle well-formed pages, documents and fragments,
+  and are completed against html5lib-tests next.
 - CSS: syntax, selectors, the cascade (origins, importance, specificity, inheritance), custom properties and
   `var()`, `@media`, `@import`, the HTML standard's UA style sheet and its presentational hints. Properties: display,
   the box model, borders and their radii, colours, fonts, `text-align`, `white-space`, `visibility`, `opacity`.

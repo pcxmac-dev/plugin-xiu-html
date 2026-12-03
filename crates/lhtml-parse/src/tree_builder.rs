@@ -1,7 +1,10 @@
 //! Tree construction (HTML 13.2.6): tokens in, the `lhtml-dom` tree out.
 //!
 //! The interface is the standard's: [`InsertionMode`] with all of its modes, and a builder
-//! that takes one token at a time and tells the tokenizer when to switch state.
+//! that takes one token at a time and tells the tokenizer when to switch state; its hooks
+//! for the tokenizer (the adjusted current node, for CDATA sections) and for the parser
+//! ("change the encoding", for a `<meta>` past the prescan's 1,024 bytes); and the fragment
+//! case ([`TreeBuilder::new_fragment`], HTML 13.4, html5lib-tests' `#document-fragment`).
 //!
 //! The implementation in 0.1.0 is a stub for well-formed pages. It follows the standard
 //! for the modes a page passes through on its way to its body (initial, before html,
@@ -12,6 +15,8 @@
 //! `tbody` and `tr`. Not yet: the list of active formatting elements and the adoption agency
 //! (misnested `<b><i></b></i>`), foster parenting, the table, select, frameset and template
 //! modes, and the remaining foreign content rules. They come with the full algorithm (T32).
+//! The fragment case starts in the mode its context resets to and otherwise runs the same
+//! stub.
 
 use lhtml_dom::{Attribute, Doctype, Document, Element, Namespace, NodeId, QualName};
 
@@ -19,7 +24,8 @@ use crate::errors::{ParseError, ParseErrorCode, SourcePosition};
 use crate::quirks::{DoctypeInfo, quirks_mode_for_doctype, quirks_mode_without_doctype};
 use crate::tokenizer::{Tag, Token, TokenizerState};
 
-/// Every insertion mode of the standard (13.2.4.1).
+/// Every insertion mode of the Living Standard (13.2.4.1): 21, since it removed "in select"
+/// and "in select in table" (a `select`'s contents are parsed "in body").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InsertionMode {
     Initial,
@@ -37,14 +43,29 @@ pub enum InsertionMode {
     InTableBody,
     InRow,
     InCell,
-    InSelect,
-    InSelectInTable,
     InTemplate,
     AfterBody,
     InFrameset,
     AfterFrameset,
     AfterAfterBody,
     AfterAfterFrameset,
+}
+
+/// The tokenizer's first state for a fragment parsed in this context (HTML 13.4: RCDATA in
+/// `title` and `textarea`, RAWTEXT in `style`, `xmp`, `iframe`, `noembed` and `noframes`,
+/// script data in `script`, PLAINTEXT in `plaintext`, data elsewhere; `noscript` is data,
+/// since the scripting flag is off).
+pub fn fragment_tokenizer_state(context: &QualName) -> TokenizerState {
+    if context.ns != Namespace::Html {
+        return TokenizerState::Data;
+    }
+    match context.local.as_str() {
+        "title" | "textarea" => TokenizerState::RcData,
+        "style" | "xmp" | "iframe" | "noembed" | "noframes" => TokenizerState::RawText,
+        "script" => TokenizerState::ScriptData,
+        "plaintext" => TokenizerState::PlainText,
+        _ => TokenizerState::Data,
+    }
 }
 
 /// The deepest the tree builder nests elements: once this many elements are open, new
@@ -74,6 +95,10 @@ enum Scope {
 enum Step {
     Done,
     Reprocess(Token),
+    /// Reprocessed by the insertion mode's rules, not foreign content's (after a start tag
+    /// broke out of foreign content: in the fragment case the adjusted current node can
+    /// still be foreign).
+    ReprocessHtml(Token),
 }
 
 fn is_space(c: char) -> bool {
@@ -338,6 +363,10 @@ pub struct TreeBuilder {
     ignore_lf: bool,
     errors: Vec<ParseError>,
     position: SourcePosition,
+    /// The fragment case's context element (made in the document, never inserted).
+    context: Option<NodeId>,
+    /// The first encoding a `<meta>` asked for.
+    encoding_request: Option<&'static encoding_rs::Encoding>,
 }
 
 impl TreeBuilder {
@@ -356,7 +385,64 @@ impl TreeBuilder {
             ignore_lf: false,
             errors: Vec::new(),
             position: SourcePosition::default(),
+            context: None,
+            encoding_request: None,
         }
+    }
+
+    /// The fragment case (HTML 13.4, the fragment parsing algorithm's steps for the tree
+    /// builder): an `html` element as the document's root, the context element known but not
+    /// inserted, and the insertion mode reset from it. The fragment is the root's children
+    /// ([`TreeBuilder::fragment_root`]). The tokenizer's first state is the caller's
+    /// ([`fragment_tokenizer_state`]).
+    pub fn new_fragment(mut doc: Document, options: TreeBuilderOptions, context: QualName) -> TreeBuilder {
+        let local = context.local.clone();
+        let html_context = context.ns == Namespace::Html;
+        let context = doc.create_element(context, Vec::new());
+        let root = doc.create_element(QualName::html("html"), Vec::new());
+        doc.append_child(NodeId::DOCUMENT, root);
+        let mut builder = TreeBuilder::new(doc, options);
+        builder.open.push(root);
+        builder.context = Some(context);
+        if html_context && local == "template" {
+            builder.template_modes.push(InsertionMode::InTemplate);
+        }
+        // "reset the insertion mode appropriately" with the context as its last node
+        builder.mode = match (html_context, local.as_str()) {
+            (true, "template") => InsertionMode::InTemplate,
+            (true, "frameset") => InsertionMode::InFrameset,
+            (true, "html") => InsertionMode::BeforeHead,
+            _ => InsertionMode::InBody,
+        };
+        builder
+    }
+
+    /// The fragment's parent: the root `html` element, in the fragment case.
+    pub fn fragment_root(&self) -> Option<NodeId> {
+        self.context.and_then(|_| self.open.first().copied())
+    }
+
+    /// The adjusted current node: the context element in the fragment case while only the
+    /// root is open, the current node otherwise.
+    fn adjusted_current(&self) -> Option<NodeId> {
+        match self.context {
+            Some(context) if self.open.len() == 1 => Some(context),
+            _ => self.current(),
+        }
+    }
+
+    /// The tokenizer's CDATA hook (13.2.5.42): whether there is an adjusted current node and
+    /// it is not an element in the HTML namespace.
+    pub fn adjusted_current_node_is_foreign(&self) -> bool {
+        self.adjusted_current()
+            .and_then(|node| self.doc.element(node))
+            .is_some_and(|e| e.name.ns != Namespace::Html)
+    }
+
+    /// The first encoding a `<meta>` asked for ("change the encoding", 13.2.6.4.4): the
+    /// parser changes to it while its confidence is tentative.
+    pub fn encoding_request(&self) -> Option<&'static encoding_rs::Encoding> {
+        self.encoding_request
     }
 
     /// The current insertion mode.
@@ -384,16 +470,23 @@ impl TreeBuilder {
             }
         }
         let mut switch = None;
-        let mut next = Some(token);
+        let mut next = Some((token, false));
         // a token is reprocessed a handful of times at most; the bound keeps a stub's
         // mistake from hanging a page
         for _ in 0..32 {
-            let Some(token) = next.take() else {
+            let Some((token, html)) = next.take() else {
                 break;
             };
-            if let Step::Reprocess(token) = self.dispatch(token, &mut switch) {
-                next = Some(token);
-            }
+            let step = if html {
+                self.by_mode(token, &mut switch)
+            } else {
+                self.dispatch(token, &mut switch)
+            };
+            next = match step {
+                Step::Done => None,
+                Step::Reprocess(token) => Some((token, false)),
+                Step::ReprocessHtml(token) => Some((token, true)),
+            };
         }
         switch
     }
@@ -409,6 +502,11 @@ impl TreeBuilder {
         if self.use_foreign_rules(&token) {
             return self.foreign_content(token);
         }
+        self.by_mode(token, switch)
+    }
+
+    /// The current insertion mode's rules.
+    fn by_mode(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
         match self.mode {
             InsertionMode::Initial => self.initial(token),
             InsertionMode::BeforeHtml => self.before_html(token),
@@ -425,7 +523,7 @@ impl TreeBuilder {
     }
 
     fn use_foreign_rules(&self, token: &Token) -> bool {
-        let Some(element) = self.current().and_then(|c| self.doc.element(c)) else {
+        let Some(element) = self.adjusted_current().and_then(|c| self.doc.element(c)) else {
             return false;
         };
         let local = element.name.local.as_str();
@@ -765,7 +863,17 @@ impl TreeBuilder {
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
             Token::StartTag(tag) => match tag.name.as_str() {
                 "html" => return self.in_body(Token::StartTag(tag), switch),
-                "base" | "basefont" | "bgsound" | "link" | "meta" => self.insert_void(tag),
+                "base" | "basefont" | "bgsound" | "link" => self.insert_void(tag),
+                "meta" => {
+                    if self.encoding_request.is_none() {
+                        self.encoding_request = crate::encoding::meta_element_encoding(
+                            tag.attr("charset"),
+                            tag.attr("http-equiv"),
+                            tag.attr("content"),
+                        );
+                    }
+                    self.insert_void(tag);
+                }
                 "title" => self.raw_text_element(tag, TokenizerState::RcData, switch),
                 "noscript" => {
                     // the scripting flag is off (crate::SCRIPTING): its contents are markup
@@ -971,10 +1079,15 @@ impl TreeBuilder {
     fn in_body(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
         match token {
             Token::Characters(text) => {
+                // U+0000 is a parse error and ignored here (the tokenizer emitted it)
+                if text.contains('\0') {
+                    self.error("U+0000 in body");
+                }
+                let text = text.replace('\0', "");
                 if !text.chars().all(is_space) {
                     self.frameset_ok = false;
                 }
-                self.insert_text(&text.replace('\0', ""));
+                self.insert_text(&text);
             }
             Token::Comment(text) => self.insert_comment(text, None),
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
@@ -1313,11 +1426,11 @@ impl TreeBuilder {
                     }
                     self.open.pop();
                 }
-                return Step::Reprocess(Token::StartTag(tag));
+                return Step::ReprocessHtml(Token::StartTag(tag));
             }
             Token::StartTag(tag) => {
                 let ns = self
-                    .current()
+                    .adjusted_current()
                     .and_then(|c| self.doc.element(c))
                     .map_or(Namespace::Html, |e| e.name.ns);
                 let local = if ns == Namespace::Svg {

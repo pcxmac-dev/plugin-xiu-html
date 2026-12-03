@@ -26,11 +26,14 @@
 //!
 //! The interfaces are the standard's: every tokenizer state ([`tokenizer::TokenizerState`]),
 //! every insertion mode ([`tree_builder::InsertionMode`]) and every named parse error
-//! ([`ParseErrorCode`]). Encoding sniffing and the quirks-mode choice are implemented. The
-//! tokenizer and tree builder are a working stub for well-formed pages (implied `html`,
+//! ([`ParseErrorCode`]); documents ([`parse`]) and fragments ([`parse_fragment`], for
+//! html5lib-tests' `#document-fragment` cases). Encoding sniffing, "change the encoding"
+//! for a `<meta>` the prescan did not reach, and the quirks-mode choice are implemented.
+//! The tokenizer and tree builder are a working stub for well-formed pages (implied `html`,
 //! `head`, `body` and `tbody`, `p` and list items closed as the standard closes them, raw
-//! text elements, SVG and MathML namespaces, a small character reference table); the full
-//! algorithms, checked against html5lib-tests, are the next step (O14, T32).
+//! text elements, SVG and MathML namespaces and their CDATA sections, a small character
+//! reference table); the full algorithms, checked against html5lib-tests, are the next step
+//! (O14, T32).
 
 #![forbid(unsafe_code)]
 
@@ -44,14 +47,14 @@ pub mod tree_builder;
 
 pub use encoding::{Confidence, EncodingDecision, EncodingSniffer, EncodingSource, WhatwgSniffer};
 pub use errors::{ParseError, ParseErrorCode, SourcePosition};
-pub use lhtml_dom::{Document, QuirksMode};
+pub use lhtml_dom::{Document, NodeId, QualName, QuirksMode};
 pub use tree_builder::MAX_TREE_DEPTH;
 
 use encoding_rs::Encoding;
 use url::Url;
 
 use crate::tokenizer::{Token, Tokenizer};
-use crate::tree_builder::{TreeBuilder, TreeBuilderOptions};
+use crate::tree_builder::{TreeBuilder, TreeBuilderOptions, fragment_tokenizer_state};
 
 /// The parser's scripting flag. plugin-xiu-html has no script engine (D13), so it is always
 /// off: `<noscript>` is parsed as markup and rendered, `<script>` is kept as text.
@@ -108,6 +111,10 @@ pub fn parse_document(bytes: &[u8], content_type: &str, base_url: Url) -> Docume
 }
 
 /// Parses a document's bytes, keeping the parse errors and the encoding decision.
+///
+/// When the encoding was a guess (the prescan's or the default: a tentative confidence) and
+/// a `<meta>` the prescan did not reach names another, the standard's "change the encoding"
+/// applies: the bytes are parsed again with that encoding, now certain.
 pub fn parse(bytes: &[u8], content_type: &str, base_url: Url, options: &ParseOptions) -> Parsed {
     let transport = encoding::charset_from_content_type(content_type);
     let sniffer = WhatwgSniffer {
@@ -116,26 +123,88 @@ pub fn parse(bytes: &[u8], content_type: &str, base_url: Url, options: &ParseOpt
     };
     let decision = sniffer.sniff(bytes, transport.as_deref());
     let text = input::decode(bytes, decision.encoding);
-    let mut parsed = parse_text(&text, base_url, options);
+    let (mut parsed, request) = parse_text(&text, base_url.clone(), options);
     parsed.encoding = decision.encoding;
     parsed.confidence = decision.confidence;
-    parsed.document.set_encoding(decision.encoding.name());
+    let utf16 = decision.encoding == encoding_rs::UTF_16BE || decision.encoding == encoding_rs::UTF_16LE;
+    if decision.confidence == Confidence::Tentative && !utf16 {
+        match request {
+            Some(new) if new != decision.encoding => {
+                let text = input::decode(bytes, new);
+                parsed = parse_text(&text, base_url, options).0;
+                parsed.encoding = new;
+                parsed.confidence = Confidence::Certain;
+            }
+            // the same encoding: now certain
+            Some(_) => parsed.confidence = Confidence::Certain,
+            None => {}
+        }
+    }
+    let name = parsed.encoding.name();
+    parsed.document.set_encoding(name);
     parsed
 }
 
 /// Parses text that is already decoded (the encoding is then irrelevant).
 pub fn parse_str(text: &str, base_url: Url, options: &ParseOptions) -> Parsed {
-    parse_text(text, base_url, options)
+    parse_text(text, base_url, options).0
 }
 
-fn parse_text(text: &str, base_url: Url, options: &ParseOptions) -> Parsed {
-    let preprocessed = input::preprocess(text);
-    let mut tokenizer = Tokenizer::new(&preprocessed);
+/// A parsed fragment ([`parse_fragment`]).
+#[derive(Clone, Debug)]
+pub struct ParsedFragment {
+    /// The document the fragment was parsed into: its root `html` element holds the
+    /// fragment.
+    pub document: Document,
+    /// The fragment's parent (the fragment is its children).
+    pub root: NodeId,
+    pub errors: Vec<ParseError>,
+    pub errors_dropped: usize,
+}
+
+/// Parses text as the contents of a `context` element (the HTML fragment parsing
+/// algorithm, 13.4; html5lib-tests' `#document-fragment` cases): the tokenizer starts in
+/// the context's state (RCDATA in `title`, RAWTEXT in `style`, ...), the insertion mode is
+/// reset from it, and the result is the root element's children. The context is an element
+/// of no document, in no quirks mode, outside any `form`.
+pub fn parse_fragment(context: QualName, text: &str, base_url: Url, options: &ParseOptions) -> ParsedFragment {
+    let state = fragment_tokenizer_state(&context);
     let builder_options = TreeBuilderOptions {
         iframe_srcdoc: options.iframe_srcdoc,
     };
-    let mut builder = TreeBuilder::new(Document::new(base_url), builder_options);
+    let builder = TreeBuilder::new_fragment(Document::new(base_url), builder_options, context);
+    let root = builder.fragment_root().unwrap_or(NodeId::DOCUMENT);
+    let (parsed, _) = run(builder, text, state, options);
+    ParsedFragment {
+        document: parsed.document,
+        root,
+        errors: parsed.errors,
+        errors_dropped: parsed.errors_dropped,
+    }
+}
+
+/// A document from text, and the encoding a `<meta>` asked for.
+fn parse_text(text: &str, base_url: Url, options: &ParseOptions) -> (Parsed, Option<&'static Encoding>) {
+    let builder_options = TreeBuilderOptions {
+        iframe_srcdoc: options.iframe_srcdoc,
+    };
+    let builder = TreeBuilder::new(Document::new(base_url), builder_options);
+    run(builder, text, tokenizer::TokenizerState::Data, options)
+}
+
+/// The tokenizer feeding the tree builder, one token at a time, each answer (a state, the
+/// CDATA hook) applied before the next token is read.
+fn run(
+    mut builder: TreeBuilder,
+    text: &str,
+    state: tokenizer::TokenizerState,
+    options: &ParseOptions,
+) -> (Parsed, Option<&'static Encoding>) {
+    let preprocessed = input::preprocess(text);
+    let mut tokenizer = Tokenizer::new(&preprocessed);
+    tokenizer.set_state(state);
     loop {
+        tokenizer.set_cdata_allowed(builder.adjusted_current_node_is_foreign());
         let token = tokenizer.next_token();
         let at_end = token == Token::Eof;
         if let Some(state) = builder.process(token, tokenizer.position()) {
@@ -145,19 +214,21 @@ fn parse_text(text: &str, base_url: Url, options: &ParseOptions) -> Parsed {
             break;
         }
     }
+    let request = builder.encoding_request();
     let (document, mut errors) = builder.finish();
     let mut all = tokenizer.take_errors();
     all.append(&mut errors);
     all.sort_by_key(|e| e.position);
     let errors_dropped = all.len().saturating_sub(options.max_errors);
     all.truncate(options.max_errors);
-    Parsed {
+    let parsed = Parsed {
         document,
         errors: all,
         errors_dropped,
         encoding: encoding_rs::UTF_8,
         confidence: Confidence::Irrelevant,
-    }
+    };
+    (parsed, request)
 }
 
 #[cfg(test)]
@@ -215,9 +286,12 @@ mod tests {
             &ParseOptions::default(),
         );
         assert_eq!(parsed.encoding, encoding_rs::UTF_8);
-        assert_eq!(parsed.confidence, Confidence::Tentative);
+        // the prescan's guess, then confirmed by the tree builder's meta: certain
+        assert_eq!(parsed.confidence, Confidence::Certain);
         let body = parsed.document.body().unwrap();
         assert_eq!(parsed.document.text_content(body), "caf\u{e9}");
+        let guessed = parse(b"<p>x", "text/html", url(), &ParseOptions::default());
+        assert_eq!(guessed.confidence, Confidence::Tentative);
     }
 
     #[test]
@@ -237,6 +311,91 @@ mod tests {
         );
         assert_eq!(doc.base_url().as_str(), "https://example.org/dir/");
         assert_eq!(doc.url().as_str(), "file:///page.html");
+    }
+
+    /// A `<meta charset>` past the prescan's 1,024 bytes changes a guessed encoding: the
+    /// page is parsed again with it, now certain.
+    #[test]
+    fn a_late_meta_changes_a_guessed_encoding() {
+        let mut page = format!("<title>{}</title>", "x".repeat(1100)).into_bytes();
+        page.extend_from_slice("<meta charset=\"utf-8\"><p>caf\u{e9}".as_bytes());
+        let parsed = parse(&page, "text/html", url(), &ParseOptions::default());
+        assert_eq!(parsed.encoding, encoding_rs::UTF_8);
+        assert_eq!(parsed.confidence, Confidence::Certain);
+        let body = parsed.document.body().unwrap();
+        assert_eq!(parsed.document.text_content(body), "caf\u{e9}");
+        // the transport's charset is certain: the meta changes nothing
+        let parsed = parse(
+            &page,
+            "text/html; charset=windows-1252",
+            url(),
+            &ParseOptions::default(),
+        );
+        assert_eq!(parsed.encoding, encoding_rs::WINDOWS_1252);
+        let body = parsed.document.body().unwrap();
+        assert_eq!(parsed.document.text_content(body), "caf\u{c3}\u{a9}");
+        // an http-equiv pragma too; UTF-16 is read as UTF-8
+        let mut page = format!("<title>{}</title>", "x".repeat(1100)).into_bytes();
+        page.extend_from_slice(b"<meta http-equiv=content-type content='text/html; charset=utf-16le'><p>x");
+        let parsed = parse(&page, "text/html", url(), &ParseOptions::default());
+        assert_eq!(
+            (parsed.encoding, parsed.confidence),
+            (encoding_rs::UTF_8, Confidence::Certain)
+        );
+    }
+
+    /// The fragment case: the context's tokenizer state and insertion mode, the fragment
+    /// as the root's children (html5lib-tests' #document-fragment output).
+    #[test]
+    fn fragments_parse_in_their_context() {
+        let fragment = |context: QualName, text: &str| {
+            let parsed = parse_fragment(context, text, url(), &ParseOptions::default());
+            parsed.document.dump_children(parsed.root)
+        };
+        assert_eq!(fragment(QualName::html("td"), "<p>x"), "| <p>\n|   \"x\"\n");
+        assert_eq!(fragment(QualName::html("title"), "a<b>&amp;"), "| \"a<b>&\"\n");
+        assert_eq!(fragment(QualName::html("style"), "a<b>&amp;"), "| \"a<b>&amp;\"\n");
+        assert_eq!(
+            fragment(
+                QualName::new(lhtml_dom::Namespace::Svg, "svg"),
+                "<path/><![CDATA[<x>]]>"
+            ),
+            "| <svg path>\n| \"<x>\"\n"
+        );
+        // a start tag that breaks out of foreign content is HTML content, even while the
+        // context (the adjusted current node) is SVG
+        assert_eq!(
+            fragment(QualName::new(lhtml_dom::Namespace::Svg, "svg"), "<p>x"),
+            "| <p>\n|   \"x\"\n"
+        );
+        assert_eq!(
+            fragment(QualName::html("html"), "<p>x"),
+            "| <head>\n| <body>\n|   <p>\n|     \"x\"\n"
+        );
+    }
+
+    /// CDATA sections are text in foreign content and bogus comments in HTML; U+0000 is
+    /// dropped in HTML content and U+FFFD in foreign content; the text before a tag is
+    /// built before the tag is read.
+    #[test]
+    fn cdata_and_nulls_follow_the_adjusted_current_node() {
+        let doc = parse_document(
+            "<div>a<![CDATA[x]]>b\u{0}c</div><svg>a<![CDATA[<b>]]>\u{0}</svg>".as_bytes(),
+            "text/html",
+            url(),
+        );
+        let expected = "\
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       \"a\"
+|       <!-- [CDATA[x]] -->
+|       \"bc\"
+|     <svg svg>
+|       \"a<b>\u{fffd}\"
+";
+        assert_eq!(doc.dump(), expected);
     }
 
     #[test]

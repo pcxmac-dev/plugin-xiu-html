@@ -8,10 +8,12 @@
 //! The implementation in 0.1.0 is a stub that tokenizes well-formed pages: tags and their
 //! attributes, comments, DOCTYPEs, character references (numeric ones, and the names in
 //! `entities.rs`), and RCDATA, RAWTEXT, script data (without its escaped states) and
-//! PLAINTEXT. CDATA sections become bogus comments. The full state machine replaces it,
-//! state by state, against html5lib-tests' tokenizer tests (O14, T32).
-
-use std::collections::VecDeque;
+//! PLAINTEXT. A CDATA section is text where the tree builder allows it (in foreign content:
+//! [`Tokenizer::set_cdata_allowed`]) and a bogus comment elsewhere. U+0000 in data reaches
+//! the tree builder, which drops it in HTML content and makes it U+FFFD in foreign content.
+//! The tokenizer never reads past the token it returns, so the tree builder's answer to one
+//! token (a state, the CDATA hook) applies to the next. The full state machine replaces
+//! the stub, state by state, against html5lib-tests' tokenizer tests (O14, T32).
 
 use lhtml_dom::Attribute;
 
@@ -165,8 +167,10 @@ pub struct Tokenizer {
     column: u32,
     state: TokenizerState,
     last_start_tag: Option<String>,
-    pending: VecDeque<Token>,
     errors: Vec<ParseError>,
+    /// Whether `<![CDATA[` starts a CDATA section: the adjusted current node is not an
+    /// HTML element (13.2.5.42).
+    cdata_allowed: bool,
 }
 
 impl Tokenizer {
@@ -178,9 +182,16 @@ impl Tokenizer {
             column: 1,
             state: TokenizerState::Data,
             last_start_tag: None,
-            pending: VecDeque::new(),
             errors: Vec::new(),
+            cdata_allowed: false,
         }
+    }
+
+    /// The tree builder's hook for the markup declaration open state: whether there is an
+    /// adjusted current node and it is not an element in the HTML namespace. Set before each
+    /// token ([`crate::tree_builder::TreeBuilder::adjusted_current_node_is_foreign`]).
+    pub fn set_cdata_allowed(&mut self, allowed: bool) {
+        self.cdata_allowed = allowed;
     }
 
     pub fn state(&self) -> TokenizerState {
@@ -208,14 +219,11 @@ impl Tokenizer {
 
     /// The next token; [`Token::Eof`] at the end, and again after it.
     pub fn next_token(&mut self) -> Token {
-        let token = match self.pending.pop_front() {
-            Some(token) => token,
-            None => match self.state {
-                TokenizerState::PlainText => self.plaintext(),
-                TokenizerState::RcData => self.raw_text(true),
-                TokenizerState::RawText | TokenizerState::ScriptData => self.raw_text(false),
-                _ => self.data(),
-            },
+        let token = match self.state {
+            TokenizerState::PlainText => self.plaintext(),
+            TokenizerState::RcData => self.raw_text(true),
+            TokenizerState::RawText | TokenizerState::ScriptData => self.raw_text(false),
+            _ => self.data(),
         };
         if let Token::StartTag(tag) = &token {
             self.last_start_tag = Some(tag.name.clone());
@@ -274,14 +282,18 @@ impl Tokenizer {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             match c {
+                // the text before markup is returned first, the markup not yet read: the
+                // tree builder's answer to the text (the CDATA hook) applies to what follows
+                // (a `<` that cannot start markup is text, and stays in the run)
+                '<' if !text.is_empty()
+                    && self
+                        .peek(1)
+                        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '!' | '/' | '?')) =>
+                {
+                    return Token::Characters(text);
+                }
                 '<' => match self.markup() {
-                    Markup::Token(token) => {
-                        if text.is_empty() {
-                            return token;
-                        }
-                        self.pending.push_back(token);
-                        return Token::Characters(text);
-                    }
+                    Markup::Token(token) => return token,
                     Markup::Text(chars) => text.push_str(chars),
                     Markup::Skip => {}
                 },
@@ -290,8 +302,10 @@ impl Tokenizer {
                     self.character_reference(false, &mut text);
                 }
                 '\0' => {
-                    // the tree builder drops U+0000 in data; the stub drops it here
+                    // emitted as it is: the tree builder drops it in HTML content and makes
+                    // it U+FFFD in foreign content
                     self.error(ParseErrorCode::UnexpectedNullCharacter);
+                    text.push('\0');
                     self.bump();
                 }
                 c => {
@@ -547,12 +561,39 @@ impl Tokenizer {
             return self.doctype();
         }
         if self.lookahead("[CDATA[") {
-            // foreign content's CDATA sections come with the full tokenizer
+            if self.cdata_allowed {
+                self.bump_n("[CDATA[".len());
+                return self.cdata_section();
+            }
             self.error(ParseErrorCode::CdataInHtmlContent);
         } else {
             self.error(ParseErrorCode::IncorrectlyOpenedComment);
         }
         self.bogus_comment()
+    }
+
+    /// A CDATA section's contents, up to `]]>`, as text (U+0000 included, as the standard
+    /// emits it).
+    fn cdata_section(&mut self) -> Token {
+        let mut text = String::new();
+        loop {
+            if self.lookahead("]]>") {
+                self.bump_n(3);
+                break;
+            }
+            match self.bump() {
+                Some(c) => text.push(c),
+                None => {
+                    self.error(ParseErrorCode::EofInCdata);
+                    break;
+                }
+            }
+        }
+        if text.is_empty() {
+            // an empty section emits nothing: the next token in its place
+            return self.next_token();
+        }
+        Token::Characters(text)
     }
 
     fn comment(&mut self) -> Token {
@@ -873,6 +914,10 @@ mod tests {
     #[test]
     fn a_lone_less_than_sign_is_text() {
         assert_eq!(tokens("a < b"), vec![Token::Characters("a < b".into())]);
-        assert_eq!(tokens("x</>y"), vec![Token::Characters("xy".into())]);
+        // the text before markup comes before the markup is read: `</>` (nothing) parts it
+        assert_eq!(
+            tokens("x</>y"),
+            vec![Token::Characters("x".into()), Token::Characters("y".into())]
+        );
     }
 }

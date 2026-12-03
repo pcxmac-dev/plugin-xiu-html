@@ -101,6 +101,27 @@ fn meta_encoding(encoding: &'static Encoding) -> &'static Encoding {
     }
 }
 
+/// The encoding a `<meta>` element asks for as the tree builder reads it (13.2.6.4.4): its
+/// `charset` attribute when that names an encoding, otherwise `http-equiv="Content-Type"`
+/// with a `content` that names one; UTF-16 becomes UTF-8 and x-user-defined windows-1252,
+/// as "change the encoding" says. Whether the parser may change to it is the parser's
+/// (only while its confidence is tentative).
+pub fn meta_element_encoding(
+    charset: Option<&str>,
+    http_equiv: Option<&str>,
+    content: Option<&str>,
+) -> Option<&'static Encoding> {
+    let from_charset = charset.and_then(|label| Encoding::for_label(label.as_bytes()));
+    let from_pragma = || {
+        if http_equiv.is_some_and(|v| v.eq_ignore_ascii_case("content-type")) {
+            charset_from_meta_content(content?.as_bytes())
+        } else {
+            None
+        }
+    };
+    from_charset.or_else(from_pragma).map(meta_encoding)
+}
+
 /// The standard's "prescan a byte stream to determine its encoding".
 pub fn prescan(bytes: &[u8]) -> Option<&'static Encoding> {
     let mut pos = 0;

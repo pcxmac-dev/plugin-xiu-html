@@ -59,3 +59,10 @@ workspace checked with Rust 1.89.
   geometry, `calc()`, unindexed selectors, the DOM arena, the apps' scripted pages); the plug-in surface is T31's;
   Xiu's browser build ships no fonts yet; the display list goes over Liminal Net now (D19); reftests per graphics
   backend need Xiu's drawer.
+- Parser: the Living Standard's 21 insertion modes ("in select" and "in select in table" are gone); fragment parsing
+  (`parse_fragment`, html5lib-tests' `#document-fragment`); the tokenizer never reads past the token it returns, CDATA
+  sections are text where the adjusted current node is foreign (the tree builder's hook), and U+0000 reaches the tree
+  builder (dropped in HTML content, U+FFFD in foreign content); a `<meta>` past the prescan's 1,024 bytes changes a
+  guessed encoding.
+- Cascade: a caller's UA sheet ranks as the UA's (it was filed as the user's); an element that declares no custom
+  property shares its parent's map instead of copying it.
