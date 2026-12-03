@@ -6,14 +6,11 @@ use std::process::ExitCode;
 
 use lhtml_cli::{
     CliError, Glyphs, display_list_json, dump_boxes, dump_diagnostics, dump_dom, dump_fragments, dump_styles,
-    encode_png, engine, folder_resolver, load_page, rasterize,
+    encode_png, engine, folder_images, load_page, rasterize,
 };
 use lhtml_display_list::{DisplayList, FontSource};
 use lhtml_engine::Viewport;
-use lhtml_image::{BuiltinDecoder, ImageDecoder};
-use lhtml_resource::{Destination, ResourceRequest, ResourceResolver};
 use lhtml_text::{CosmicTextSystem, FixedTextSystem};
-use url::Url;
 
 const USAGE: &str = "\
 xiu-html: what plugin-xiu-html's engine makes of a local page (files only, never the network)
@@ -113,13 +110,9 @@ fn raster_to_png(list: &DisplayList, args: &Args, root: &Path, text: &mut dyn Gl
         .output
         .as_deref()
         .ok_or_else(|| CliError::Io("render and raster need --output <file.png>".to_string()))?;
-    let resolver = folder_resolver(root)?;
-    let decoder = BuiltinDecoder::default();
-    let mut images = |desc: &lhtml_display_list::ImageDescriptor| {
-        let url = Url::parse(&desc.url).ok()?;
-        let resource = resolver.fetch(&ResourceRequest::new(url, Destination::Image)).ok()?;
-        decoder.decode(&resource.bytes).ok()
-    };
+    // the list may come from a file: its image URLs go through the folder's resolver, as a
+    // page's would (never another machine, never the network)
+    let mut images = folder_images(root)?;
     let (image, notes) = rasterize(list, args.scale, text, &mut images)?;
     for font in &notes.font_mismatches {
         eprintln!("note: {font} is drawn with another face than the list was made with");

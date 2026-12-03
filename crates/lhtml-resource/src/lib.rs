@@ -8,10 +8,12 @@
 //! - The policy hook ([`ResourcePolicy`]) and [`PolicyResolver`], which asks the policy
 //!   before anything is fetched. The default policy, [`LocalOnly`], denies the network:
 //!   a document reaches nothing over the network unless its embedder chooses a policy that
-//!   allows it.
+//!   allows it. That includes `file:` URLs with a host, which Windows opens as network
+//!   shares or devices ([`is_local_file_url`]).
 //! - The first providers: [`LocalFileProvider`] (`file:` URLs inside one folder and never
-//!   outside it; not in the browser build), [`MemoryResolver`] (resources held in memory:
-//!   tests, pages bundled with an app) and `data:` URLs ([`decode_data_url`]).
+//!   outside it, checked by their text before the disk is touched; not in the browser
+//!   build), [`MemoryResolver`] (resources held in memory: tests, pages bundled with an
+//!   app) and `data:` URLs ([`decode_data_url`]).
 //! - Media types for file extensions ([`media_type_for_extension`]).
 //!
 //! # What it must not do
@@ -160,15 +162,34 @@ pub trait ResourcePolicy {
     fn decide(&self, request: &ResourceRequest) -> Decision;
 }
 
-/// The default policy: no network. `file:` and `data:` URLs are allowed (a file provider
-/// still keeps to its own folder); every other scheme is denied.
+/// The default policy: no network. `data:` URLs are allowed, and `file:` URLs that name this
+/// machine (a file provider still keeps to its own folder); every other URL is denied.
+///
+/// A `file:` URL with a host (`file://server/share/x.png`, which a `file:` page's
+/// `//server/share/x.png` resolves to) names another machine: Windows would open it as an SMB
+/// or WebDAV share and offer the user's credentials, `file://./pipe/name` is a named pipe, and
+/// `file://127.0.0.1/c$/` an administrative share. So every host but `localhost` (which the
+/// URL parser empties anyway) is denied here, whatever provider sits behind the policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LocalOnly;
+
+/// Whether a URL is a `file:` URL naming this machine: no host, an empty one, or `localhost`.
+pub fn is_local_file_url(url: &Url) -> bool {
+    url.scheme() == "file"
+        && url
+            .host_str()
+            .is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case("localhost"))
+}
 
 impl ResourcePolicy for LocalOnly {
     fn decide(&self, request: &ResourceRequest) -> Decision {
         match request.url.scheme() {
-            "file" | "data" => Decision::Allow,
+            "data" => Decision::Allow,
+            "file" if is_local_file_url(&request.url) => Decision::Allow,
+            "file" => Decision::Deny(format!(
+                "file://{}/ names another machine (a network share or a device), which is off for this document",
+                request.url.host_str().unwrap_or_default()
+            )),
             scheme => Decision::Deny(format!(
                 "{scheme}: URLs go over the network, which is off for this document"
             )),
@@ -266,12 +287,26 @@ impl ResourceResolver for MemoryResolver {
     }
 }
 
-/// `file:` URLs inside one folder: anything that resolves outside it (`..`, a link out) is
-/// denied. Not in the browser build, which has no files.
+/// `file:` URLs inside one folder, and nothing else. Not in the browser build, which has no
+/// files.
+///
+/// A request is checked by its URL and its path's text before anything on disk is touched
+/// ([`check_local_path`]): a URL with a host; a network (`\\server\share`), verbatim (`\\?\`)
+/// or device (`\\.\`) path; a name Windows keeps for a device (`CON`, `NUL`, `COM1`, ...); an
+/// alternate data stream (`name:stream`); a `..` segment (from an encoded separator); or a
+/// path that does not start with the folder's own: each is denied without a file-system call.
+/// Only then is the path resolved, links followed, and a link that leads out of the folder is
+/// denied too. A path outside the folder is denied whether or not it exists, so a document
+/// cannot learn which files exist elsewhere.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct LocalFileProvider {
+    /// The folder as the file system names it (canonical, on Windows with `\\?\`): a file's
+    /// own resolved path must start with it.
     root: std::path::PathBuf,
+    /// The same folder as a `file:` URL's path spells it (on Windows a drive path, without
+    /// the `\\?\`): a request's path must start with it before the disk is touched.
+    root_text: std::path::PathBuf,
     max_bytes: u64,
 }
 
@@ -280,10 +315,19 @@ impl LocalFileProvider {
     /// The default size limit: 64 MiB per file.
     pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-    /// A provider for the files inside `root` (which must exist).
+    /// A provider for the files inside `root`, which must exist on one of this machine's
+    /// drives (a folder on a network share is refused: what it holds is another machine's).
     pub fn new(root: impl AsRef<std::path::Path>) -> std::io::Result<LocalFileProvider> {
+        let root = root.as_ref().canonicalize()?;
+        let root_text = local_paths::plain_root(&root).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{}: not a folder on this machine's drives", root.display()),
+            )
+        })?;
         Ok(LocalFileProvider {
-            root: root.as_ref().canonicalize()?,
+            root,
+            root_text,
             max_bytes: Self::DEFAULT_MAX_BYTES,
         })
     }
@@ -293,8 +337,177 @@ impl LocalFileProvider {
         self
     }
 
+    /// The folder, as the file system names it.
     pub fn root(&self) -> &std::path::Path {
         &self.root
+    }
+
+    /// The path a request names, checked by its text alone: a `file:` URL for this machine,
+    /// a plain local path ([`check_local_path`]) inside the folder. Nothing on disk is
+    /// touched.
+    pub fn path_for(&self, url: &Url) -> Result<std::path::PathBuf, String> {
+        if url.scheme() != "file" {
+            return Err(format!("{}: URLs are not files", url.scheme()));
+        }
+        if !is_local_file_url(url) {
+            return Err("it names another machine (a network share or a device)".to_string());
+        }
+        let path = url
+            .to_file_path()
+            .map_err(|_| "not a path on this machine".to_string())?;
+        check_local_path(&path)?;
+        if !local_paths::starts_with_text(&path, &self.root_text) {
+            return Err("outside the folder this document may read".to_string());
+        }
+        Ok(path)
+    }
+}
+
+/// Checks a path by its text alone, touching nothing on disk: it must be absolute and plain,
+/// on this machine (on Windows a drive letter and its root; never a network, verbatim or device
+/// path), every segment after the root a name (no `..`), and no name one that Windows keeps for
+/// a device, a stream or a wildcard.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn check_local_path(path: &std::path::Path) -> Result<(), String> {
+    local_paths::check_plain(path).map_err(str::to_string)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod local_paths {
+    use std::ffi::OsStr;
+    use std::path::{Component, Path, PathBuf, Prefix};
+
+    /// See [`super::check_local_path`].
+    pub(crate) fn check_plain(path: &Path) -> Result<(), &'static str> {
+        let mut components = path.components();
+        match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                // `C:`, followed by its root below
+                Prefix::Disk(_) => {
+                    if components.next() != Some(Component::RootDir) {
+                        return Err("not an absolute path");
+                    }
+                }
+                // \\server\share, \\?\..., \\?\UNC\..., \\.\...: another machine, or a device
+                _ => return Err("a network, verbatim or device path"),
+            },
+            Some(Component::RootDir) if !cfg!(windows) => {}
+            _ => return Err("not an absolute path on this machine"),
+        }
+        for component in components {
+            match component {
+                Component::Normal(name) => plain_name(name)?,
+                Component::ParentDir | Component::CurDir => return Err("a `..` or `.` segment"),
+                Component::Prefix(_) | Component::RootDir => return Err("not a plain path"),
+            }
+        }
+        Ok(())
+    }
+
+    /// The names Windows keeps for devices in every folder.
+    const DEVICES: &[&str] = &[
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
+        "COM0",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "COM\u{b9}",
+        "COM\u{b2}",
+        "COM\u{b3}",
+        "LPT0",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "LPT\u{b9}",
+        "LPT\u{b2}",
+        "LPT\u{b3}",
+    ];
+
+    fn plain_name(name: &OsStr) -> Result<(), &'static str> {
+        let Some(name) = name.to_str() else {
+            return Err("a name that is not Unicode");
+        };
+        if name.contains('\0') {
+            return Err("a name with a NUL in it");
+        }
+        if cfg!(windows) {
+            if name
+                .chars()
+                .any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\'))
+            {
+                return Err("a name with a character Windows keeps for streams, devices or wildcards");
+            }
+            if name.ends_with('.') || name.ends_with(' ') {
+                return Err("a name Windows would shorten (a trailing dot or space)");
+            }
+            let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+            if DEVICES.iter().any(|d| d.eq_ignore_ascii_case(stem)) {
+                return Err("a name Windows keeps for a device");
+            }
+        }
+        Ok(())
+    }
+
+    /// A canonical folder as a `file:` URL's path spells it: on Windows `\\?\C:\a` becomes
+    /// `C:\a`, and a folder that is not on a drive (`\\?\UNC\...`) has none.
+    pub(crate) fn plain_root(canonical: &Path) -> Option<PathBuf> {
+        let mut components = canonical.components();
+        let Some(Component::Prefix(prefix)) = components.clone().next() else {
+            return (!cfg!(windows)).then(|| canonical.to_path_buf());
+        };
+        components.next();
+        let mut plain = match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", letter as char)),
+            _ => return None,
+        };
+        for component in components {
+            match component {
+                Component::RootDir => {}
+                Component::Normal(name) => plain.push(name),
+                _ => return None,
+            }
+        }
+        Some(plain)
+    }
+
+    /// Whether `path` starts with every component of `root`, compared as text: on Windows
+    /// without ASCII case (its drives' names do not keep case), elsewhere exactly. The check
+    /// after the disk is resolved compares exactly.
+    pub(crate) fn starts_with_text(path: &Path, root: &Path) -> bool {
+        let mut path = path.components();
+        root.components().all(|r| {
+            path.next().is_some_and(|p| match (r, p) {
+                (Component::Prefix(a), Component::Prefix(b)) => match (a.kind(), b.kind()) {
+                    (Prefix::Disk(x), Prefix::Disk(y)) => x.eq_ignore_ascii_case(&y),
+                    _ => false,
+                },
+                (Component::Normal(a), Component::Normal(b)) if cfg!(windows) => {
+                    a == b
+                        || a.to_str()
+                            .zip(b.to_str())
+                            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                }
+                (a, b) => a == b,
+            })
+        })
     }
 }
 
@@ -309,9 +522,12 @@ impl ResourceResolver for LocalFileProvider {
             url: url.clone(),
             reason,
         };
-        let path = url
-            .to_file_path()
-            .map_err(|_| unavailable("not a path on this machine".to_string()))?;
+        // the URL and the path's text first: nothing outside the folder is touched
+        let path = self.path_for(url).map_err(|reason| ResourceError::Denied {
+            url: url.clone(),
+            reason,
+        })?;
+        // then the disk, inside the folder only: the path resolved, links followed
         let path = path.canonicalize().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => ResourceError::NotFound { url: url.clone() },
             _ => unavailable(e.to_string()),
@@ -319,7 +535,7 @@ impl ResourceResolver for LocalFileProvider {
         if !path.starts_with(&self.root) {
             return Err(ResourceError::Denied {
                 url: url.clone(),
-                reason: "outside the folder this document may read".to_string(),
+                reason: "a link out of the folder this document may read".to_string(),
             });
         }
         let metadata = std::fs::metadata(&path).map_err(|e| unavailable(e.to_string()))?;
@@ -478,9 +694,23 @@ mod tests {
         ResourceRequest::new(Url::parse(url).unwrap(), Destination::Style)
     }
 
+    /// A resolver that records what reaches it: what the policy let through.
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<String>>);
+
+    impl ResourceResolver for Recording {
+        fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
+            self.0.borrow_mut().push(request.url.to_string());
+            Err(ResourceError::NotFound {
+                url: request.url.clone(),
+            })
+        }
+    }
+
     #[test]
     fn the_network_is_denied_by_default() {
-        let resolver = PolicyResolver::local_only(MemoryResolver::new());
+        let recording = Recording::default();
+        let resolver = PolicyResolver::local_only(&recording);
         for url in [
             "https://example.com/a.css",
             "http://localhost/a.css",
@@ -492,6 +722,55 @@ mod tests {
                 "{url}"
             );
         }
+        assert!(recording.0.borrow().is_empty());
+    }
+
+    /// Every `file:` URL with a host names another machine or a device (on Windows an SMB or
+    /// WebDAV share, which is offered the user's credentials, or a named pipe): the policy
+    /// denies it before any provider is asked.
+    #[test]
+    fn file_urls_with_a_host_are_denied_before_any_provider() {
+        let recording = Recording::default();
+        let resolver = PolicyResolver::local_only(&recording);
+        let page = Url::parse("file:///C:/site/index.html").unwrap();
+        let cases = [
+            // a file: page's scheme-relative reference
+            (
+                "scheme-relative share",
+                page.join("//attacker.invalid/share/x.png").unwrap(),
+            ),
+            ("a share", Url::parse("file://attacker.invalid/share/x.png").unwrap()),
+            ("a named pipe", Url::parse("file://./pipe/liminal-net").unwrap()),
+            (
+                "an administrative share",
+                Url::parse("file://127.0.0.1/c$/x.png").unwrap(),
+            ),
+            ("an IPv6 host", Url::parse("file://[::1]/c$/x.png").unwrap()),
+        ];
+        for (case, url) in cases {
+            assert_eq!(url.scheme(), "file", "{case}");
+            assert!(!is_local_file_url(&url), "{case}: {url}");
+            let request = ResourceRequest::new(url.clone(), Destination::Image);
+            assert!(
+                matches!(resolver.fetch(&request), Err(ResourceError::Denied { .. })),
+                "{case}: {url}"
+            );
+        }
+        assert!(recording.0.borrow().is_empty(), "{:?}", recording.0.borrow());
+        // this machine's files still go through: an empty host, or localhost (emptied)
+        for url in [
+            "file:///C:/site/a.css",
+            "file://localhost/C:/site/a.css",
+            "file:///site/a.css",
+        ] {
+            let url = Url::parse(url).unwrap();
+            assert!(is_local_file_url(&url), "{url}");
+            assert!(matches!(
+                resolver.fetch(&ResourceRequest::new(url, Destination::Style)),
+                Err(ResourceError::NotFound { .. })
+            ));
+        }
+        assert_eq!(recording.0.borrow().len(), 3);
     }
 
     #[test]
@@ -526,29 +805,145 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn fetch_file(files: &LocalFileProvider, url: &Url) -> Result<Resource, ResourceError> {
+        files.fetch(&ResourceRequest::new(url.clone(), Destination::Other))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn files_are_read_inside_the_root_only() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let files = LocalFileProvider::new(root).unwrap();
         let inside = Url::from_file_path(root.join("Cargo.toml")).unwrap();
-        let resource = files.fetch(&ResourceRequest::new(inside, Destination::Other)).unwrap();
+        let resource = fetch_file(&files, &inside).unwrap();
         assert!(String::from_utf8_lossy(&resource.bytes).contains("lhtml-resource"));
-        let outside = Url::from_file_path(root.join("..").join("..").join("Cargo.toml")).unwrap();
-        assert!(matches!(
-            files.fetch(&ResourceRequest::new(outside, Destination::Other)),
-            Err(ResourceError::Denied { .. })
-        ));
         let missing = Url::from_file_path(root.join("nothing-here.css")).unwrap();
         assert!(matches!(
-            files.fetch(&ResourceRequest::new(missing, Destination::Style)),
+            fetch_file(&files, &missing),
             Err(ResourceError::NotFound { .. })
         ));
         let small = LocalFileProvider::new(root).unwrap().with_max_bytes(1);
-        let inside = Url::from_file_path(root.join("Cargo.toml")).unwrap();
         assert!(matches!(
-            small.fetch(&ResourceRequest::new(inside, Destination::Other)),
+            fetch_file(&small, &inside),
             Err(ResourceError::TooLarge { .. })
         ));
         assert_eq!(media_type_for_extension("PNG"), Some("image/png"));
+    }
+
+    /// Outside the folder is denied by the path's text, before the disk is asked: a file that
+    /// exists out there and one that does not get the same answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn outside_the_root_is_denied_whether_it_exists_or_not() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = LocalFileProvider::new(root).unwrap();
+        let workspace = root.parent().unwrap().parent().unwrap();
+        let exists = Url::from_file_path(workspace.join("Cargo.toml")).unwrap();
+        let missing = Url::from_file_path(workspace.join("nothing-here.css")).unwrap();
+        let dotted = Url::from_file_path(root.join("..").join("..").join("Cargo.toml")).unwrap();
+        // an encoded separator that would bring a `..` back once the segment is decoded
+        let separator = if cfg!(windows) { "%5C" } else { "%2F" };
+        let encoded = Url::parse(&format!(
+            "{}/a{separator}..{separator}..{separator}..{separator}Cargo.toml",
+            Url::from_file_path(root).unwrap()
+        ))
+        .unwrap();
+        for url in [&exists, &missing, &dotted, &encoded] {
+            match fetch_file(&files, url) {
+                Err(ResourceError::Denied { reason, .. }) => assert!(!reason.is_empty()),
+                other => panic!("{url}: {other:?}"),
+            }
+        }
+        // and a host is denied by the provider too, whatever policy is in front
+        let share = Url::parse("file://attacker.invalid/share/x.png").unwrap();
+        assert!(matches!(fetch_file(&files, &share), Err(ResourceError::Denied { .. })));
+        assert!(files.path_for(&share).is_err());
+    }
+
+    /// The path checks, one case each, on the text alone.
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_are_checked_by_their_text() {
+        use std::path::Path;
+        let refused = [
+            ("a share", r"\\attacker.invalid\share\x.png"),
+            ("a named pipe", r"\\.\pipe\liminal-net"),
+            ("an administrative share", r"\\127.0.0.1\c$\x.png"),
+            ("a verbatim path", r"\\?\C:\site\x.png"),
+            ("a verbatim share", r"\\?\UNC\attacker.invalid\share\x.png"),
+            ("a device path", r"\\.\C:\site\x.png"),
+            ("a device name", r"C:\site\CON"),
+            ("a device name with an extension", r"C:\site\nul.txt"),
+            ("a serial port", r"C:\site\com1"),
+            ("a stream", r"C:\site\x.png:secret"),
+            ("a drive-relative path", r"C:site\x.png"),
+            ("a parent segment", r"C:\site\..\x.png"),
+            ("a trailing dot", r"C:\site\x.png."),
+            ("a wildcard", r"C:\site\*.png"),
+        ];
+        for (case, path) in refused {
+            assert!(check_local_path(Path::new(path)).is_err(), "{case}: {path}");
+        }
+        for path in [r"C:\site\x.png", r"c:\Site\a b\x.y.png", r"D:\console\x.png"] {
+            assert_eq!(check_local_path(Path::new(path)), Ok(()), "{path}");
+        }
+        let root = Path::new(r"C:\Users\someone\site");
+        assert!(local_paths::starts_with_text(
+            Path::new(r"c:\users\SOMEONE\site\x.png"),
+            root
+        ));
+        assert!(!local_paths::starts_with_text(
+            Path::new(r"C:\Users\someone\site2\x.png"),
+            root
+        ));
+        assert!(!local_paths::starts_with_text(
+            Path::new(r"D:\Users\someone\site\x.png"),
+            root
+        ));
+        assert!(!local_paths::starts_with_text(
+            Path::new(r"\\host\share\site\x.png"),
+            root
+        ));
+        assert_eq!(
+            local_paths::plain_root(Path::new(r"\\?\C:\Users\someone\site")),
+            Some(std::path::PathBuf::from(r"C:\Users\someone\site"))
+        );
+        assert_eq!(local_paths::plain_root(Path::new(r"\\?\UNC\host\share\site")), None);
+        assert_eq!(local_paths::plain_root(Path::new(r"\\host\share\site")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_paths_are_checked_by_their_text() {
+        use std::path::Path;
+        for (case, path) in [
+            ("a relative path", "site/x.png"),
+            ("a parent segment", "/site/../etc/passwd"),
+        ] {
+            assert!(check_local_path(Path::new(path)).is_err(), "{case}: {path}");
+        }
+        for path in ["/site/x.png", "/site/CON", "/site/a:b"] {
+            assert_eq!(check_local_path(Path::new(path)), Ok(()), "{path}");
+        }
+        let root = Path::new("/home/someone/site");
+        assert!(local_paths::starts_with_text(
+            Path::new("/home/someone/site/x.png"),
+            root
+        ));
+        assert!(!local_paths::starts_with_text(
+            Path::new("/home/someone/Site/x.png"),
+            root
+        ));
+        assert!(!local_paths::starts_with_text(
+            Path::new("/home/someone/site2/x.png"),
+            root
+        ));
+        // the URL conversion itself refuses a host here
+        assert!(
+            Url::parse("file://attacker.invalid/share/x.png")
+                .unwrap()
+                .to_file_path()
+                .is_err()
+        );
     }
 }

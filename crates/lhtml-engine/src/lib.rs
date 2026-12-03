@@ -667,6 +667,56 @@ mod tests {
         assert_eq!(session.viewport().width, 400.0);
     }
 
+    /// A resolver that records every request the policy lets through to it.
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<String>>);
+
+    impl ResourceResolver for Recording {
+        fn fetch(&self, request: &ResourceRequest) -> Result<Resource, lhtml_resource::ResourceError> {
+            self.0.borrow_mut().push(request.url.to_string());
+            Err(lhtml_resource::ResourceError::NotFound {
+                url: request.url.clone(),
+            })
+        }
+    }
+
+    /// A `file:` page's references to other machines (`//host/share/...`, which resolve to
+    /// `file://host/share/...`), named pipes and administrative shares never reach the
+    /// resolver behind the default policy: on Windows each would be opened over the network
+    /// or as a device.
+    #[test]
+    fn a_file_page_reaches_no_other_machine() {
+        let recording = Recording::default();
+        let resolver = PolicyResolver::local_only(&recording);
+        let page = "<!doctype html><link rel=stylesheet href='//attacker.invalid/share/a.css'>\
+            <style>@import '//attacker.invalid/share/c.css';</style>\
+            <img src='//attacker.invalid/share/b.png'><img src='file://./pipe/liminal-net'>\
+            <img src='file://127.0.0.1/c$/x.png'><img src='local.png'>";
+        let input = DocumentInput::html(page, Url::parse("file:///C:/site/index.html").unwrap());
+        let session = Engine::with_fixed_font()
+            .load(&input, Viewport::new(100.0, 100.0), &resolver)
+            .unwrap();
+        // only the page's own folder was asked for
+        assert_eq!(*recording.0.borrow(), vec!["file:///C:/site/local.png".to_string()]);
+        let missing = &session.rendered().diagnostics.missing;
+        let denied: Vec<&str> = missing
+            .iter()
+            .filter(|m| m.reason.contains("denied"))
+            .map(|m| m.url.as_str())
+            .collect();
+        assert_eq!(
+            denied,
+            vec![
+                "file://attacker.invalid/share/a.css",
+                "file://attacker.invalid/share/c.css",
+                "file://attacker.invalid/share/b.png",
+                "file://./pipe/liminal-net",
+                "file://127.0.0.1/c$/x.png",
+            ],
+            "{missing:?}"
+        );
+    }
+
     #[test]
     fn only_html_is_rendered() {
         let input = DocumentInput {

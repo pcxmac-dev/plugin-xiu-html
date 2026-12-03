@@ -137,10 +137,21 @@ there for layout to use; 0.1.0 lays out left to right.
 ## Resources
 
 The engine reaches nothing but through the `ResourceResolver` it is handed. `PolicyResolver` asks a `ResourcePolicy`
-first; `LocalOnly`, the default, allows `file:` and `data:` and denies every other scheme, so a document reaches the
-network only through a policy its embedder chose. `LocalFileProvider` reads `file:` URLs inside one folder, and
-refuses what resolves outside it (`..`, a link out); it is not in the browser build. `MemoryResolver` holds resources
-in memory, for tests and for pages bundled with an app. There is no network provider.
+first; `LocalOnly`, the default, allows `data:` and the `file:` URLs that name this machine, and denies everything
+else, so a document reaches the network only through a policy its embedder chose. A `file:` URL with a host is the
+network too: a `file:` page's `//server/share/x.png` resolves to `file://server/share/x.png`, which Windows would open
+as an SMB or WebDAV share (offering the user's credentials), and `file://./pipe/name` is a named pipe; `LocalOnly`
+denies every host but `localhost`.
+
+`LocalFileProvider` reads `file:` URLs inside one folder. It checks a request by its URL and its path's text before
+it touches the disk: no host; on Windows a drive path, never a network (`\\server\share`), verbatim (`\\?\`) or device
+(`\\.\`) path, a device name (`CON`, `NUL`, `COM1`) or a stream (`name:stream`); no `..` (an encoded separator can
+bring one back); and the folder's own path as its start. Only then does it resolve the path and follow links, and a
+link out of the folder is refused too. A path outside the folder is refused whether or not it exists, so a page cannot
+probe for files. A link the user made inside the folder is followed wherever it points (the folder is theirs). The
+provider is not in the browser build. `MemoryResolver` holds resources in memory, for tests and for pages bundled with
+an app. There is no network provider. The CLI reads a display list's images from a file through the same resolver as
+a page's, since such a list is as untrusted as a page.
 
 ## The CLI's rasterizer
 

@@ -23,8 +23,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use lhtml_css::ComputedValues;
+use lhtml_display_list::ImageDescriptor;
 use lhtml_dom::NodeId;
 use lhtml_engine::{DocumentInput, DocumentSession, Engine, RenderError, Viewport};
+use lhtml_image::{BuiltinDecoder, DecodedImage, ImageDecoder};
 use lhtml_resource::{
     Destination, LocalFileProvider, PolicyResolver, ResourceError, ResourceRequest, ResourceResolver,
     media_type_for_extension,
@@ -75,10 +77,25 @@ impl std::fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
-/// The resolver for a folder: its files, `data:` URLs, and no network.
+/// The resolver for a folder: its files, `data:` URLs, and no network (no other machine's
+/// shares either: `lhtml-resource`'s `LocalOnly` policy and file provider).
 pub fn folder_resolver(root: &Path) -> Result<PolicyResolver<LocalFileProvider>, CliError> {
     let files = LocalFileProvider::new(root).map_err(|e| CliError::Io(format!("{}: {e}", root.display())))?;
     Ok(PolicyResolver::local_only(files))
+}
+
+/// The pixels of the images a display list names, read inside `root` through
+/// [`folder_resolver`] and decoded: what [`rasterize`] asks for. A display list read from a
+/// file is untrusted, so its image URLs get no more than a page's would. `None` for an image
+/// that is denied, missing or not decoded.
+pub fn folder_images(root: &Path) -> Result<impl FnMut(&ImageDescriptor) -> Option<DecodedImage> + use<>, CliError> {
+    let resolver = folder_resolver(root)?;
+    let decoder = BuiltinDecoder::default();
+    Ok(move |image: &ImageDescriptor| {
+        let url = Url::parse(&image.url).ok()?;
+        let resource = resolver.fetch(&ResourceRequest::new(url, Destination::Image)).ok()?;
+        decoder.decode(&resource.bytes).ok()
+    })
 }
 
 /// Loads a local page. Everything is read inside `root` (the page's own folder when
@@ -369,5 +386,33 @@ mod tests {
         );
         let list = DisplayList::from_json(&display_list_json(&session)).unwrap();
         assert_eq!(list, session.rendered().display_list);
+    }
+
+    /// A display list read from a file is untrusted: the images it names are read through the
+    /// folder's resolver, which reaches no other machine and no device.
+    #[test]
+    fn a_display_list_reaches_no_other_machine() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let resolver = folder_resolver(&fixtures).unwrap();
+        let mut images = folder_images(&fixtures).unwrap();
+        for url in [
+            "file://attacker.invalid/share/x.png",
+            "file://./pipe/liminal-net",
+            "file://127.0.0.1/c$/x.png",
+        ] {
+            let request = ResourceRequest::new(Url::parse(url).unwrap(), Destination::Image);
+            assert!(
+                matches!(resolver.fetch(&request), Err(ResourceError::Denied { .. })),
+                "{url}"
+            );
+            let image = lhtml_display_list::ImageDescriptor {
+                url: url.to_string(),
+                media_type: None,
+                width: 1,
+                height: 1,
+                fingerprint: None,
+            };
+            assert!(images(&image).is_none(), "{url}");
+        }
     }
 }
