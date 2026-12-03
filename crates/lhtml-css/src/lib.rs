@@ -42,4 +42,4 @@ pub use hints::{HtmlPresentationalHints, NoHints, PresentationalHints};
 pub use media::{ColorScheme, MediaContext};
 pub use properties::{ComputedValues, LonghandId, PropertyDeclaration, ShorthandId};
 pub use stylesheet::{Origin, StyleSheet};
-pub use values::{Color, Rgba};
+pub use values::{Color, MAX_FONT_SIZE, MAX_LENGTH, Rgba, clamp_length};

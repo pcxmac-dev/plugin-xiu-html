@@ -2,6 +2,25 @@
 
 use crate::syntax::{ComponentValue, Token};
 
+/// The largest length the engine computes, in CSS px: 2^25 - 1, about where Blink's lengths
+/// saturate (its 26.6 fixed-point `LayoutUnit`). Lengths, font sizes and resolved
+/// percentages are clamped to it, so that sums of them stay finite: two nested
+/// `padding: 2e38px` boxes made an infinite document, whose display list no reader took.
+pub const MAX_LENGTH: f32 = 33_554_431.0;
+
+/// The largest computed `font-size`, in CSS px: a glyph costs its size squared to rasterize,
+/// and the display list refuses larger text (`lhtml_display_list::MAX_TEXT_SIZE`).
+pub const MAX_FONT_SIZE: f32 = 10_000.0;
+
+/// A length clamped to `-MAX_LENGTH..=MAX_LENGTH`, NaN taken as 0.
+pub fn clamp_length(px: f32) -> f32 {
+    if px.is_nan() {
+        0.0
+    } else {
+        px.clamp(-MAX_LENGTH, MAX_LENGTH)
+    }
+}
+
 /// A length's unit (CSS Values 4: absolute, font-relative, viewport-relative).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LengthUnit {
@@ -72,11 +91,11 @@ impl Length {
         }
     }
 
-    /// The length in CSS pixels. `ex` and `ch` use 0.5em until the text interface's font
-    /// metrics reach the cascade (GAPS.md's expected list).
+    /// The length in CSS pixels, clamped to [`MAX_LENGTH`]. `ex` and `ch` use 0.5em until the
+    /// text interface's font metrics reach the cascade (GAPS.md's expected list).
     pub fn to_px(self, cx: &LengthContext) -> f32 {
         let v = self.value;
-        match self.unit {
+        clamp_length(match self.unit {
             LengthUnit::Px => v,
             LengthUnit::Cm => v * 96.0 / 2.54,
             LengthUnit::Mm => v * 96.0 / 25.4,
@@ -91,7 +110,7 @@ impl Length {
             LengthUnit::Vh => v * cx.viewport_height / 100.0,
             LengthUnit::Vmin => v * cx.viewport_width.min(cx.viewport_height) / 100.0,
             LengthUnit::Vmax => v * cx.viewport_width.max(cx.viewport_height) / 100.0,
-        }
+        })
     }
 }
 
@@ -149,13 +168,13 @@ pub enum ComputedLength {
 impl ComputedLength {
     pub const ZERO: ComputedLength = ComputedLength::Px(0.0);
 
-    /// The used value against a basis (a containing block's width, say); a percentage of
-    /// an unknown basis is 0.
+    /// The used value against a basis (a containing block's width, say), clamped to
+    /// [`MAX_LENGTH`]; a percentage of an unknown basis is 0.
     pub fn resolve(self, basis: Option<f32>) -> f32 {
-        match self {
+        clamp_length(match self {
             ComputedLength::Px(px) => px,
             ComputedLength::Percent(p) => basis.map_or(0.0, |b| b * p),
-        }
+        })
     }
 }
 

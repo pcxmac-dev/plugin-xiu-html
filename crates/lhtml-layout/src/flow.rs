@@ -25,9 +25,10 @@ pub struct Viewport {
 
 /// Lays out a box tree in a viewport, measuring text with `text`.
 pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> FragmentTree {
+    // a viewport is a length like any other: finite, from 0 to lhtml_css::MAX_LENGTH
     let size = Size {
-        width: viewport.width.max(0.0),
-        height: viewport.height.max(0.0),
+        width: lhtml_css::clamp_length(viewport.width).max(0.0),
+        height: lhtml_css::clamp_length(viewport.height).max(0.0),
     };
     let mut result = FragmentTree {
         root: None,
@@ -54,9 +55,10 @@ pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> 
     fragment.content.y += margins.start.solve();
     let mut extent = fragment.margin_box();
     overflow(&fragment.children, fragment.content.x, fragment.content.y, &mut extent);
+    // positions are sums of clamped lengths: finite, though they may pass MAX_LENGTH
     result.scrollable = Size {
-        width: size.width.max(extent.right()),
-        height: size.height.max(extent.bottom()),
+        width: lhtml_css::clamp_length(size.width.max(extent.right())),
+        height: lhtml_css::clamp_length(size.height.max(extent.bottom())),
     };
     // the canvas takes the root's background, or the body's when the root's is transparent
     let root_box = tree.get(root);

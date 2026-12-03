@@ -852,4 +852,49 @@ mod tests {
             }
         );
     }
+
+    /// Lengths saturate at lhtml_css::MAX_LENGTH and font sizes at MAX_FONT_SIZE, so even
+    /// absurd numbers make a list that validates (two nested `padding: 2e38px` boxes used to
+    /// make an infinite document).
+    #[test]
+    fn absurd_lengths_saturate_and_the_list_validates() {
+        let pages = [
+            "<div style='padding:2e38px'><div style='padding:2e38px'>x</div></div>",
+            "<div style='margin-left:-3e38px;width:1e39px;border:3e38px solid'>x</div>",
+            "<div style='font-size:1e30px'>x<span style='font-size:1e30em'>y</span></div>",
+            "<div style='width:1e30%'><div style='width:1e30%'><div style='width:1e30%'>x</div></div></div>",
+            "<div style='line-height:1e30'>x</div><div style='line-height:1e30%'>y</div>",
+            "<div style='height:1e38vh;border-radius:1e38px;background-color:red'>x</div>",
+        ];
+        let mut engine = Engine::with_fixed_font();
+        for (i, page) in pages.into_iter().enumerate() {
+            let input = DocumentInput::html(format!("<body>{page}"), url("absurd.html"));
+            let rendered = engine
+                .load(&input, Viewport::new(800.0, 600.0), &MemoryResolver::new())
+                .unwrap()
+                .into_rendered();
+            let list = &rendered.display_list;
+            assert_eq!(list.validate(), Ok(()), "page {i}");
+            assert_eq!(DisplayList::from_bytes(&list.to_bytes()).as_ref(), Ok(list), "page {i}");
+            let size = rendered.document_size;
+            assert!(
+                size.width <= lhtml_css::MAX_LENGTH && size.height <= lhtml_css::MAX_LENGTH,
+                "page {i}"
+            );
+            for item in &list.items {
+                if let DisplayItem::Text(run) = item {
+                    assert!(run.size <= lhtml_css::MAX_FONT_SIZE, "page {i}");
+                }
+            }
+        }
+        let rendered = engine
+            .load(
+                &DocumentInput::html("x", url("v.html")),
+                Viewport::new(f32::INFINITY, f32::NAN),
+                &MemoryResolver::new(),
+            )
+            .unwrap()
+            .into_rendered();
+        assert_eq!(rendered.display_list.validate(), Ok(()));
+    }
 }

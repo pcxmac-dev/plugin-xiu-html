@@ -45,12 +45,12 @@ use lhtml_text::{FaceSource, FontId, TextSystem};
 /// table describes its faces.
 pub fn paint(tree: &FragmentTree, text: &dyn TextSystem) -> DisplayList {
     let mut list = DisplayList::new(Size {
-        width: tree.viewport.width,
-        height: tree.viewport.height,
+        width: px(tree.viewport.width),
+        height: px(tree.viewport.height),
     });
     list.size = Size {
-        width: tree.scrollable.width,
-        height: tree.scrollable.height,
+        width: px(tree.scrollable.width),
+        height: px(tree.scrollable.height),
     };
     // the viewport behind the canvas is white
     list.background = over_white(tree.canvas_background);
@@ -77,8 +77,14 @@ fn color(c: Rgba) -> Color {
     Color::rgba(c.r, c.g, c.b, c.a)
 }
 
+/// A coordinate or size as the list carries it: layout's positions are sums of clamped
+/// lengths, finite but not always within `lhtml_css::MAX_LENGTH`, and they saturate here.
+fn px(v: f32) -> f32 {
+    lhtml_css::clamp_length(v)
+}
+
 fn rect(r: lhtml_layout::Rect) -> Rect {
-    Rect::new(r.x, r.y, r.width, r.height)
+    Rect::new(px(r.x), px(r.y), px(r.width).max(0.0), px(r.height).max(0.0))
 }
 
 fn border_style(s: CssBorderStyle) -> BorderStyle {
@@ -245,10 +251,10 @@ impl Painter<'_> {
             });
         }
         let widths = Sides {
-            top: b.border.top,
-            right: b.border.right,
-            bottom: b.border.bottom,
-            left: b.border.left,
+            top: px(b.border.top).max(0.0),
+            right: px(b.border.right).max(0.0),
+            bottom: px(b.border.bottom).max(0.0),
+            left: px(b.border.left).max(0.0),
         };
         if widths.to_array().iter().any(|w| *w > 0.0) {
             self.list.push(DisplayItem::Border {
@@ -327,8 +333,8 @@ impl Painter<'_> {
             return;
         }
         let origin = Point {
-            x: ox + t.rect.x,
-            y: oy + t.baseline,
+            x: px(ox + t.rect.x),
+            y: px(oy + t.baseline),
         };
         let mut start = 0;
         while start < t.glyphs.len() {
@@ -357,8 +363,8 @@ impl Painter<'_> {
                         .iter()
                         .map(|g| Glyph {
                             id: g.glyph_id,
-                            x: g.x,
-                            y: g.y,
+                            x: px(g.x),
+                            y: px(g.y),
                         })
                         .collect(),
                     text,

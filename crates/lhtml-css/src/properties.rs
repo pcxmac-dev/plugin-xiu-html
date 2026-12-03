@@ -15,7 +15,7 @@ use lhtml_dom::QuirksMode;
 use crate::syntax::{ComponentValue, Token};
 use crate::values::{
     Color, ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone, Length, LengthContext, LengthPercentage,
-    LengthPercentageOrAuto, LengthPercentageOrNone, Rgba, ValueParser,
+    LengthPercentageOrAuto, LengthPercentageOrNone, MAX_FONT_SIZE, Rgba, ValueParser, clamp_length,
 };
 
 /// The initial `font-size`: `medium`, the user's default (16px until preferences reach it).
@@ -515,13 +515,14 @@ impl ComputedValues {
     }
 
     /// The used line height in px for this element's font (`normal` is 1.2 times the font
-    /// size until the text interface's font metrics reach the cascade).
+    /// size until the text interface's font metrics reach the cascade), clamped to
+    /// [`MAX_LENGTH`](crate::values::MAX_LENGTH).
     pub fn line_height_px(&self) -> f32 {
-        match self.line_height {
+        clamp_length(match self.line_height {
             ComputedLineHeight::Normal => self.font_size * 1.2,
             ComputedLineHeight::Number(n) => self.font_size * n,
             ComputedLineHeight::Px(px) => px,
-        }
+        })
     }
 }
 
@@ -558,15 +559,17 @@ fn compute_color(value: &Color, cx: &ComputeContext<'_>) -> Rgba {
     value.resolve(cx.parent.color)
 }
 
+/// The computed font size, from 0 to [`MAX_FONT_SIZE`].
 fn compute_font_size(value: &FontSize, cx: &ComputeContext<'_>) -> f32 {
     let parent = cx.parent.font_size;
-    match *value {
+    let size = match *value {
         FontSize::Length(LengthPercentage::Percentage(p)) => parent * p,
         FontSize::Length(LengthPercentage::Length(l)) => l.to_px(&cx.lengths),
         FontSize::Keyword(factor) => MEDIUM_FONT_SIZE * factor,
         FontSize::Larger => parent * 1.2,
         FontSize::Smaller => parent / 1.2,
-    }
+    };
+    clamp_length(size).clamp(0.0, MAX_FONT_SIZE)
 }
 
 /// `bolder` and `lighter` from the parent's weight (CSS Fonts 4's table).
@@ -592,7 +595,9 @@ fn compute_line_height(value: &LineHeight, cx: &ComputeContext<'_>) -> ComputedL
     match *value {
         LineHeight::Normal => ComputedLineHeight::Normal,
         LineHeight::Number(n) => ComputedLineHeight::Number(n),
-        LineHeight::Length(LengthPercentage::Percentage(p)) => ComputedLineHeight::Px(cx.lengths.font_size * p),
+        LineHeight::Length(LengthPercentage::Percentage(p)) => {
+            ComputedLineHeight::Px(clamp_length(cx.lengths.font_size * p))
+        }
         LineHeight::Length(LengthPercentage::Length(l)) => ComputedLineHeight::Px(l.to_px(&cx.lengths)),
     }
 }

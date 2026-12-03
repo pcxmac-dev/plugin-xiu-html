@@ -142,7 +142,7 @@ impl Layout<'_> {
         let font = self.font_info(style);
         let line_height = match style.line_height {
             ComputedLineHeight::Normal => font.ascent + font.descent + font.line_gap,
-            ComputedLineHeight::Number(n) => n * style.font_size,
+            ComputedLineHeight::Number(n) => lhtml_css::clamp_length(n * style.font_size),
             ComputedLineHeight::Px(px) => px,
         };
         let half_leading = (line_height - (font.ascent + font.descent)) / 2.0;
