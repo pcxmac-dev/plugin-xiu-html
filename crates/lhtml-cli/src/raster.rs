@@ -82,8 +82,14 @@ pub fn rasterize(
     }
     let (width, height) = (width as u32, height as u32);
     let mut base = Pixmap::new(width, height).ok_or_else(|| CliError::Raster("no memory for the image".to_string()))?;
+    // white shows through a canvas that is not opaque, as in a browser
+    base.fill(tiny_skia::Color::WHITE);
     let bg = list.background;
-    base.fill(tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
+    if bg.a > 0
+        && let Some(all) = tiny_skia::Rect::from_xywh(0.0, 0.0, width as f32, height as f32)
+    {
+        base.fill_rect(all, &paint(bg, false), Transform::identity(), None);
+    }
     let mut notes = RasterNotes::default();
     let fonts = map_fonts(list, text, &mut notes);
     let mut decoded: Vec<Option<Option<Pixmap>>> = vec![None; list.images.len()];
@@ -185,7 +191,7 @@ fn map_fonts(list: &DisplayList, text: &mut dyn Glyphs, notes: &mut RasterNotes)
             let id = text.match_font(&query);
             let same = id
                 .and_then(|id| text.face(id))
-                .is_some_and(|f| f.fingerprint == desc.fingerprint);
+                .is_some_and(|f| f.fingerprint == desc.fingerprint.0);
             if !same {
                 notes
                     .font_mismatches

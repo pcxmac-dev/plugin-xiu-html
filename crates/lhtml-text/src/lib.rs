@@ -171,7 +171,7 @@ pub struct FaceInfo {
     /// The face's index in its font file (a collection holds several).
     pub face_index: u32,
     /// [`fingerprint`] of the font file's bytes: the face's identity across machines.
-    pub fingerprint: u64,
+    pub fingerprint: [u8; 32],
     pub source: FaceSource,
     /// The axis values it was shaped with: a variable face's `wght` (from the weight asked,
     /// within the axis's range); empty for a face without axes.
@@ -340,16 +340,11 @@ impl<T: GlyphRasterizer + ?Sized> GlyphRasterizer for Box<T> {
     }
 }
 
-/// The fingerprint of a font file: FNV-1a over its bytes (64 bits). It is the face's
-/// identity in the display list's font table; `lhtml-display-list` defines the same
-/// function for images.
-pub fn fingerprint(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+/// The fingerprint of a font file: the SHA-256 of its bytes, the face's identity in the
+/// display list's font table (`lhtml_display_list::Fingerprint::of` is the same function).
+pub fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
 }
 
 #[cfg(test)]
@@ -369,8 +364,11 @@ mod tests {
     }
 
     #[test]
-    fn the_fingerprint_is_fnv1a_64() {
-        assert_eq!(fingerprint(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fingerprint(b"a"), 0xaf63_dc4c_8601_ec8c);
+    fn the_fingerprint_is_sha256() {
+        let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(
+            hex(fingerprint(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

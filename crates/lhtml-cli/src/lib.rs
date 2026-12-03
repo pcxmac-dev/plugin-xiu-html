@@ -261,6 +261,9 @@ pub fn dump_diagnostics(session: &DocumentSession) -> String {
     if !d.unknown_properties.is_empty() {
         let _ = writeln!(out, "properties not supported yet: {}", d.unknown_properties.join(", "));
     }
+    if !d.limits.is_empty() {
+        let _ = writeln!(out, "display list limits reached: {}", d.limits.join(", "));
+    }
     out
 }
 
@@ -318,6 +321,25 @@ mod tests {
         assert_eq!((image.width, image.height), (20, 20));
         assert_eq!(image.pixel(5, 5), Some([255, 0, 0, 255]));
         assert_eq!(image.pixel(15, 15), Some([0, 255, 0, 255]));
+    }
+
+    /// The list carries the canvas as computed; the rasterizer shows white through it, as
+    /// a browser does.
+    #[test]
+    fn white_shows_through_the_canvas() {
+        let clear = render("<!doctype html><body style='margin:0'>", 4.0, 4.0);
+        assert_eq!(clear.background, lhtml_display_list::Color::TRANSPARENT);
+        assert_eq!(raster(&clear).pixel(1, 1), Some([255, 255, 255, 255]));
+        let half = render(
+            "<!doctype html><body style='margin:0;background-color:rgba(0,0,255,0.5)'>",
+            4.0,
+            4.0,
+        );
+        let [r, g, b, a] = raster(&half).pixel(1, 1).unwrap();
+        assert!(
+            r.abs_diff(127) <= 1 && g.abs_diff(127) <= 1 && (b, a) == (255, 255),
+            "{r} {g} {b} {a}"
+        );
     }
 
     #[test]

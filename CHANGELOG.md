@@ -27,3 +27,27 @@ Its crates, each with what it owns and must not do in its documentation:
 GAPS.md starts with what cosmic-text and fontdb could not take; DESIGN.md has the data flow, the display list and the
 proposals for T31. CI: fmt, clippy and tests on Linux and Windows, a wasm32 check of every crate but the CLI, and the
 workspace checked with Rust 1.89.
+
+### After the review (2026-12-03, before the first push)
+
+- The repository is pcxmac-dev/plugin-xiu-html (D19), in `incoming/plugin-xiu-html`; the command-line tool is
+  `xiu-html`. The crates keep their `lhtml-*` names.
+- Resources: `file:` URLs naming another machine (`file://server/share`, `file://./pipe/name`) are denied before any
+  provider is asked, and the file provider checks a path's text (no network, verbatim or device path, device name,
+  stream or `..`; inside its folder) before it touches the disk.
+- Depth: elements nest no deeper than 512 (as Blink and WebKit), deeper boxes are flattened, the recursive stages run
+  on the engine's own 32 MiB stack, and the walks on the caller's thread (dumps, the overflow extent, dropping a
+  fragment tree) are iterative; CSS blocks nest no deeper than 64 and a `var()` substitution makes at most 65,536
+  values.
+- Lengths saturate at 33,554,431 px and font sizes at 10,000 px, so no page makes an infinite document.
+- Font instances: a `FontId` names a face at its variation coordinates (a variable face's `wght`) with the synthesis
+  its drawer applies (bold, a 14° oblique); the display list's font table carries both, and the CLI draws them.
+  `swash` 0.2.10 (already in the graph through cosmic-text) is a direct dependency, for glyph images with what
+  cosmic-text's glyph cache cannot take.
+- The display list format 0.1 is frozen: it only grows by appending (new variants last, new top-level tables after the
+  last part), the binary form is the list's parts after the header (the items' count read before any item), JSON is
+  read version first, validation bounds what a drawer allocates for (items, glyphs, layers, text size, coordinates,
+  tables), and `fixtures/0.1` holds a list with every item and variant in both forms, which every later reader must
+  read. Fonts and images are identified by SHA-256 (`Fingerprint`); `sha2` 0.10.9 is a new dependency, since an
+  FNV-1a fingerprint could be collided on purpose. The canvas colour is the computed one, transparent or not. Paint
+  keeps within the limits and the engine reports which a page reached.

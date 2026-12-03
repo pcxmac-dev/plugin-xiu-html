@@ -170,6 +170,9 @@ pub struct Diagnostics {
     pub missing: Vec<Missing>,
     /// Properties the author's style sheets use that the registry does not have yet.
     pub unknown_properties: Vec<String>,
+    /// The display list limits the last render reached (`lhtml_paint::LimitReached`): what
+    /// was not drawn, or drawn opaque.
+    pub limits: Vec<String>,
 }
 
 /// A rendered document.
@@ -418,7 +421,8 @@ impl<T: TextSystem + Send> Engine<T> {
             height: session.viewport.height,
         };
         session.fragments = layout(&session.boxes, viewport, &mut self.text);
-        let display_list = lhtml_paint::paint(&session.fragments, &self.text);
+        let (display_list, limits) = lhtml_paint::paint_noting(&session.fragments, &self.text);
+        session.rendered.diagnostics.limits = limits.iter().map(|l| format!("{l:?}")).collect();
         session.rendered.document_size = display_list.size;
         session.rendered.display_list = display_list;
     }
@@ -640,7 +644,7 @@ fn load_images(
                     .or_else(|| resource.media_type.clone()),
                 width: size.width as f32,
                 height: size.height as f32,
-                fingerprint: Some(lhtml_display_list::fingerprint(&resource.bytes)),
+                fingerprint: Some(lhtml_display_list::Fingerprint::of(&resource.bytes).0),
             },
         );
     }

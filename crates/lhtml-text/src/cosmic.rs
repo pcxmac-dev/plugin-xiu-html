@@ -210,7 +210,7 @@ impl CosmicTextSystem {
                 });
                 (fingerprint(data), axis)
             })
-            .unwrap_or((0, None));
+            .unwrap_or(([0; 32], None));
         let info = FaceInfo {
             id: FontId(u32::MAX),
             family: face.families.first().map(|(n, _)| n.clone()).unwrap_or_default(),
@@ -784,7 +784,7 @@ mod tests {
             return;
         };
         let face = text.face(font).unwrap().clone();
-        assert_ne!(face.fingerprint, 0);
+        assert_ne!(face.fingerprint, [0; 32]);
         let metrics = text.metrics(font).unwrap();
         assert!(metrics.ascent > 0.0 && metrics.descent >= 0.0);
         let request = ShapeRequest {

@@ -1,25 +1,32 @@
 //! plugin-xiu-html's display list: what a page draws, as a flat list of paint commands in
-//! painting order, which Xiu draws with wgpu natively and in WASM, and later over Liminal
-//! Net (D19).
+//! painting order, which Xiu draws with wgpu natively and in WASM, and over Liminal Net
+//! (D19).
 //!
 //! # What this crate owns
 //!
 //! - The format: [`DisplayList`] with its items ([`DisplayItem`]), its font and image
-//!   tables, the canvas background, and its [`FormatVersion`].
+//!   tables, the canvas background, and its [`FormatVersion`], with the rules by which it
+//!   may change (on [`FormatVersion`]): a later minor version only appends.
 //! - Its two encodings: JSON ([`DisplayList::to_json`], for people, tests and fixtures) and
 //!   binary ([`DisplayList::to_bytes`]: the magic `LHDL`, the version as two little-endian
-//!   `u16`s, then postcard), each read back with a version check and validation.
+//!   `u16`s, then the list's parts in postcard), each read back version first, then
+//!   validated. The 0.1 fixtures in `fixtures/0.1` are what every later reader must read.
+//! - Identity ([`Fingerprint`]): fonts and images are named by the SHA-256 of their bytes.
 //! - Validation ([`DisplayList::validate`]): pushes and pops balanced and nested, indexes
-//!   inside their tables, numbers finite, depth limited. A receiver validates before
-//!   drawing.
+//!   inside their tables, numbers finite and bounded, and the limits a drawer allocates by
+//!   ([`MAX_ITEMS`], [`MAX_GLYPHS`], [`MAX_RUN_GLYPHS`], [`MAX_TEXT_SIZE`], [`MAX_LAYERS`],
+//!   [`MAX_DEPTH`]). A receiver validates before drawing.
 //!
 //! # What it must not do
 //!
-//! - Depend on the rest of the engine: it is the boundary. Xiu depends on this crate (and
-//!   serde) alone.
-//! - Carry pixels or font files: the tables name fonts and images (with fingerprints); how
-//!   the drawer gets their bytes is T31's decision (DESIGN.md).
+//! - Depend on the rest of the engine: it is the boundary. Xiu depends on this crate (with
+//!   serde, postcard and sha2) alone.
+//! - Carry pixels or font files: the tables name fonts and images by fingerprint; how the
+//!   drawer gets their bytes is T31's decision (DESIGN.md).
 //! - Carry anything that does not draw: no DOM, no styles, no script.
+//! - Vouch for its bytes: neither form has a checksum, and a flipped bit can still decode
+//!   to a list that validates and draws something else. Integrity and authenticity are the
+//!   transport's (Liminal Net's channel, a file system's own checks).
 //!
 //! Units are CSS px as `f32`, y down, with the document's top left at the origin; colours
 //! are sRGB, RGBA8 with straight alpha. Items draw in list order, later over earlier.
@@ -28,7 +35,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 
 /// The binary form's first four bytes.
 pub const MAGIC: [u8; 4] = *b"LHDL";
@@ -36,11 +44,54 @@ pub const MAGIC: [u8; 4] = *b"LHDL";
 /// The most pushes open at once (clips, transforms and stacking contexts together).
 pub const MAX_DEPTH: usize = 1024;
 
+/// The most stacking contexts with an opacity below 1 open at once: each is a layer the
+/// drawer composites, an offscreen target as large as what it covers.
+pub const MAX_LAYERS: usize = 32;
+
+/// The most items in a list. The binary reader checks the count before it reads an item,
+/// so a short list cannot claim a large allocation.
+pub const MAX_ITEMS: usize = 1 << 20;
+
+/// The most glyphs in all the runs together.
+pub const MAX_GLYPHS: usize = 1 << 22;
+
+/// The most glyphs in one run.
+pub const MAX_RUN_GLYPHS: usize = 1 << 16;
+
+/// The largest text, in px: a glyph costs its size squared to rasterize.
+pub const MAX_TEXT_SIZE: f32 = 10_000.0;
+
+/// The largest magnitude of any number but opacity and text size (coordinates, sizes,
+/// widths, radii, matrix entries): 2^30, so that a drawer's arithmetic on them stays
+/// finite.
+pub const MAX_COORDINATE: f32 = 1_073_741_824.0;
+
+/// The most entries in the font table, and in the image table.
+pub const MAX_FONTS: usize = 1 << 16;
+pub const MAX_IMAGES: usize = 1 << 16;
+
 /// The most variation axes a font table entry sets (OpenType fonts have a handful).
 pub const MAX_VARIATIONS: usize = 64;
 
 /// The format's version. A reader reads its own major version, at its own minor version or
-/// below; a minor version adds items or fields, a major version changes them.
+/// below.
+///
+/// # How the format may change
+///
+/// postcard, the binary form, is not self-describing: a reader decodes by the shape it
+/// knows, so a field added to an existing struct would make every older list decode into
+/// garbage. So a minor version (0.1 to 0.2) only appends:
+///
+/// - new variants at the end of [`DisplayItem`], or of any other enum of the format;
+/// - new top-level tables at the end of the list: in JSON with `#[serde(default)]`, in the
+///   binary form as parts after the last one, read only from lists of the minor version
+///   that added them ([`DisplayList::from_bytes`]).
+///
+/// It never adds a field to an existing struct or variant, and never reorders, removes or
+/// retypes anything; a new field is a new item variant, or a table beside the items keyed by
+/// item index. Its limits may grow, never shrink. Anything else is a major version. Every
+/// later reader of major version 0 reads the 0.1 fixtures (`fixtures/0.1`, checked by
+/// `tests/format_0_1.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FormatVersion {
     pub major: u16,
@@ -59,6 +110,71 @@ impl FormatVersion {
 impl fmt::Display for FormatVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// The SHA-256 of a font file's or an image's bytes: its identity in the tables, which a
+/// drawer checks bytes against and keys what it holds by. JSON writes it as 64 lower-case
+/// hexadecimal digits, the binary form as its 32 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Fingerprint(pub [u8; 32]);
+
+impl Fingerprint {
+    /// The fingerprint of these bytes.
+    pub fn of(bytes: &[u8]) -> Fingerprint {
+        Fingerprint(Sha256::digest(bytes).into())
+    }
+
+    pub fn to_hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Reads 64 hexadecimal digits (either case).
+    pub fn from_hex(text: &str) -> Option<Fingerprint> {
+        let digits = text.as_bytes();
+        if digits.len() != 64 {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (byte, pair) in out.iter_mut().zip(digits.chunks(2)) {
+            let pair = std::str::from_utf8(pair).ok()?;
+            *byte = u8::from_str_radix(pair, 16).ok()?;
+        }
+        Some(Fingerprint(out))
+    }
+}
+
+impl fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Fingerprint({})", self.to_hex())
+    }
+}
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl Serialize for Fingerprint {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&self.to_hex())
+        } else {
+            self.0.serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Fingerprint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let text = String::deserialize(deserializer)?;
+            Fingerprint::from_hex(&text)
+                .ok_or_else(|| serde::de::Error::custom("a fingerprint is 64 hexadecimal digits"))
+        } else {
+            <[u8; 32]>::deserialize(deserializer).map(Fingerprint)
+        }
     }
 }
 
@@ -180,16 +296,16 @@ pub struct Glyph {
     pub y: f32,
 }
 
-/// Shaped text in one font, size and colour.
+/// Shaped text in one font instance, size and colour.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TextRun {
     pub font: FontIndex,
-    /// The font size in px.
+    /// The font size in px, from 0 to [`MAX_TEXT_SIZE`].
     pub size: f32,
     pub color: Color,
     /// Where the run's baseline starts.
     pub origin: Point,
-    /// In visual order.
+    /// In visual order; at most [`MAX_RUN_GLYPHS`].
     pub glyphs: Vec<Glyph>,
     /// The text the glyphs show, for selection, search and accessibility.
     pub text: String,
@@ -207,7 +323,9 @@ pub enum ImageRendering {
     Pixelated,
 }
 
-/// A paint command.
+/// A paint command. Every rectangle, a clip's too, is in the space the transforms pushed
+/// before it make: a clip moves with the current transform, and stays where it was put when
+/// a later transform is pushed inside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DisplayItem {
     /// A filled rectangle, rounded when `radii` is given (backgrounds).
@@ -231,20 +349,24 @@ pub enum DisplayItem {
         rect: Rect,
         rendering: ImageRendering,
     },
-    /// Clips what follows, up to the matching pop, to `rect` (rounded when `radii` is given).
+    /// Clips what follows, up to the matching pop, to `rect` (rounded when `radii` is given),
+    /// intersected with the clips open around it.
     PushClip {
         rect: Rect,
         radii: Option<Radii>,
     },
     PopClip,
     /// Transforms what follows, up to the matching pop, by the 2D affine matrix
-    /// `[a, b, c, d, e, f]`: x' = a x + c y + e, y' = b x + d y + f.
+    /// `[a, b, c, d, e, f]`: x' = a x + c y + e, y' = b x + d y + f, after the transforms
+    /// open around it. 2D only: CSS's 3D transforms will be an item of their own (a 4x4
+    /// matrix) in a later minor version.
     PushTransform {
         matrix: [f32; 6],
     },
     PopTransform,
     /// What follows, up to the matching pop, is one stacking context, composited as a group
-    /// with `opacity`. Items are already in painting order: `z_index` is for inspection.
+    /// with `opacity` (below 1, a layer: at most [`MAX_LAYERS`] open at once). Items are
+    /// already in painting order: `z_index` is for inspection.
     PushStackingContext {
         z_index: i32,
         opacity: f32,
@@ -310,8 +432,8 @@ pub struct FontDescriptor {
     pub stretch: f32,
     /// The face's index in its font file.
     pub face_index: u32,
-    /// [`fingerprint`] of the font file's bytes: glyph ids mean something only in that file.
-    pub fingerprint: u64,
+    /// The font file's: glyph ids mean something only in that file.
+    pub fingerprint: Fingerprint,
     pub source: FontSource,
     /// The axis values the runs were shaped at: a variable face's `wght` for the weight
     /// asked; empty for a face without axes. At most [`MAX_VARIATIONS`].
@@ -327,8 +449,8 @@ pub struct ImageDescriptor {
     /// The natural size in image pixels.
     pub width: u32,
     pub height: u32,
-    /// [`fingerprint`] of the image's bytes, when the engine had them.
-    pub fingerprint: Option<u64>,
+    /// The image's bytes' (as fetched, before decoding), when the engine had them.
+    pub fingerprint: Option<Fingerprint>,
 }
 
 /// A page's paint commands, ready to draw.
@@ -339,8 +461,10 @@ pub struct DisplayList {
     pub viewport: Size,
     /// The document's size: its scrollable area, at least the viewport.
     pub size: Size,
-    /// The canvas's colour, drawn under everything across the whole canvas (the root's or
-    /// the body's background, CSS Backgrounds 3, 2.11.2).
+    /// The canvas's colour, under everything across the whole canvas (the root's or the
+    /// body's background, CSS Backgrounds 3, 2.11.2). It may be transparent: what shows
+    /// through is the drawer's (a browser's white; whatever is behind the page in Xiu's
+    /// scene; the CLI draws white).
     pub background: Color,
     pub fonts: Vec<FontDescriptor>,
     pub images: Vec<ImageDescriptor>,
@@ -349,6 +473,7 @@ pub struct DisplayList {
 
 /// Why a list could not be read.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum FormatError {
     /// The binary form does not start with [`MAGIC`].
     BadMagic,
@@ -379,6 +504,7 @@ impl std::error::Error for FormatError {}
 
 /// What [`DisplayList::validate`] finds; the numbers are item indexes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ValidationError {
     /// A pop with nothing of its kind open on top.
     UnbalancedPop(usize),
@@ -386,15 +512,23 @@ pub enum ValidationError {
     Unclosed(usize),
     /// More than [`MAX_DEPTH`] pushes open.
     TooDeep(usize),
+    /// More than [`MAX_LAYERS`] stacking contexts with an opacity below 1 open.
+    TooManyLayers(usize),
     /// A font or image index past its table.
     IndexOutOfRange(usize),
-    /// A number not finite, or a size or opacity out of range (`None`: the list's header).
+    /// A number not finite or out of its range: a coordinate or size past
+    /// [`MAX_COORDINATE`], a size or width below 0, text above [`MAX_TEXT_SIZE`], an opacity
+    /// outside 0 to 1 (`None`: the list's header).
     BadNumber(Option<usize>),
     /// A run whose glyphs and clusters differ in number, or a cluster past its text.
     BadClusters(usize),
     /// A font table entry out of range: its weight, stretch, variations or synthesis (the
     /// number is the entry's index in the font table).
     BadFont(usize),
+    /// Past a size limit: more than [`MAX_ITEMS`] items, [`MAX_FONTS`] fonts or
+    /// [`MAX_IMAGES`] images (`None`), or a run past [`MAX_RUN_GLYPHS`] or the glyphs past
+    /// [`MAX_GLYPHS`] (the item).
+    TooLarge(Option<usize>),
 }
 
 impl fmt::Display for ValidationError {
@@ -403,23 +537,31 @@ impl fmt::Display for ValidationError {
             ValidationError::UnbalancedPop(i) => write!(f, "item {i} pops what is not open"),
             ValidationError::Unclosed(n) => write!(f, "{n} pushes left open"),
             ValidationError::TooDeep(i) => write!(f, "item {i} opens more than {MAX_DEPTH} levels"),
+            ValidationError::TooManyLayers(i) => write!(f, "item {i} opens more than {MAX_LAYERS} layers"),
             ValidationError::IndexOutOfRange(i) => write!(f, "item {i} names a font or image past its table"),
             ValidationError::BadNumber(Some(i)) => write!(f, "item {i} has a number out of range"),
             ValidationError::BadNumber(None) => f.write_str("the header has a number out of range"),
             ValidationError::BadClusters(i) => write!(f, "item {i}'s clusters do not match its glyphs"),
             ValidationError::BadFont(i) => write!(f, "font table entry {i} is out of range"),
+            ValidationError::TooLarge(Some(i)) => write!(f, "item {i} passes the glyph limits"),
+            ValidationError::TooLarge(None) => f.write_str("too many items, fonts or images"),
         }
     }
 }
 
 impl std::error::Error for ValidationError {}
 
-fn finite(values: &[f32]) -> bool {
-    values.iter().all(|v| v.is_finite())
+/// Every number finite and within [`MAX_COORDINATE`].
+fn bounded(values: &[f32]) -> bool {
+    values.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)
+}
+
+fn size_ok(s: &Size) -> bool {
+    bounded(&[s.width, s.height]) && s.width >= 0.0 && s.height >= 0.0
 }
 
 fn rect_ok(r: &Rect) -> bool {
-    finite(&[r.x, r.y, r.width, r.height]) && r.width >= 0.0 && r.height >= 0.0
+    bounded(&[r.x, r.y, r.width, r.height]) && r.width >= 0.0 && r.height >= 0.0
 }
 
 fn font_ok(font: &FontDescriptor) -> bool {
@@ -437,7 +579,7 @@ fn radii_ok(r: &Option<Radii>) -> bool {
     r.as_ref().is_none_or(|r| {
         [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
             .iter()
-            .all(|s| finite(&[s.width, s.height]) && s.width >= 0.0 && s.height >= 0.0)
+            .all(size_ok)
     })
 }
 
@@ -445,17 +587,63 @@ fn radii_ok(r: &Option<Radii>) -> bool {
 enum Open {
     Clip,
     Transform,
-    StackingContext,
+    /// Whether it is a layer (an opacity below 1).
+    StackingContext(bool),
+}
+
+/// A reader of the binary form's parts, in order.
+struct Parts<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Parts<'a> {
+    fn take<T: Deserialize<'a>>(&mut self, what: &str) -> Result<T, FormatError> {
+        let (value, rest) =
+            postcard::take_from_bytes(self.bytes).map_err(|e| FormatError::Binary(format!("{what}: {e}")))?;
+        self.bytes = rest;
+        Ok(value)
+    }
+
+    /// A sequence's length (postcard's: LEB128), refused past `limit` before anything is
+    /// allocated for it.
+    fn length(&mut self, what: &str, limit: usize) -> Result<usize, FormatError> {
+        let mut value: u64 = 0;
+        for i in 0..10 {
+            let Some((&byte, rest)) = self.bytes.split_first() else {
+                break;
+            };
+            self.bytes = rest;
+            value |= u64::from(byte & 0x7f) << (7 * i);
+            if byte & 0x80 == 0 {
+                return match usize::try_from(value) {
+                    Ok(n) if n <= limit => Ok(n),
+                    _ => Err(FormatError::Invalid(ValidationError::TooLarge(None))),
+                };
+            }
+        }
+        Err(FormatError::Binary(format!("{what}: a bad length")))
+    }
+
+    fn finish(self) -> Result<(), FormatError> {
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(FormatError::Binary(format!(
+                "{} bytes after the last part",
+                self.bytes.len()
+            )))
+        }
+    }
 }
 
 impl DisplayList {
-    /// An empty list for a viewport, white canvas, the current version.
+    /// An empty list for a viewport, at the current version, its canvas transparent.
     pub fn new(viewport: Size) -> DisplayList {
         DisplayList {
             version: FormatVersion::CURRENT,
             viewport,
             size: viewport,
-            background: Color::WHITE,
+            background: Color::TRANSPARENT,
             fonts: Vec::new(),
             images: Vec::new(),
             items: Vec::new(),
@@ -485,28 +673,25 @@ impl DisplayList {
     }
 
     /// Checks what a drawer relies on: balanced, nested pushes and pops no deeper than
-    /// [`MAX_DEPTH`]; table indexes in range; finite numbers, sizes not negative, opacity in
-    /// 0 to 1; one cluster per glyph, each inside its text; font table entries in range.
+    /// [`MAX_DEPTH`], layers no deeper than [`MAX_LAYERS`]; table indexes in range; numbers
+    /// finite and within [`MAX_COORDINATE`], sizes not negative, opacity in 0 to 1, text no
+    /// larger than [`MAX_TEXT_SIZE`]; one cluster per glyph, each inside its text; font table
+    /// entries in range; no more items, glyphs, fonts or images than the limits.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        let header = [
-            self.viewport.width,
-            self.viewport.height,
-            self.size.width,
-            self.size.height,
-        ];
-        if !finite(&header) || header.iter().any(|v| *v < 0.0) {
+        if !size_ok(&self.viewport) || !size_ok(&self.size) {
             return Err(ValidationError::BadNumber(None));
+        }
+        if self.items.len() > MAX_ITEMS || self.fonts.len() > MAX_FONTS || self.images.len() > MAX_IMAGES {
+            return Err(ValidationError::TooLarge(None));
         }
         if let Some(i) = self.fonts.iter().position(|f| !font_ok(f)) {
             return Err(ValidationError::BadFont(i));
         }
         let mut open: Vec<Open> = Vec::new();
+        let mut layers = 0;
+        let mut glyphs = 0;
         for (i, item) in self.items.iter().enumerate() {
             let bad = ValidationError::BadNumber(Some(i));
-            let mut pop = |kind: Open| match open.pop() {
-                Some(top) if top == kind => Ok(()),
-                _ => Err(ValidationError::UnbalancedPop(i)),
-            };
             let pushed = match item {
                 DisplayItem::Rect { rect, radii, .. } => {
                     if !rect_ok(rect) || !radii_ok(radii) {
@@ -518,7 +703,7 @@ impl DisplayList {
                     rect, widths, radii, ..
                 } => {
                     let w = widths.to_array();
-                    if !rect_ok(rect) || !radii_ok(radii) || !finite(&w) || w.iter().any(|v| *v < 0.0) {
+                    if !rect_ok(rect) || !radii_ok(radii) || !bounded(&w) || w.iter().any(|v| *v < 0.0) {
                         return Err(bad);
                     }
                     None
@@ -527,10 +712,14 @@ impl DisplayList {
                     if run.font.0 as usize >= self.fonts.len() {
                         return Err(ValidationError::IndexOutOfRange(i));
                     }
-                    let numbers = run.glyphs.iter().flat_map(|g| [g.x, g.y]);
-                    if !finite(&[run.size, run.origin.x, run.origin.y])
-                        || run.size < 0.0
-                        || !numbers.into_iter().all(f32::is_finite)
+                    glyphs += run.glyphs.len();
+                    if run.glyphs.len() > MAX_RUN_GLYPHS || glyphs > MAX_GLYPHS {
+                        return Err(ValidationError::TooLarge(Some(i)));
+                    }
+                    let positions = run.glyphs.iter().all(|g| bounded(&[g.x, g.y]));
+                    if !(0.0..=MAX_TEXT_SIZE).contains(&run.size)
+                        || !bounded(&[run.origin.x, run.origin.y])
+                        || !positions
                     {
                         return Err(bad);
                     }
@@ -557,7 +746,7 @@ impl DisplayList {
                     Some(Open::Clip)
                 }
                 DisplayItem::PushTransform { matrix } => {
-                    if !finite(matrix) {
+                    if !bounded(matrix) {
                         return Err(bad);
                     }
                     Some(Open::Transform)
@@ -566,24 +755,34 @@ impl DisplayList {
                     if !(0.0..=1.0).contains(opacity) {
                         return Err(bad);
                     }
-                    Some(Open::StackingContext)
+                    Some(Open::StackingContext(*opacity < 1.0))
                 }
-                DisplayItem::PopClip => {
-                    pop(Open::Clip)?;
-                    None
-                }
-                DisplayItem::PopTransform => {
-                    pop(Open::Transform)?;
-                    None
-                }
-                DisplayItem::PopStackingContext => {
-                    pop(Open::StackingContext)?;
+                DisplayItem::PopClip | DisplayItem::PopTransform | DisplayItem::PopStackingContext => {
+                    let top = open.pop();
+                    let matched = matches!(
+                        (item, top),
+                        (DisplayItem::PopClip, Some(Open::Clip))
+                            | (DisplayItem::PopTransform, Some(Open::Transform))
+                            | (DisplayItem::PopStackingContext, Some(Open::StackingContext(_)))
+                    );
+                    if !matched {
+                        return Err(ValidationError::UnbalancedPop(i));
+                    }
+                    if top == Some(Open::StackingContext(true)) {
+                        layers -= 1;
+                    }
                     None
                 }
             };
             if let Some(kind) = pushed {
                 if open.len() >= MAX_DEPTH {
                     return Err(ValidationError::TooDeep(i));
+                }
+                if kind == Open::StackingContext(true) {
+                    layers += 1;
+                    if layers > MAX_LAYERS {
+                        return Err(ValidationError::TooManyLayers(i));
+                    }
                 }
                 open.push(kind);
             }
@@ -601,14 +800,25 @@ impl DisplayList {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    /// Reads the JSON form: version checked, then validated.
+    /// Reads the JSON form: the version first (a newer list's new items are refused as a
+    /// version, not as bad JSON), then the list, then validated.
     pub fn from_json(json: &str) -> Result<DisplayList, FormatError> {
+        #[derive(Deserialize)]
+        struct Header {
+            version: FormatVersion,
+        }
+        let header: Header = serde_json::from_str(json).map_err(|e| FormatError::Json(e.to_string()))?;
+        if !FormatVersion::CURRENT.reads(header.version) {
+            return Err(FormatError::Version(header.version));
+        }
         let list: DisplayList = serde_json::from_str(json).map_err(|e| FormatError::Json(e.to_string()))?;
         list.checked()
     }
 
     /// The binary form: [`MAGIC`], the version (major then minor, little-endian `u16`s),
-    /// then the list in postcard.
+    /// then the list's parts in postcard, one after another: the viewport, the size, the
+    /// background, the font table, the image table and the items (the version is the
+    /// header's alone). A later minor version appends its parts after these.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64);
         out.extend_from_slice(&MAGIC);
@@ -616,12 +826,19 @@ impl DisplayList {
         out.extend_from_slice(&self.version.minor.to_le_bytes());
         // postcard fails only on types it cannot represent (maps of unknown length,
         // deserialize_any), and the format has none
-        out.extend(postcard::to_allocvec(self).unwrap_or_default());
+        let mut part = |bytes: postcard::Result<Vec<u8>>| out.extend(bytes.unwrap_or_default());
+        part(postcard::to_allocvec(&self.viewport));
+        part(postcard::to_allocvec(&self.size));
+        part(postcard::to_allocvec(&self.background));
+        part(postcard::to_allocvec(&self.fonts));
+        part(postcard::to_allocvec(&self.images));
+        part(postcard::to_allocvec(&self.items));
         out
     }
 
-    /// Reads the binary form: magic and version checked before anything else is read, then
-    /// validated.
+    /// Reads the binary form: magic and version checked before anything else is read; then
+    /// the parts of that version, the items' count checked against [`MAX_ITEMS`] before
+    /// any is read; nothing may be left over; then validated.
     pub fn from_bytes(bytes: &[u8]) -> Result<DisplayList, FormatError> {
         if bytes.len() < 8 || bytes[..4] != MAGIC {
             return Err(FormatError::BadMagic);
@@ -633,13 +850,30 @@ impl DisplayList {
         if !FormatVersion::CURRENT.reads(version) {
             return Err(FormatError::Version(version));
         }
-        let list: DisplayList = postcard::from_bytes(&bytes[8..]).map_err(|e| FormatError::Binary(e.to_string()))?;
-        if list.version != version {
-            return Err(FormatError::Binary(
-                "the header's version and the list's differ".to_string(),
-            ));
+        let mut parts = Parts { bytes: &bytes[8..] };
+        let viewport = parts.take("the viewport")?;
+        let size = parts.take("the size")?;
+        let background = parts.take("the background")?;
+        let fonts = parts.take("the font table")?;
+        let images = parts.take("the image table")?;
+        let count = parts.length("the items", MAX_ITEMS)?;
+        let mut items = Vec::with_capacity(count.min(4096));
+        for _ in 0..count {
+            items.push(parts.take("an item")?);
         }
-        list.checked()
+        // a minor version after 0.1 reads its own parts here, each only when
+        // `version.minor` is at least the minor version that added it
+        parts.finish()?;
+        DisplayList {
+            version,
+            viewport,
+            size,
+            background,
+            fonts,
+            images,
+            items,
+        }
+        .checked()
     }
 
     fn checked(self) -> Result<DisplayList, FormatError> {
@@ -649,17 +883,6 @@ impl DisplayList {
         self.validate().map_err(FormatError::Invalid)?;
         Ok(self)
     }
-}
-
-/// FNV-1a over the bytes (64 bits): fonts' and images' identity in the tables. The text
-/// crate computes the same for its faces.
-pub fn fingerprint(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 #[cfg(test)]
@@ -678,7 +901,7 @@ mod tests {
             style: FontStyle::Normal,
             stretch: 100.0,
             face_index: 0,
-            fingerprint: fingerprint(b"face"),
+            fingerprint: Fingerprint::of(b"face"),
             source: FontSource::Builtin("fixed".into()),
             variations: vec![FontVariation {
                 tag: "wght".into(),
@@ -769,6 +992,25 @@ mod tests {
     }
 
     #[test]
+    fn fingerprints_are_sha256_and_hex_in_json() {
+        assert_eq!(
+            Fingerprint::of(b"").to_hex(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let abc = Fingerprint::of(b"abc");
+        assert_eq!(
+            abc.to_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(Fingerprint::from_hex(&abc.to_hex().to_uppercase()), Some(abc));
+        assert_eq!(Fingerprint::from_hex("ba78"), None);
+        assert_eq!(Fingerprint::from_hex(&"g".repeat(64)), None);
+        assert_eq!(serde_json::to_string(&abc).unwrap(), format!("\"{}\"", abc.to_hex()));
+        // the binary form: the 32 bytes as they are
+        assert_eq!(postcard::to_allocvec(&abc).unwrap(), abc.0.to_vec());
+    }
+
+    #[test]
     fn readers_refuse_other_versions_and_bad_bytes() {
         let mut bytes = sample().to_bytes();
         bytes[4] = 1;
@@ -781,11 +1023,41 @@ mod tests {
             DisplayList::from_bytes(b"LHDL\0\0\x01\0\xff"),
             Err(FormatError::Binary(_))
         ));
+        let mut longer = sample().to_bytes();
+        longer.push(0);
+        assert!(matches!(DisplayList::from_bytes(&longer), Err(FormatError::Binary(_))));
         let mut newer = sample();
         newer.version.minor = 2;
         assert_eq!(
             DisplayList::from_json(&newer.to_json()),
             Err(FormatError::Version(FormatVersion { major: 0, minor: 2 }))
+        );
+        // a newer list with an item this reader does not know is refused for its version,
+        // before the item is read
+        let json = newer.to_json().replace("\"PopClip\"", "\"PopFilter\"");
+        assert_eq!(
+            DisplayList::from_json(&json),
+            Err(FormatError::Version(FormatVersion { major: 0, minor: 2 }))
+        );
+    }
+
+    /// A list that claims more items than MAX_ITEMS is refused from its count, before
+    /// anything is allocated for them: each pop is one byte in the binary form.
+    #[test]
+    fn the_item_count_is_checked_before_reading() {
+        let list = DisplayList::new(Size::default());
+        let mut bytes = list.to_bytes();
+        // the empty item table is its last byte, a zero count
+        assert_eq!(bytes.pop(), Some(0));
+        let mut count = MAX_ITEMS as u64 + 1;
+        while count >= 0x80 {
+            bytes.push((count as u8 & 0x7f) | 0x80);
+            count >>= 7;
+        }
+        bytes.push(count as u8);
+        assert_eq!(
+            DisplayList::from_bytes(&bytes),
+            Err(FormatError::Invalid(ValidationError::TooLarge(None)))
         );
     }
 
@@ -823,6 +1095,45 @@ mod tests {
         assert_eq!(deep.validate(), Err(ValidationError::TooDeep(MAX_DEPTH)));
     }
 
+    /// The review's case: a run at 1e30 px validated, and 1,024 nested opacity groups,
+    /// each a full-size layer for Xiu.
+    #[test]
+    fn what_a_drawer_allocates_for_is_bounded() {
+        let mut list = sample();
+        if let DisplayItem::Text(run) = &mut list.items[4] {
+            run.size = 1e30;
+        }
+        assert_eq!(list.validate(), Err(ValidationError::BadNumber(Some(4))));
+        let mut list = sample();
+        if let DisplayItem::Text(run) = &mut list.items[4] {
+            run.glyphs = vec![run.glyphs[0]; MAX_RUN_GLYPHS + 1];
+            run.clusters = vec![0; MAX_RUN_GLYPHS + 1];
+        }
+        assert_eq!(list.validate(), Err(ValidationError::TooLarge(Some(4))));
+        let mut list = sample();
+        list.items[1] = DisplayItem::Rect {
+            rect: Rect::new(0.0, 0.0, MAX_COORDINATE * 2.0, 1.0),
+            color: Color::BLACK,
+            radii: None,
+        };
+        assert_eq!(list.validate(), Err(ValidationError::BadNumber(Some(1))));
+        let layer = DisplayItem::PushStackingContext {
+            z_index: 0,
+            opacity: 0.5,
+        };
+        let mut layers = DisplayList::new(Size::default());
+        layers.items = std::iter::repeat_n(layer.clone(), MAX_LAYERS + 1).collect();
+        assert_eq!(layers.validate(), Err(ValidationError::TooManyLayers(MAX_LAYERS)));
+        // as many layers one after another as the items allow
+        layers.items = (0..MAX_LAYERS * 4)
+            .flat_map(|_| [layer.clone(), DisplayItem::PopStackingContext])
+            .collect();
+        assert_eq!(layers.validate(), Ok(()));
+        let mut many = DisplayList::new(Size::default());
+        many.items = vec![DisplayItem::PopClip; MAX_ITEMS + 1];
+        assert_eq!(many.validate(), Err(ValidationError::TooLarge(None)));
+    }
+
     #[test]
     fn font_entries_are_checked() {
         let bad: [fn(&mut FontDescriptor); 7] = [
@@ -846,5 +1157,44 @@ mod tests {
             spoil(&mut list.fonts[0]);
             assert_eq!(list.validate(), Err(ValidationError::BadFont(0)), "case {i}");
         }
+    }
+
+    /// Why the format only appends (FormatVersion's rules), shown on postcard itself: an
+    /// enum's new last variant leaves older bytes readable; a struct's new field does not,
+    /// and can even decode older bytes without an error.
+    #[test]
+    fn postcard_reads_appended_variants_and_misreads_added_fields() {
+        #[derive(Serialize)]
+        enum Old {
+            A(u8),
+            B,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        enum New {
+            A(u8),
+            B,
+            #[allow(dead_code)]
+            C(String),
+        }
+        let old = postcard::to_allocvec(&vec![Old::A(7), Old::B]).unwrap();
+        assert_eq!(postcard::from_bytes::<Vec<New>>(&old), Ok(vec![New::A(7), New::B]));
+
+        #[derive(Serialize)]
+        struct OldRect {
+            x: f32,
+            w: f32,
+        }
+        #[derive(Debug, Deserialize)]
+        struct NewRect {
+            x: f32,
+            #[serde(default)]
+            radius: f32,
+            w: f32,
+        }
+        let two = postcard::to_allocvec(&(OldRect { x: 1.0, w: 2.0 }, OldRect { x: 3.0, w: 4.0 })).unwrap();
+        // the first rect's w is read as the new radius and the second's x as its w: no
+        // error (serde's default does not help a format without field names)
+        let misread: NewRect = postcard::from_bytes(&two).unwrap();
+        assert_eq!((misread.x, misread.radius, misread.w), (1.0, 2.0, 3.0));
     }
 }

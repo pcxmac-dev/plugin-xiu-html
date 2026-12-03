@@ -13,6 +13,10 @@
 //!   resolved), text runs (split by font, with the list's font table), images (the image
 //!   table), and the canvas background.
 //! - `visibility: hidden`: an element's own backgrounds, borders and text are not drawn.
+//! - Keeping within the display list's limits, so that every list it makes validates: text
+//!   runs split at `MAX_RUN_GLYPHS`; past `MAX_LAYERS` open layers a group is composited
+//!   opaque; past `MAX_ITEMS` items, `MAX_GLYPHS` glyphs, `MAX_FONTS` fonts or `MAX_IMAGES`
+//!   images the rest is not drawn. [`paint_noting`] says which limits a page reached.
 //!
 //! # What it must not do
 //!
@@ -34,8 +38,9 @@ pub use lhtml_display_list as display_list;
 use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Visibility};
 use lhtml_css::{ComputedValues, Rgba};
 use lhtml_display_list::{
-    BorderStyle, Color, DisplayItem, DisplayList, FontDescriptor, FontIndex, FontSource, FontStyle, FontSynthesis,
-    FontVariation, Glyph, ImageDescriptor, ImageRendering, Point, Radii, Rect, Sides, Size, TextRun,
+    BorderStyle, Color, DisplayItem, DisplayList, Fingerprint, FontDescriptor, FontIndex, FontSource, FontStyle,
+    FontSynthesis, FontVariation, Glyph, ImageDescriptor, ImageRendering, MAX_FONTS, MAX_GLYPHS, MAX_IMAGES, MAX_ITEMS,
+    MAX_LAYERS, MAX_RUN_GLYPHS, Point, Radii, Rect, Sides, Size, TextRun,
 };
 use lhtml_dom::NodeId;
 use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment, TextFragment};
@@ -44,6 +49,26 @@ use lhtml_text::{FaceSource, FontId, TextSystem};
 /// Paints a laid-out document. `text` is the text system layout shaped with: the font
 /// table describes its faces.
 pub fn paint(tree: &FragmentTree, text: &dyn TextSystem) -> DisplayList {
+    paint_noting(tree, text).0
+}
+
+/// A display list limit a page reached ([`paint_noting`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LimitReached {
+    /// `MAX_ITEMS`: what came after was not drawn.
+    Items,
+    /// `MAX_GLYPHS`: the text after it was not drawn.
+    Glyphs,
+    /// `MAX_LAYERS`: groups nested deeper were composited opaque.
+    Layers,
+    /// `MAX_FONTS`: text in further fonts was not drawn.
+    Fonts,
+    /// `MAX_IMAGES`: further images were not drawn.
+    Images,
+}
+
+/// [`paint`], and the limits the page reached, each once, in the order reached.
+pub fn paint_noting(tree: &FragmentTree, text: &dyn TextSystem) -> (DisplayList, Vec<LimitReached>) {
     let mut list = DisplayList::new(Size {
         width: px(tree.viewport.width),
         height: px(tree.viewport.height),
@@ -52,25 +77,23 @@ pub fn paint(tree: &FragmentTree, text: &dyn TextSystem) -> DisplayList {
         width: px(tree.scrollable.width),
         height: px(tree.scrollable.height),
     };
-    // the viewport behind the canvas is white
-    list.background = over_white(tree.canvas_background);
+    // the computed colour, transparent or not: what shows through is the drawer's
+    list.background = color(tree.canvas_background);
     let Some(root) = &tree.root else {
-        return list;
+        return (list, Vec::new());
     };
     let mut painter = Painter {
         text,
         list,
         fonts: HashMap::new(),
         canvas_node: tree.canvas_background_node,
+        open: 0,
+        layers: 0,
+        glyphs: 0,
+        limits: Vec::new(),
     };
     painter.group(root, 0.0, 0.0);
-    painter.list
-}
-
-fn over_white(c: Rgba) -> Color {
-    let a = u32::from(c.a);
-    let blend = |v: u8| ((u32::from(v) * a + 255 * (255 - a) + 127) / 255) as u8;
-    Color::rgba(blend(c.r), blend(c.g), blend(c.b), 255)
+    (painter.list, painter.limits)
 }
 
 fn color(c: Rgba) -> Color {
@@ -150,16 +173,53 @@ struct Painter<'a> {
     list: DisplayList,
     fonts: HashMap<FontId, Option<FontIndex>>,
     canvas_node: Option<NodeId>,
+    /// Pushes waiting for their pops: room is kept for them.
+    open: usize,
+    /// Groups open with an opacity below 1.
+    layers: usize,
+    /// Glyphs in the list so far.
+    glyphs: usize,
+    limits: Vec<LimitReached>,
 }
 
 impl Painter<'_> {
-    /// A stacking context, composited as one group with its opacity.
+    fn reached(&mut self, limit: LimitReached) {
+        if !self.limits.contains(&limit) {
+            self.limits.push(limit);
+        }
+    }
+
+    /// Adds an item when the list has room for it and for the pops still to come.
+    fn add(&mut self, item: DisplayItem) -> bool {
+        if self.list.items.len() + self.open + 1 > MAX_ITEMS {
+            self.reached(LimitReached::Items);
+            return false;
+        }
+        self.list.push(item);
+        true
+    }
+
+    /// A stacking context, composited as one group with its opacity (opaque past
+    /// `MAX_LAYERS` open layers).
     fn group(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
-        self.list.push(DisplayItem::PushStackingContext {
-            z_index: 0,
-            opacity: b.style.opacity.clamp(0.0, 1.0),
-        });
+        // the push and its pop, and room for one item between them
+        if self.list.items.len() + self.open + 2 > MAX_ITEMS {
+            self.reached(LimitReached::Items);
+            return;
+        }
+        let mut opacity = b.style.opacity.clamp(0.0, 1.0);
+        let layer = opacity < 1.0;
+        if layer && self.layers >= MAX_LAYERS {
+            self.reached(LimitReached::Layers);
+            opacity = 1.0;
+        }
+        let counted = opacity < 1.0;
+        self.list.push(DisplayItem::PushStackingContext { z_index: 0, opacity });
+        self.open += 1;
+        self.layers += usize::from(counted);
         self.whole(b, ox, oy);
+        self.layers -= usize::from(counted);
+        self.open -= 1;
         self.list.push(DisplayItem::PopStackingContext);
     }
 
@@ -244,7 +304,7 @@ impl Painter<'_> {
         // the element whose background became the canvas's does not draw it again
         let is_canvas = b.node.is_some() && b.node == self.canvas_node;
         if background.a > 0 && !is_canvas && b.kind != FragmentKind::AnonymousBlock {
-            self.list.push(DisplayItem::Rect {
+            self.add(DisplayItem::Rect {
                 rect: border_box,
                 color: color(background),
                 radii,
@@ -257,7 +317,7 @@ impl Painter<'_> {
             left: px(b.border.left).max(0.0),
         };
         if widths.to_array().iter().any(|w| *w > 0.0) {
-            self.list.push(DisplayItem::Border {
+            self.add(DisplayItem::Border {
                 rect: border_box,
                 widths,
                 styles: Sides {
@@ -284,14 +344,19 @@ impl Painter<'_> {
         let Some(image) = &b.image else {
             return;
         };
-        let index = self.list.add_image(ImageDescriptor {
+        let descriptor = ImageDescriptor {
             url: image.url.clone(),
             media_type: image.media_type.clone(),
             width: image.width.round().max(0.0) as u32,
             height: image.height.round().max(0.0) as u32,
-            fingerprint: image.fingerprint,
-        });
-        self.list.push(DisplayItem::Image {
+            fingerprint: image.fingerprint.map(Fingerprint),
+        };
+        if self.list.images.len() >= MAX_IMAGES && !self.list.images.contains(&descriptor) {
+            self.reached(LimitReached::Images);
+            return;
+        }
+        let index = self.list.add_image(descriptor);
+        self.add(DisplayItem::Image {
             image: index,
             rect: rect(b.content.translate(ox, oy)),
             rendering: ImageRendering::Auto,
@@ -303,6 +368,10 @@ impl Painter<'_> {
     fn font(&mut self, font: FontId) -> Option<FontIndex> {
         if let Some(index) = self.fonts.get(&font) {
             return *index;
+        }
+        if self.list.fonts.len() >= MAX_FONTS {
+            self.reached(LimitReached::Fonts);
+            return None;
         }
         let index = self.text.face(font).map(|face| {
             self.list.add_font(FontDescriptor {
@@ -321,7 +390,7 @@ impl Painter<'_> {
                     100.0
                 },
                 face_index: face.face_index,
-                fingerprint: face.fingerprint,
+                fingerprint: Fingerprint(face.fingerprint),
                 source: match &face.source {
                     FaceSource::System => FontSource::Local,
                     FaceSource::Data => FontSource::Data,
@@ -355,7 +424,8 @@ impl Painter<'_> {
         index
     }
 
-    /// A text fragment as runs, one per font its glyphs use in a row.
+    /// A text fragment as runs, one per font its glyphs use in a row, none longer than
+    /// `MAX_RUN_GLYPHS`.
     fn text_fragment(&mut self, t: &TextFragment, ox: f32, oy: f32) {
         if t.style.visibility != Visibility::Visible || t.glyphs.is_empty() {
             return;
@@ -369,9 +439,14 @@ impl Painter<'_> {
             let font = t.glyphs[start].font;
             let end = t.glyphs[start..]
                 .iter()
+                .take(MAX_RUN_GLYPHS)
                 .position(|g| g.font != font)
-                .map_or(t.glyphs.len(), |n| start + n);
+                .map_or((start + MAX_RUN_GLYPHS).min(t.glyphs.len()), |n| start + n);
             let glyphs = &t.glyphs[start..end];
+            if self.glyphs + glyphs.len() > MAX_GLYPHS {
+                self.reached(LimitReached::Glyphs);
+                return;
+            }
             if let Some(index) = self.font(font) {
                 // the run's text: from its first cluster to the next run's (clusters only
                 // ever grow in left-to-right text; otherwise the whole fragment's text)
@@ -382,7 +457,8 @@ impl Painter<'_> {
                     Some(slice) if monotonic && first <= last => (slice.to_string(), first as u32),
                     _ => (t.text.clone(), 0),
                 };
-                self.list.push(DisplayItem::Text(TextRun {
+                self.glyphs += glyphs.len();
+                self.add(DisplayItem::Text(TextRun {
                     font: index,
                     size: t.font_size,
                     color: color(t.style.color),
@@ -414,6 +490,10 @@ mod tests {
     use super::*;
 
     fn paint_html(html: &str) -> DisplayList {
+        paint_noting_html(html).0
+    }
+
+    fn paint_noting_html(html: &str) -> (DisplayList, Vec<LimitReached>) {
         let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
         let styles = Stylist::new(MediaContext::screen(800.0, 600.0)).style_document(&doc);
         let boxes = build_box_tree(&doc, &styles, &NoImages);
@@ -426,7 +506,7 @@ mod tests {
             },
             &mut text,
         );
-        paint(&fragments, &text)
+        paint_noting(&fragments, &text)
     }
 
     fn kinds(list: &DisplayList) -> Vec<String> {
@@ -446,7 +526,7 @@ mod tests {
     #[test]
     fn the_text_and_display_list_fingerprints_agree() {
         for bytes in [&b""[..], b"a", b"liminal", &[0, 255, 128]] {
-            assert_eq!(lhtml_text::fingerprint(bytes), display_list::fingerprint(bytes));
+            assert_eq!(lhtml_text::fingerprint(bytes), display_list::Fingerprint::of(bytes).0);
         }
     }
 
@@ -494,6 +574,54 @@ mod tests {
              <div style='visibility:hidden;background-color:red'>x<span style='visibility:visible'>y</span></div>",
         );
         assert_eq!(kinds(&list), vec!["Push 1", "Text y", "Pop"]);
+    }
+
+    /// The canvas carries the computed colour: a page with no background leaves it
+    /// transparent, and Xiu decides what shows through.
+    #[test]
+    fn the_canvas_is_the_computed_colour() {
+        assert_eq!(paint_html("<!doctype html>x").background, Color::TRANSPARENT);
+        let list = paint_html("<!doctype html><body style='background-color:rgba(0,0,255,0.5)'>x");
+        assert_eq!(list.background, Color::rgba(0, 0, 255, 128));
+    }
+
+    /// Every list paint makes validates: forty nested translucent groups keep MAX_LAYERS
+    /// layers and composite the rest opaque, and a word longer than MAX_RUN_GLYPHS is split
+    /// into runs whose text and clusters still match.
+    #[test]
+    fn every_list_keeps_within_the_limits() {
+        let html = format!(
+            "<!doctype html><body style='margin:0'>{}x{}",
+            "<div style='opacity:0.5'>".repeat(40),
+            "</div>".repeat(40)
+        );
+        let (list, limits) = paint_noting_html(&html);
+        assert_eq!(list.validate(), Ok(()));
+        assert_eq!(limits, vec![LimitReached::Layers]);
+        let translucent = list
+            .items
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::PushStackingContext { opacity, .. } if *opacity < 1.0))
+            .count();
+        assert_eq!(translucent, MAX_LAYERS);
+
+        let word = format!("{}yz", "x".repeat(MAX_RUN_GLYPHS));
+        let (list, limits) = paint_noting_html(&format!("<!doctype html><body style='margin:0'>{word}"));
+        assert_eq!(list.validate(), Ok(()));
+        assert!(limits.is_empty());
+        let runs: Vec<&TextRun> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Text(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].glyphs.len(), runs[1].glyphs.len()), (MAX_RUN_GLYPHS, 2));
+        assert_eq!((runs[0].text.len(), runs[1].text.as_str()), (MAX_RUN_GLYPHS, "yz"));
+        assert_eq!(runs[1].clusters, vec![0, 1]);
+        assert_eq!(runs[1].glyphs[0].x, MAX_RUN_GLYPHS as f32 * 16.0);
     }
 
     #[test]

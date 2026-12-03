@@ -73,25 +73,53 @@ again.
 ## The display list
 
 A flat list of items in painting order, later items over earlier ones: `Rect` (a fill, rounded when it has radii),
-`Border` (four sides' widths, styles and colours, radii), `Text` (a run in one font, size and colour: glyph ids with
-their positions from the run's baseline origin, its text and each glyph's cluster), `Image` (an image table entry
-drawn into a rectangle), `PushClip`/`PopClip`, `PushTransform`/`PopTransform` (a 2D affine matrix), and
+`Border` (four sides' widths, styles and colours, radii), `Text` (a run in one font instance, size and colour: glyph
+ids with their positions from the run's baseline origin, its text and each glyph's cluster), `Image` (an image table
+entry drawn into a rectangle), `PushClip`/`PopClip`, `PushTransform`/`PopTransform` (a 2D affine matrix), and
 `PushStackingContext`/`PopStackingContext` (a group composited with its opacity; `z_index` is for inspection, since
 the order is already final). Around them: the version, the viewport, the document's size, the canvas colour, the font
 table and the image table.
 
-Units are CSS px as `f32`, y down, from the document's top left; colours are sRGB RGBA8 with straight alpha.
-Scrolling is the drawer's: it translates the list by the scroll offset and scales by its device pixel ratio.
+Units are CSS px as `f32`, y down, from the document's top left; colours are sRGB RGBA8 with straight alpha. Every
+rectangle, a clip's too, is in the space of the transforms pushed before it: a clip moves with the transform current
+when it is pushed. Transforms are 2D; CSS's 3D transforms will be an item of their own (a 4x4 matrix), added the way
+the format grows (below). The canvas colour is the computed one and may be transparent: what shows through is the
+drawer's (white in a browser and in the CLI's rasterizer; whatever is behind the page in Xiu's scene). Scrolling is
+the drawer's for now: it translates the list by the scroll offset and scales by its device pixel ratio (a proposal to
+replace, below).
 
 Encodings: JSON (serde's default shape, for people, tests and fixtures) and binary (`LHDL`, the major and minor
-versions as little-endian `u16`s, then postcard). A reader reads its own major version at its own minor version or
-below; it checks the version before anything else and validates the list (balanced, nested pushes no deeper than
-1024, table indexes in range, finite numbers, one cluster per glyph) before drawing.
+versions as little-endian `u16`s, then the list's parts in postcard, one after another: viewport, size, background,
+font table, image table, items). A reader reads its own major version at its own minor version or below; it checks
+the version before anything else (in JSON too: a newer list's new item is refused as a version, not as bad JSON),
+reads the items' count before any item, refuses bytes left over, and validates the list before drawing.
+
+How it may change (`FormatVersion`'s rules): postcard is not self-describing, so a field added to an existing struct
+would make every older list decode into garbage, silently. A minor version therefore only appends: new variants at the
+end of an enum (`DisplayItem` above all), and new top-level tables after the last part (in JSON with serde's default,
+in the binary form read only from lists of the minor version that added them). A new field is a new item variant, or
+a table beside the items keyed by item index; limits may grow, never shrink; anything else is a major version. The 0.1
+fixtures (`crates/lhtml-display-list/fixtures/0.1`: every item and every variant, in both forms) are what every later
+reader must read, and a test holds it to them; while the writer is at 0.1 it writes them byte for byte.
+
+Validation is what a drawer may rely on, including what it allocates by: pushes and pops balanced, no more than 1,024
+open and no more than 32 layers (groups with an opacity below 1, each an offscreen target) open at once; table
+indexes in range; every number finite and within 2^30, sizes not negative, opacity from 0 to 1, text no larger than
+10,000 px; one cluster per glyph, each inside its text; font entries in range (weight, stretch, at most 64 variation
+axes, oblique within 90°); at most 2^20 items, 2^22 glyphs, 2^16 glyphs a run, and 2^16 fonts and images. Paint keeps
+within these (runs split, groups past 32 layers composited opaque, the rest of a page past a limit not drawn) and says
+which limits a page reached in the engine's diagnostics.
+
+Integrity: neither form carries a checksum, and a flipped bit can still decode to a list that validates and draws
+something else (the review flipped bits in 200,000 lists: two in three were accepted). A list's integrity and
+authenticity are its transport's: Liminal Net's channel, a file system's own checks.
 
 Identity: a glyph id means something only in its font file, so the font table names each face by family, PostScript
-name, weight, style, stretch and index in its file, with the file's FNV-1a 64 fingerprint and its source: `Local`
-(installed where the list was made), `Data` (bytes the engine was handed: a web font, a font shipped with the browser
-build) or `Builtin` (the fixed test face). Images are named by URL, natural size and the fingerprint of their bytes.
+name, weight, style, stretch and index in its file, with the file's fingerprint and its source: `Local` (installed
+where the list was made), `Data` (bytes the engine was handed: a web font, a font shipped with the browser build) or
+`Builtin` (the fixed test face). Images are named by URL, natural size and the fingerprint of their bytes. A
+fingerprint is the SHA-256 of the bytes (64 hexadecimal digits in JSON, 32 bytes in the binary form): the scaffold's
+FNV-1a could be collided on purpose, so that one page made another draw its image or font.
 
 An entry is a face *instance*: the axis values the runs were shaped at (`variations`: a variable face's `wght` for
 the weight asked) and what the drawer synthesizes (`synthesis`: bold, and an oblique angle for an italic asked of an

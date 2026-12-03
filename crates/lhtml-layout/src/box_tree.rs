@@ -27,8 +27,8 @@ pub struct ImageInfo {
     /// The natural size in CSS px (image pixels at a density of 1).
     pub width: f32,
     pub height: f32,
-    /// The bytes' fingerprint, when the engine had them.
-    pub fingerprint: Option<u64>,
+    /// The SHA-256 of the image's bytes, when the engine had them.
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 /// The engine's answer to "what does this replaced element show, and how big is it?".
