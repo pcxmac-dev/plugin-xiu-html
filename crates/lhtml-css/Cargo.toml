@@ -1,0 +1,12 @@
+[package]
+name = "lhtml-css"
+description = "plugin-xiu-html's CSS: syntax, selectors, the cascade, the UA style sheet and computed values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lhtml-dom.workspace = true
+url.workspace = true

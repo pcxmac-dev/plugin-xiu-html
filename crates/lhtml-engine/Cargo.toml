@@ -1,0 +1,27 @@
+[package]
+name = "lhtml-engine"
+description = "plugin-xiu-html's engine: a document, a viewport and a resource resolver in, a display list and the document's size out"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# the operating system's fonts through cosmic-text (Engine::with_system_fonts, and what render() uses)
+default = ["system-fonts"]
+system-fonts = ["lhtml-text/cosmic"]
+
+[dependencies]
+lhtml-dom.workspace = true
+lhtml-parse.workspace = true
+lhtml-css.workspace = true
+lhtml-text.workspace = true
+lhtml-image.workspace = true
+lhtml-layout.workspace = true
+lhtml-display-list.workspace = true
+lhtml-paint.workspace = true
+lhtml-resource.workspace = true
+url.workspace = true
+encoding_rs.workspace = true
+log.workspace = true

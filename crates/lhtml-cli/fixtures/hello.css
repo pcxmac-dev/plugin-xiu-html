@@ -1,0 +1,4 @@
+:root { --accent: #3366cc; }
+body { margin: 16px; font-family: sans-serif; }
+h1 { color: var(--accent); }
+@media (max-width: 400px) { p { font-size: 14px; } }

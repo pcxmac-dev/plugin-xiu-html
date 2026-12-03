@@ -1,0 +1,101 @@
+# plugin-xiu-html
+
+Liminal's own HTML engine, in Rust: a document, a viewport and a resource resolver in; a **display list** and the
+document's size out. Terminal XIU (Liminal Xiu) draws the display list with its own wgpu renderer, natively and in
+WASM, and the apps' pages are the engine's first inputs, beside WPT's box-model reftests. It is the HTML renderer
+plug-in of [O14](#plan), written as our own engine ([D13](#plan)) and on the 1.0 path since [D19](#plan).
+
+This is the scaffold, 0.1.0: every stage exists behind its interface and renders a simple page end to end (below),
+but none is complete. What each crate owns and must not do is in its crate documentation; how the pieces meet, and
+what is still a proposal, is in [DESIGN.md](DESIGN.md); where a crate from outside cannot express something CSS asks
+for, it goes in [GAPS.md](GAPS.md).
+
+This is pcxmac-dev/plugin-xiu-html ([D19](#plan)), a Terminal XIU plug-in: `plugin-xiu-*` is the login app's
+plug-in family. The engine's crates are named `lhtml-*`, and its command-line tool is `xiu-html`.
+
+## Scope
+
+In, for 0.1.0 ([T32](#plan): "document + base URL + viewport + resource resolver in"):
+
+- HTML from 2.0 to the Living Standard through one WHATWG parser; the DOCTYPE picks quirks, limited-quirks or
+  no-quirks mode ([D13](#plan)). Encoding sniffing (BOM, transport, the `<meta>` prescan) is complete; the tokenizer
+  and tree builder handle well-formed pages and are completed against html5lib-tests next.
+- CSS: syntax, selectors, the cascade (origins, importance, specificity, inheritance), custom properties and
+  `var()`, `@media`, `@import`, the HTML standard's UA style sheet and its presentational hints. Properties: display,
+  the box model, borders and their radii, colours, fonts, `text-align`, `white-space`, `visibility`, `opacity`.
+- Layout: normal flow, block and inline formatting contexts, margin collapsing, line breaking, `inline-block`, images'
+  sizes.
+- Paint: a versioned display list in CSS 2.1 Appendix E's painting order, as JSON or a compact binary form.
+- Text over cosmic-text 0.19, Xiu's text stack, so the engine and Xiu use one set of fonts.
+- Resources only through a resolver: local files inside one folder, `data:` URLs, and no network by default.
+- `xiu-html`, a command-line tool that dumps every stage and rasterizes a display list to PNG (a test tool).
+
+Not yet: tables, flex and grid (laid out as blocks), floats, positioning, `overflow`, transforms, bidi reordering,
+`justify`, list markers, forms, SVG, image formats other than PNG, web fonts. There is no script engine, and there will
+not be one ([D13](#plan)).
+
+## Crates
+
+| Crate | Owns |
+| --- | --- |
+| `lhtml-dom` | The document tree: nodes, elements and attributes, the quirks mode, the html5lib-tests dump. |
+| `lhtml-parse` | Bytes to a document: encoding sniffing, the tokenizer, tree construction, the quirks mode from the DOCTYPE. |
+| `lhtml-css` | CSS syntax, selectors, values, the property registry, style sheets, media queries, the UA sheet, presentational hints, the cascade. |
+| `lhtml-text` | The text interface: fonts, matching, shaping, metrics, glyph images, line breaks, bidi; over cosmic-text, and a fixed-metrics system for tests. |
+| `lhtml-image` | Image formats sniffed, natural sizes read from headers, PNG decoded. |
+| `lhtml-layout` | The box tree, block and inline layout, the fragment tree. |
+| `lhtml-display-list` | The display list format: items, font and image tables, versions, JSON and binary forms, validation. Xiu depends on this crate alone. |
+| `lhtml-paint` | Fragments to a display list in painting order. |
+| `lhtml-resource` | The resolver interface, the policy hook (network denied by default), local files, memory, `data:` URLs. |
+| `lhtml-engine` | The pipeline: load, style, layout, paint; a document kept between renders and relaid out for a new viewport. |
+| `lhtml-cli` | `xiu-html`: the dumps and the test rasterizer (tiny-skia), as a library and a binary. |
+
+## The command-line tool
+
+```
+cargo run -p lhtml-cli -- render page.html --width 800 --height 600 -o page.png
+cargo run -p lhtml-cli -- dom page.html          # the DOM, html5lib-tests format
+cargo run -p lhtml-cli -- styles page.html       # computed values that differ from the initial ones
+cargo run -p lhtml-cli -- boxes page.html        # the box tree
+cargo run -p lhtml-cli -- fragments page.html    # positions after layout
+cargo run -p lhtml-cli -- display-list page.html # the display list, JSON
+cargo run -p lhtml-cli -- diagnostics page.html  # encoding, quirks mode, what was not found or not supported
+cargo run -p lhtml-cli -- raster list.json -o list.png
+```
+
+It reads the page and what it names inside the page's own folder (or `--root`), never the network. `--fixed-font`
+draws every glyph as a 1em box, as WPT's Ahem font does, for results that do not depend on the machine's fonts.
+
+## Build and test
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo clippy --target wasm32-unknown-unknown --locked --workspace --exclude lhtml-cli -- -D warnings
+```
+
+The oldest Rust is 1.89 (`rust-version` in Cargo.toml: cosmic-text 0.19's floor, the same as Xiu's). CI runs the
+first three on Linux and Windows, checks every crate but the CLI for `wasm32-unknown-unknown`, and checks the
+workspace with the Rust that `rust-version` names. The tests start no process, open no window and reach no network;
+the one that uses the machine's fonts checks only what holds for any font.
+
+## Plan
+
+The decisions and tasks named here are the project plan's (`liminal-project-plan.md`, with the week's manifest in
+`planning/2026-12-07.md`, both kept outside the repositories):
+
+- **D12** (2026-12-02): the Terminal XIU baseline is adopted; it becomes O14, with tasks T31 to T35.
+- **D13** (2026-12-02): Liminal writes its own HTML engine. One WHATWG parser for every HTML version, the DOCTYPE
+  choosing the mode; the HTML standard's Rendering section for the UA sheet and presentational hints; CSS added as the
+  tests call for it; no script engine; every crate from outside behind an interface of ours; a GAPS list kept.
+- **D19** (2026-12-03): Xiu renders the apps' HTML with O14's renderer, and the move off JavaScript goes through it.
+  The renderer sends a display list; Xiu draws it with wgpu, natively and in WASM, later over Liminal Net. The apps'
+  pages are its first inputs. It is a Terminal XIU plug-in (repository pcxmac-dev/plugin-xiu-html).
+- **O14**: documents in Xiu's 3D workspace, the HTML renderer plug-in. **T31**: map Xiu's plug-in and graphics
+  interfaces. **T32**: the direct rendering path, local files first (this scaffold). **T33**: the demonstration page.
+  **T34**: the offline WPT inventory and the first reftests. **T35**: keeping WPT current per minor version.
+
+## Licence
+
+MIT ([LICENSE](LICENSE)).

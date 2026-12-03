@@ -1,0 +1,17 @@
+[package]
+name = "lhtml-layout"
+description = "plugin-xiu-html's layout: the box tree from the styled document, formatting contexts and the fragment tree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lhtml-dom.workspace = true
+lhtml-css.workspace = true
+lhtml-text.workspace = true
+
+[dev-dependencies]
+lhtml-parse.workspace = true
+url.workspace = true

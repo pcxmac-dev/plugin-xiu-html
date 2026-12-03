@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lhtml-dom",
+    "crates/lhtml-parse",
+    "crates/lhtml-css",
+    "crates/lhtml-text",
+    "crates/lhtml-image",
+    "crates/lhtml-layout",
+    "crates/lhtml-display-list",
+    "crates/lhtml-paint",
+    "crates/lhtml-resource",
+    "crates/lhtml-engine",
+    "crates/lhtml-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# the newest floor in the locked graph: cosmic-text 0.19 needs 1.89, the same floor as Xiu's workspace (login/xiu);
+# CI's msrv job reads it from this line
+rust-version = "1.89"
+license = "MIT"
+# the repository D19 names for this plug-in
+repository = "https://github.com/pcxmac-dev/plugin-xiu-html"
+
+# Every dependency the engine is expected to need is named here once (O14, D13), so a later builder uses these and
+# adds none without saying why in the CHANGELOG. Each crate from outside sits behind an interface of ours.
+[workspace.dependencies]
+lhtml-dom = { path = "crates/lhtml-dom", version = "0.1.0" }
+lhtml-parse = { path = "crates/lhtml-parse", version = "0.1.0" }
+lhtml-css = { path = "crates/lhtml-css", version = "0.1.0" }
+# the interface alone by default; the engine and the CLI turn on `cosmic`, the implementation over cosmic-text
+lhtml-text = { path = "crates/lhtml-text", version = "0.1.0", default-features = false }
+lhtml-image = { path = "crates/lhtml-image", version = "0.1.0" }
+lhtml-layout = { path = "crates/lhtml-layout", version = "0.1.0" }
+lhtml-display-list = { path = "crates/lhtml-display-list", version = "0.1.0" }
+lhtml-paint = { path = "crates/lhtml-paint", version = "0.1.0" }
+lhtml-resource = { path = "crates/lhtml-resource", version = "0.1.0" }
+lhtml-engine = { path = "crates/lhtml-engine", version = "0.1.0" }
+
+# URLs: the document's address and base URL, and every reference resolved against it (the WHATWG URL Standard)
+url = "2.5.8"
+# decoding the document's bytes: the WHATWG Encoding Standard's encodings, labels and BOM sniffing
+encoding_rs = "0.8.44"
+# text: the same stack as Xiu (login/xiu: glyphon 0.12 on cosmic-text 0.19), so one font stack serves both; its
+# default features (system fonts, swash's rasterizer, fontconfig's files on Linux) build for wasm32 too
+cosmic-text = "0.19.0"
+# Unicode below the text interface: line breaking (UAX #14), bidi (UAX #9), scripts (UAX #24), graphemes (UAX #29);
+# the versions cosmic-text 0.19 itself uses
+unicode-linebreak = "0.1.5"
+unicode-bidi = "0.3.18"
+unicode-script = "0.5.9"
+unicode-segmentation = "1.13.3"
+# images: PNG first, the version Xiu uses; other formats wait on the coverage decision (the baseline's section 6)
+png = "0.18.1"
+# the display list over the wire (D19): serde, JSON for tests and reading, postcard for the compact binary form
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
+# the CLI's CPU rasterizer for reftests and debugging only (Xiu draws with wgpu); its PNG encoder is left out so the
+# workspace has one png (0.18, above)
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+log = "0.4.28"
+
+[profile.release]
+lto = "thin"

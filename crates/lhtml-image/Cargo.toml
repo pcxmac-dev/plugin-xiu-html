@@ -1,0 +1,11 @@
+[package]
+name = "lhtml-image"
+description = "plugin-xiu-html's image decoding interface, with PNG behind it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+png.workspace = true

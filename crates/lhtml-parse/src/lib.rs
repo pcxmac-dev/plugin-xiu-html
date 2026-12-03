@@ -1,0 +1,260 @@
+//! The HTML parser: the WHATWG HTML Living Standard's parsing algorithm, one parser for every
+//! version of HTML from 2.0 to the Living Standard (D13).
+//!
+//! # What this crate owns
+//!
+//! - Turning a document's bytes, its media type and its URL into an `lhtml-dom`
+//!   [`Document`]: the encoding sniffing algorithm ([`encoding`]: BOM, the transport
+//!   layer's `charset`, the `<meta>` prescan, a default), decoding with `encoding_rs`,
+//!   input preprocessing ([`input`]), the tokenizer ([`tokenizer`]) and tree construction
+//!   ([`tree_builder`]).
+//! - The document's quirks mode, chosen from its DOCTYPE ([`quirks`]): there is no parser
+//!   per HTML version, so a page written to HTML 3.2 and one written to the Living Standard
+//!   go through the same code, and the DOCTYPE picks quirks, limited-quirks or no-quirks.
+//! - Parse errors, collected and returned with the document ([`ParseError`]); a parse
+//!   error never stops a parse, as the standard says.
+//!
+//! # What it must not do
+//!
+//! - Run or keep script: there is no script engine (D13), so the scripting flag is always
+//!   off ([`SCRIPTING`]): `<script>` contents are kept as text and never run, and
+//!   `<noscript>` contents are parsed as markup, as in a browser with scripting turned off.
+//! - Fetch anything (that is the engine's, through `lhtml-resource`), or style, lay out or
+//!   paint.
+//!
+//! # State of this crate (0.1.0)
+//!
+//! The interfaces are the standard's: every tokenizer state ([`tokenizer::TokenizerState`]),
+//! every insertion mode ([`tree_builder::InsertionMode`]) and every named parse error
+//! ([`ParseErrorCode`]). Encoding sniffing and the quirks-mode choice are implemented. The
+//! tokenizer and tree builder are a working stub for well-formed pages (implied `html`,
+//! `head`, `body` and `tbody`, `p` and list items closed as the standard closes them, raw
+//! text elements, SVG and MathML namespaces, a small character reference table); the full
+//! algorithms, checked against html5lib-tests, are the next step (O14, T32).
+
+#![forbid(unsafe_code)]
+
+pub mod encoding;
+mod entities;
+mod errors;
+pub mod input;
+pub mod quirks;
+pub mod tokenizer;
+pub mod tree_builder;
+
+pub use encoding::{Confidence, EncodingDecision, EncodingSniffer, EncodingSource, WhatwgSniffer};
+pub use errors::{ParseError, ParseErrorCode, SourcePosition};
+pub use lhtml_dom::{Document, QuirksMode};
+
+use encoding_rs::Encoding;
+use url::Url;
+
+use crate::tokenizer::{Token, Tokenizer};
+use crate::tree_builder::{TreeBuilder, TreeBuilderOptions};
+
+/// The parser's scripting flag. plugin-xiu-html has no script engine (D13), so it is always
+/// off: `<noscript>` is parsed as markup and rendered, `<script>` is kept as text.
+pub const SCRIPTING: bool = false;
+
+/// How to parse.
+#[derive(Clone, Debug)]
+pub struct ParseOptions {
+    /// The encoding used when neither a BOM, the transport layer nor the `<meta>` prescan
+    /// names one: HTML's "implementation-defined or user-specified default". windows-1252
+    /// (the standard's suggestion for most locales, and what pages from HTML's first
+    /// versions were mostly written in) unless the caller knows better.
+    pub default_encoding: &'static Encoding,
+    /// An encoding the user chose, used whatever the document says (a BOM still wins, as
+    /// the standard has it).
+    pub override_encoding: Option<&'static Encoding>,
+    /// Whether the document is an `iframe` `srcdoc` document, which is never in quirks mode.
+    pub iframe_srcdoc: bool,
+    /// The most parse errors kept; the rest are only counted ([`Parsed::errors_dropped`]).
+    pub max_errors: usize,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        ParseOptions {
+            default_encoding: encoding_rs::WINDOWS_1252,
+            override_encoding: None,
+            iframe_srcdoc: false,
+            max_errors: 1000,
+        }
+    }
+}
+
+/// A parsed document and what the parse learned on the way.
+#[derive(Clone, Debug)]
+pub struct Parsed {
+    pub document: Document,
+    /// The parse errors, in the order they were found (at most
+    /// [`ParseOptions::max_errors`]).
+    pub errors: Vec<ParseError>,
+    /// How many more parse errors were found than were kept.
+    pub errors_dropped: usize,
+    /// The encoding the bytes were decoded with.
+    pub encoding: &'static Encoding,
+    /// How sure the parser was of it.
+    pub confidence: Confidence,
+}
+
+/// Parses a document's bytes, given its media type (`text/html; charset=utf-8`; the
+/// `charset` parameter is the transport layer's encoding) and its URL, which is its base URL
+/// until a `<base href>` says otherwise. Parse errors are dropped; [`parse`] keeps them.
+pub fn parse_document(bytes: &[u8], content_type: &str, base_url: Url) -> Document {
+    parse(bytes, content_type, base_url, &ParseOptions::default()).document
+}
+
+/// Parses a document's bytes, keeping the parse errors and the encoding decision.
+pub fn parse(bytes: &[u8], content_type: &str, base_url: Url, options: &ParseOptions) -> Parsed {
+    let transport = encoding::charset_from_content_type(content_type);
+    let sniffer = WhatwgSniffer {
+        default: options.default_encoding,
+        override_encoding: options.override_encoding,
+    };
+    let decision = sniffer.sniff(bytes, transport.as_deref());
+    let text = input::decode(bytes, decision.encoding);
+    let mut parsed = parse_text(&text, base_url, options);
+    parsed.encoding = decision.encoding;
+    parsed.confidence = decision.confidence;
+    parsed.document.set_encoding(decision.encoding.name());
+    parsed
+}
+
+/// Parses text that is already decoded (the encoding is then irrelevant).
+pub fn parse_str(text: &str, base_url: Url, options: &ParseOptions) -> Parsed {
+    parse_text(text, base_url, options)
+}
+
+fn parse_text(text: &str, base_url: Url, options: &ParseOptions) -> Parsed {
+    let preprocessed = input::preprocess(text);
+    let mut tokenizer = Tokenizer::new(&preprocessed);
+    let builder_options = TreeBuilderOptions {
+        iframe_srcdoc: options.iframe_srcdoc,
+    };
+    let mut builder = TreeBuilder::new(Document::new(base_url), builder_options);
+    loop {
+        let token = tokenizer.next_token();
+        let at_end = token == Token::Eof;
+        if let Some(state) = builder.process(token, tokenizer.position()) {
+            tokenizer.set_state(state);
+        }
+        if at_end {
+            break;
+        }
+    }
+    let (document, mut errors) = builder.finish();
+    let mut all = tokenizer.take_errors();
+    all.append(&mut errors);
+    all.sort_by_key(|e| e.position);
+    let errors_dropped = all.len().saturating_sub(options.max_errors);
+    all.truncate(options.max_errors);
+    Parsed {
+        document,
+        errors: all,
+        errors_dropped,
+        encoding: encoding_rs::UTF_8,
+        confidence: Confidence::Irrelevant,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url() -> Url {
+        Url::parse("file:///page.html").unwrap()
+    }
+
+    #[test]
+    fn a_small_page_has_its_implied_elements() {
+        let doc = parse_document(b"<!DOCTYPE html><title>T</title><p>Hello<p>World", "text/html", url());
+        let expected = "\
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <title>
+|       \"T\"
+|   <body>
+|     <p>
+|       \"Hello\"
+|     <p>
+|       \"World\"
+";
+        assert_eq!(doc.dump(), expected);
+        assert_eq!(doc.quirks_mode(), QuirksMode::NoQuirks);
+    }
+
+    #[test]
+    fn the_doctype_picks_the_mode() {
+        let quirks = parse_document(b"<p>no doctype", "text/html", url());
+        assert_eq!(quirks.quirks_mode(), QuirksMode::Quirks);
+        let html32 = parse_document(
+            b"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\"><p>x",
+            "text/html",
+            url(),
+        );
+        assert_eq!(html32.quirks_mode(), QuirksMode::Quirks);
+        let transitional = parse_document(
+            b"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \
+              \"http://www.w3.org/TR/html4/loose.dtd\"><p>x",
+            "text/html",
+            url(),
+        );
+        assert_eq!(transitional.quirks_mode(), QuirksMode::LimitedQuirks);
+    }
+
+    #[test]
+    fn the_meta_charset_is_found_by_the_prescan() {
+        let parsed = parse(
+            "<meta charset=\"utf-8\"><p>caf\u{e9}".as_bytes(),
+            "text/html",
+            url(),
+            &ParseOptions::default(),
+        );
+        assert_eq!(parsed.encoding, encoding_rs::UTF_8);
+        assert_eq!(parsed.confidence, Confidence::Tentative);
+        let body = parsed.document.body().unwrap();
+        assert_eq!(parsed.document.text_content(body), "caf\u{e9}");
+    }
+
+    #[test]
+    fn errors_are_collected_not_thrown() {
+        let parsed = parse(b"<p>a</q>b", "text/html", url(), &ParseOptions::default());
+        let body = parsed.document.body().unwrap();
+        assert_eq!(parsed.document.text_content(body), "ab");
+        assert!(!parsed.errors.is_empty());
+    }
+
+    #[test]
+    fn base_href_sets_the_base_url_once() {
+        let doc = parse_document(
+            b"<base href=\"https://example.org/dir/\"><base href=\"/other/\"><p>x",
+            "text/html",
+            url(),
+        );
+        assert_eq!(doc.base_url().as_str(), "https://example.org/dir/");
+        assert_eq!(doc.url().as_str(), "file:///page.html");
+    }
+
+    #[test]
+    fn noscript_is_markup_and_script_is_text() {
+        let doc = parse_document(
+            b"<body><noscript><p>shown</p></noscript><script>if (a < b) x()</script>",
+            "text/html",
+            url(),
+        );
+        let expected = "\
+| <html>
+|   <head>
+|   <body>
+|     <noscript>
+|       <p>
+|         \"shown\"
+|     <script>
+|       \"if (a < b) x()\"
+";
+        assert_eq!(doc.dump(), expected);
+    }
+}

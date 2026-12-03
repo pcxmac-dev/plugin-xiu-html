@@ -1,0 +1,19 @@
+[package]
+name = "lhtml-paint"
+description = "plugin-xiu-html's painting: the display list built from the fragment tree in CSS painting order"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lhtml-dom.workspace = true
+lhtml-css.workspace = true
+lhtml-text.workspace = true
+lhtml-layout.workspace = true
+lhtml-display-list.workspace = true
+
+[dev-dependencies]
+lhtml-parse.workspace = true
+url.workspace = true

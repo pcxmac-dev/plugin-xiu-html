@@ -1,0 +1,267 @@
+//! Layout checked with the fixed text system (every glyph a 1em square, `line-height:
+//! normal` 1em), so that the numbers are the CSS arithmetic alone.
+
+use lhtml_css::{MediaContext, Stylist};
+use lhtml_dom::{Document, NodeId};
+use lhtml_text::FixedTextSystem;
+use url::Url;
+
+use crate::*;
+
+struct Laid {
+    doc: Document,
+    tree: FragmentTree,
+}
+
+fn lay_out_with(html: &str, width: f32, images: &dyn IntrinsicSizes) -> Laid {
+    let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
+    let styles = Stylist::new(MediaContext::screen(width, 600.0)).style_document(&doc);
+    let boxes = build_box_tree(&doc, &styles, images);
+    let mut text = FixedTextSystem::new();
+    let tree = layout(&boxes, Viewport { width, height: 600.0 }, &mut text);
+    Laid { doc, tree }
+}
+
+fn lay_out(html: &str) -> Laid {
+    lay_out_with(html, 800.0, &NoImages)
+}
+
+/// Every box fragment with its absolute border box, in tree order.
+fn boxes(laid: &Laid) -> Vec<(Option<NodeId>, FragmentKind, Rect)> {
+    fn walk(children: &[Fragment], x: f32, y: f32, out: &mut Vec<(Option<NodeId>, FragmentKind, Rect)>) {
+        for child in children {
+            match child {
+                Fragment::Box(b) => {
+                    out.push((b.node, b.kind, b.border_box().translate(x, y)));
+                    walk(&b.children, x + b.content.x, y + b.content.y, out);
+                }
+                Fragment::Line(line) => walk(&line.children, x + line.rect.x, y + line.rect.y, out),
+                Fragment::Text(_) => {}
+            }
+        }
+    }
+    let root = laid.tree.root.as_ref().unwrap();
+    let mut out = vec![(root.node, root.kind, root.border_box())];
+    walk(&root.children, root.content.x, root.content.y, &mut out);
+    out
+}
+
+/// The border box of the first element with this id attribute.
+fn by_id(laid: &Laid, id: &str) -> Rect {
+    boxes(laid)
+        .into_iter()
+        .find(|(node, _, _)| node.is_some_and(|n| laid.doc.attr(n, "id") == Some(id)))
+        .map(|(_, _, rect)| rect)
+        .unwrap_or_else(|| panic!("no box for #{id}"))
+}
+
+/// The lines of the first block holding lines, with absolute rectangles.
+fn lines(laid: &Laid) -> Vec<(Rect, Vec<String>)> {
+    fn find(children: &[Fragment], x: f32, y: f32, out: &mut Vec<(Rect, Vec<String>)>) {
+        for child in children {
+            match child {
+                Fragment::Box(b) => find(&b.children, x + b.content.x, y + b.content.y, out),
+                Fragment::Line(line) => {
+                    let texts = line
+                        .children
+                        .iter()
+                        .filter_map(|f| match f {
+                            Fragment::Text(t) => Some(t.text.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    out.push((line.rect.translate(x, y), texts));
+                }
+                Fragment::Text(_) => {}
+            }
+        }
+    }
+    let root = laid.tree.root.as_ref().unwrap();
+    let mut out = Vec::new();
+    find(&root.children, root.content.x, root.content.y, &mut out);
+    out
+}
+
+#[test]
+fn sibling_margins_collapse() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <div id=a style='margin-bottom:20px;height:10px'></div>\
+         <div id=b style='margin-top:30px;height:10px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(0.0, 0.0, 800.0, 10.0));
+    assert_eq!(by_id(&laid, "b"), Rect::new(0.0, 40.0, 800.0, 10.0));
+}
+
+#[test]
+fn a_first_childs_margin_collapses_with_its_parents() {
+    // body's 8px margin and the p's 16px (1em) collapse to 16px; html is the root and
+    // collapses with nothing
+    let laid = lay_out("<!doctype html><p id=p>x</p>");
+    let p = by_id(&laid, "p");
+    assert_eq!((p.x, p.y, p.width), (8.0, 16.0, 784.0));
+    let body = boxes(&laid)[1].2;
+    assert_eq!((body.y, body.height), (16.0, 16.0));
+    // ... and an element with padding keeps them apart
+    let laid = lay_out("<!doctype html><body style='padding-top:1px'><p id=p>x</p>");
+    assert_eq!(by_id(&laid, "p").y, 8.0 + 1.0 + 16.0);
+}
+
+#[test]
+fn an_empty_block_collapses_through() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <div id=a style='height:10px'></div>\
+         <div style='margin:10px 0 25px'></div>\
+         <div id=b style='margin-top:5px;height:10px'></div>",
+    );
+    assert_eq!(by_id(&laid, "b").y, 10.0 + 25.0);
+}
+
+#[test]
+fn widths_follow_css_2_1() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <div id=a style='width:200px;margin:0 auto;padding:10px;border:5px solid'></div>\
+         <div id=b style='width:50%;box-sizing:border-box;padding:0 10px'></div>\
+         <div id=c style='max-width:100px;margin-left:auto'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(285.0, 0.0, 230.0, 30.0));
+    assert_eq!(by_id(&laid, "b").width, 400.0);
+    assert_eq!(by_id(&laid, "c").x, 700.0);
+}
+
+#[test]
+fn text_wraps_at_spaces_and_lines_stack() {
+    let laid = lay_out_with(
+        "<!doctype html><body style='margin:0;font-size:10px'><div style='width:50px'>aaa bbb  cc d</div>",
+        800.0,
+        &NoImages,
+    );
+    let lines = lines(&laid);
+    let texts: Vec<Vec<String>> = lines.iter().map(|(_, t)| t.clone()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            vec!["aaa ".to_string()],
+            vec!["bbb ".to_string()],
+            vec!["cc d".to_string()]
+        ]
+    );
+    assert_eq!(lines[1].0, Rect::new(0.0, 10.0, 50.0, 10.0));
+}
+
+#[test]
+fn lines_align_and_break_where_told() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div style='text-align:center;width:100px'>ab<br>c</div>\
+         <div style='white-space:pre'>x  y\nz</div>",
+    );
+    let lines = lines(&laid);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0].1, vec!["ab"]);
+    assert_eq!(lines[1].1, vec!["c"]);
+    assert_eq!(lines[2].1, vec!["x  y"]);
+    assert_eq!(lines[3].1, vec!["z"]);
+    // the centred text: "ab" is 20px wide in a 100px line
+    fn text_x(f: &[Fragment]) -> Option<f32> {
+        f.iter().find_map(|f| match f {
+            Fragment::Box(b) => text_x(&b.children),
+            Fragment::Line(l) => text_x(&l.children),
+            Fragment::Text(t) => Some(t.rect.x),
+        })
+    }
+    assert_eq!(text_x(&laid.tree.root.as_ref().unwrap().children), Some(40.0));
+}
+
+#[test]
+fn inline_blocks_shrink_to_fit_and_sit_on_the_baseline() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div>a<span id=ib style='display:inline-block;padding:2px'>bb cc</span></div>",
+    );
+    // max-content is "bb cc" (50px); its margin box's bottom sits on the line's baseline
+    let ib = by_id(&laid, "ib");
+    assert_eq!((ib.x, ib.width, ib.height), (10.0, 54.0, 14.0));
+    let line = lines(&laid)[0].0;
+    assert_eq!(line.height, 14.0 + 2.0);
+}
+
+#[test]
+fn inline_boxes_get_a_fragment_per_line() {
+    let laid = lay_out_with(
+        "<!doctype html><body style='margin:0;font-size:10px'><div style='width:40px'>\
+         <span id=s style='padding:0 5px'>aa bb</span></div>",
+        800.0,
+        &NoImages,
+    );
+    let spans: Vec<Rect> = boxes(&laid)
+        .into_iter()
+        .filter(|(node, kind, _)| *kind == FragmentKind::Inline && node.is_some())
+        .map(|(_, _, r)| r)
+        .collect();
+    // "aa " fits after the 5px start edge; "bb" goes on the next line with the end edge
+    assert_eq!(spans.len(), 2);
+    assert_eq!((spans[0].x, spans[0].width), (0.0, 35.0));
+    assert_eq!((spans[1].x, spans[1].width), (0.0, 25.0));
+}
+
+#[test]
+fn replaced_elements_use_their_natural_size_and_ratio() {
+    struct Images;
+    impl IntrinsicSizes for Images {
+        fn image(&self, _element: NodeId) -> Option<ImageInfo> {
+            Some(ImageInfo {
+                url: "file:///i.png".into(),
+                media_type: Some("image/png".into()),
+                width: 40.0,
+                height: 20.0,
+                fingerprint: None,
+            })
+        }
+    }
+    let laid = lay_out_with(
+        "<!doctype html><body style='margin:0'><img id=a><img id=b style='width:80px'>\
+         <img id=c style='display:block;height:10px;margin:0 auto'>",
+        800.0,
+        &Images,
+    );
+    assert_eq!(by_id(&laid, "a").width, 40.0);
+    assert_eq!(by_id(&laid, "b").height, 40.0);
+    let c = by_id(&laid, "c");
+    assert_eq!((c.x, c.width, c.height), (390.0, 20.0, 10.0));
+}
+
+#[test]
+fn the_body_background_paints_the_canvas() {
+    let laid = lay_out("<!doctype html><body style='background-color:#123456'>");
+    assert_eq!(laid.tree.canvas_background, lhtml_css::Rgba::new(0x12, 0x34, 0x56, 255));
+    assert_eq!(laid.tree.canvas_background_node, laid.doc.body());
+    let laid = lay_out("<!doctype html><html style='background-color:red'><body style='background-color:blue'>");
+    assert_eq!(laid.tree.canvas_background_node, laid.doc.document_element());
+}
+
+#[test]
+fn the_document_grows_past_the_viewport() {
+    let laid = lay_out("<!doctype html><body style='margin:0'><div style='height:1000px;width:900px'></div>");
+    assert_eq!(
+        laid.tree.scrollable,
+        Size {
+            width: 900.0,
+            height: 1000.0
+        }
+    );
+}
+
+#[test]
+fn hidden_and_whitespace_only_content_makes_no_boxes() {
+    let laid = lay_out("<!doctype html><head><title>t</title></head><body>\n  <div>a</div>\n  <div>b</div>\n</body>");
+    let doc = &laid.doc;
+    let styles = Stylist::new(MediaContext::screen(800.0, 600.0)).style_document(doc);
+    let dump = build_box_tree(doc, &styles, &NoImages).dump(doc);
+    assert_eq!(
+        dump,
+        "Block <html> block-level\n  Block <body> block-level\n    Block <div> block-level\n      Text \"a\"\n    Block <div> block-level\n      Text \"b\"\n"
+    );
+}

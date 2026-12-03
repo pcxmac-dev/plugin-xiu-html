@@ -1,0 +1,287 @@
+//! plugin-xiu-html's text interface: fonts, font matching, shaping, metrics, glyph images, line
+//! breaking opportunities and bidi, behind traits of ours (D13).
+//!
+//! # What this crate owns
+//!
+//! - The interface layout and painting use for text: [`TextSystem`] (a font database,
+//!   matching by family, weight, style and stretch, shaping a run with its direction,
+//!   script and language, font metrics) and [`GlyphRasterizer`] (a glyph's image, for the
+//!   CLI's test rasterizer; Xiu draws glyphs itself).
+//! - Unicode below layout ([`unicode`]): line breaking opportunities (UAX #14), bidi
+//!   levels (UAX #9), script runs (UAX #24) and graphemes (UAX #29).
+//! - Two implementations: [`CosmicTextSystem`] over cosmic-text 0.19, the text stack Xiu
+//!   uses, so one font stack serves both (feature `cosmic`, on by default); and
+//!   [`FixedTextSystem`], deterministic metrics without font files (every glyph a 1em box,
+//!   as WPT's Ahem font draws), for layout tests and reftests.
+//!
+//! # What it must not do
+//!
+//! - Lay out lines or boxes: it says where a line may break; `lhtml-layout` decides.
+//! - Know CSS: queries come as plain families, weights and styles; `lhtml-layout` maps the
+//!   computed style to them.
+//! - Draw: glyph images go to whoever draws (the CLI's rasterizer); Xiu rasterizes with its
+//!   own pipeline from the display list's glyph ids.
+//!
+//! Where CSS asks for more than the crate below can do, our own code extends or replaces
+//! the implementation behind the same traits, and the gap is recorded in GAPS.md.
+
+#![forbid(unsafe_code)]
+
+#[cfg(feature = "cosmic")]
+mod cosmic;
+mod fixed;
+pub mod unicode;
+
+#[cfg(feature = "cosmic")]
+pub use cosmic::CosmicTextSystem;
+pub use fixed::FixedTextSystem;
+pub use unicode::{BidiRun, BreakOpportunity, Script};
+
+/// A face the text system knows: its position in the system's face table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontId(pub u32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FontStyle {
+    #[default]
+    Normal,
+    Italic,
+    Oblique,
+}
+
+/// A family in a font query: a name, or one of CSS's generic families.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Family {
+    Named(String),
+    Serif,
+    SansSerif,
+    Monospace,
+    Cursive,
+    Fantasy,
+    SystemUi,
+}
+
+/// What a font is asked for by (CSS Fonts 4's font matching inputs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontQuery {
+    /// Tried in order; the first family with a face wins.
+    pub families: Vec<Family>,
+    /// 1 to 1000 (400 normal, 700 bold).
+    pub weight: u16,
+    pub style: FontStyle,
+    /// A percentage of the normal width (100).
+    pub stretch: f32,
+}
+
+impl Default for FontQuery {
+    fn default() -> Self {
+        FontQuery {
+            families: vec![Family::Serif],
+            weight: 400,
+            style: FontStyle::Normal,
+            stretch: 100.0,
+        }
+    }
+}
+
+/// Where a face's data comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FaceSource {
+    /// A font the operating system has.
+    System,
+    /// Font data added at run time ([`TextSystem::add_font_data`]: web fonts, fonts shipped
+    /// for the browser build).
+    Data,
+    /// A face the text system makes up (the fixed system's boxes).
+    Builtin(String),
+}
+
+/// What a face is: what the display list's font table carries for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceInfo {
+    pub id: FontId,
+    pub family: String,
+    pub postscript_name: String,
+    pub weight: u16,
+    pub style: FontStyle,
+    pub stretch: f32,
+    pub monospaced: bool,
+    /// The face's index in its font file (a collection holds several).
+    pub face_index: u32,
+    /// [`fingerprint`] of the font file's bytes: the face's identity across machines.
+    pub fingerprint: u64,
+    pub source: FaceSource,
+}
+
+/// A face's metrics in em units (multiply by the font size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    /// Above the baseline.
+    pub ascent: f32,
+    /// Below the baseline, positive.
+    pub descent: f32,
+    pub line_gap: f32,
+    pub x_height: f32,
+    pub cap_height: f32,
+    /// From the baseline to the underline's top, positive below.
+    pub underline_offset: f32,
+    pub underline_thickness: f32,
+    /// From the baseline to the line-through's top, positive above.
+    pub strikeout_offset: f32,
+    pub strikeout_thickness: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+/// An OpenType feature setting (`font-feature-settings: "liga" 0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontFeature {
+    pub tag: [u8; 4],
+    pub value: u32,
+}
+
+/// One run to shape: text in one direction and one script, with one font query.
+#[derive(Clone, Debug)]
+pub struct ShapeRequest<'a> {
+    pub text: &'a str,
+    pub font: &'a FontQuery,
+    /// The font size in CSS px.
+    pub size: f32,
+    pub direction: Direction,
+    /// The run's script (ISO 15924), when the caller has itemized it.
+    pub script: Option<Script>,
+    /// The content language (BCP 47, from `lang`).
+    pub language: Option<&'a str>,
+    pub features: &'a [FontFeature],
+    /// Extra space after each glyph cluster, in px (`letter-spacing`).
+    pub letter_spacing: f32,
+}
+
+/// One shaped glyph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapedGlyph {
+    /// The face it came from (fallback may use several in one run).
+    pub font: FontId,
+    pub glyph_id: u32,
+    /// The byte offset in the run's text of the cluster the glyph belongs to.
+    pub cluster: u32,
+    /// Where the glyph's origin sits from the run's start (its pen position plus the
+    /// shaper's offset), in px.
+    pub x: f32,
+    /// The origin's offset from the baseline, in px, positive down (usually 0).
+    pub y: f32,
+    /// How far the pen moves after it, in px (letter spacing included).
+    pub advance: f32,
+}
+
+/// A shaped run: its glyphs in visual (drawing) order, and its extent in px.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapedRun {
+    pub glyphs: Vec<ShapedGlyph>,
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    pub direction: Direction,
+}
+
+/// What a glyph image holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GlyphContent {
+    /// One coverage byte per pixel.
+    Mask(Vec<u8>),
+    /// Four bytes per pixel, RGBA with straight (not premultiplied) alpha: colour glyphs
+    /// (emoji).
+    Color(Vec<u8>),
+}
+
+/// A glyph rasterized at one size: its pixels and where they sit from the glyph's origin
+/// on the baseline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlyphImage {
+    pub left: i32,
+    /// From the baseline up to the image's top row.
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub content: GlyphContent,
+}
+
+/// The text interface layout uses.
+pub trait TextSystem {
+    /// The face a query matches, trying its families in order and then the system's
+    /// default; `None` when the system has no fonts at all.
+    fn match_font(&mut self, query: &FontQuery) -> Option<FontId>;
+    /// What a face is.
+    fn face(&self, font: FontId) -> Option<&FaceInfo>;
+    /// A face's metrics.
+    fn metrics(&mut self, font: FontId) -> Option<FontMetrics>;
+    /// Shapes one run, falling back to other faces for characters the first lacks. The text
+    /// holds no paragraph separator: layout splits lines at forced breaks first.
+    fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun;
+    /// Adds font data (a web font, a font shipped with the browser build); the faces it
+    /// held.
+    fn add_font_data(&mut self, data: Vec<u8>) -> Vec<FontId>;
+}
+
+/// Glyph images, for whoever rasterizes on the CPU.
+pub trait GlyphRasterizer {
+    /// The image of one glyph at `size` px, at a subpixel offset in `[0, 1)` on each axis;
+    /// `None` for a glyph with no pixels (a space).
+    fn rasterize(&mut self, font: FontId, glyph_id: u32, size: f32, subpixel: (f32, f32)) -> Option<GlyphImage>;
+}
+
+impl<T: TextSystem + ?Sized> TextSystem for Box<T> {
+    fn match_font(&mut self, query: &FontQuery) -> Option<FontId> {
+        (**self).match_font(query)
+    }
+
+    fn face(&self, font: FontId) -> Option<&FaceInfo> {
+        (**self).face(font)
+    }
+
+    fn metrics(&mut self, font: FontId) -> Option<FontMetrics> {
+        (**self).metrics(font)
+    }
+
+    fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun {
+        (**self).shape(request)
+    }
+
+    fn add_font_data(&mut self, data: Vec<u8>) -> Vec<FontId> {
+        (**self).add_font_data(data)
+    }
+}
+
+impl<T: GlyphRasterizer + ?Sized> GlyphRasterizer for Box<T> {
+    fn rasterize(&mut self, font: FontId, glyph_id: u32, size: f32, subpixel: (f32, f32)) -> Option<GlyphImage> {
+        (**self).rasterize(font, glyph_id, size, subpixel)
+    }
+}
+
+/// The fingerprint of a font file: FNV-1a over its bytes (64 bits). It is the face's
+/// identity in the display list's font table; `lhtml-display-list` defines the same
+/// function for images.
+pub fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_is_fnv1a_64() {
+        assert_eq!(fingerprint(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fingerprint(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+}

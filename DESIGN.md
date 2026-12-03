@@ -1,0 +1,149 @@
+# Design
+
+How plugin-xiu-html's pieces meet, what Xiu receives, and what is decided against what is only proposed. The plan's IDs
+(D13, D19, O14, T31 to T35) are explained in the [README](README.md#plan).
+
+## Decided, and proposed
+
+Decided by the plan:
+- Our own engine (D13): one WHATWG parser, the DOCTYPE choosing the mode, the Rendering section's UA sheet and
+  presentational hints, CSS added as the tests ask, no script engine, outside crates behind our interfaces, a GAPS
+  list.
+- A display list between the renderer and Xiu (D19): Xiu draws it with its own wgpu renderer, natively and in WASM,
+  later over Liminal Net. The apps' pages are the first inputs.
+- Retrieval, layout, drawing and placement stay apart (the baseline's §2.2).
+
+Proposed here, until T31 settles the Xiu side:
+- The display list's items and encodings (below), and its font and image identity.
+- How Xiu gets the bytes of fonts and images the list names.
+- The renderer's operations as a Liminal Net node.
+- The resource policy for untrusted documents (the baseline's §6 leaves it open): the scaffold denies the network.
+- The crate split.
+
+Still open: how an app's HTML reaches Xiu (Liminal Net or HTTP: T31's note proposes it), image formats beyond PNG,
+and the rest of the baseline's §6.
+
+## The data flow
+
+```text
+DocumentInput (bytes, media type, base URL)          Viewport (CSS px, scale, colour scheme)
+        |                                                    |
+   lhtml-parse ----> Document (lhtml-dom)                    |
+        |                                                    |
+   lhtml-engine: <style>, <link rel=stylesheet>, @import, <img src>
+        |        each fetched through ResourceResolver (lhtml-resource), the policy first
+        |        images sniffed and sized from their headers (lhtml-image)
+        v                                                    |
+   lhtml-css: Stylist (UA sheet, hints, author sheets whose media match) <--------+
+        |     StyleMap: every element's ComputedValues
+        v
+   lhtml-layout: build_box_tree --> BoxTree --> layout(viewport, TextSystem) --> FragmentTree
+        |                                         (lhtml-text: fonts, shaping, metrics, breaks)
+        v
+   lhtml-paint: paint(FragmentTree, TextSystem) --> DisplayList (lhtml-display-list)
+        |
+        +--> Xiu (wgpu, natively and in WASM)      +--> xiu-html raster (tiny-skia, tests)
+```
+
+Each arrow is a value handed on: no stage reaches back into another. The engine keeps the document, its style sheets
+and its images in a `DocumentSession`, so a new viewport restyles, relays out and repaints without parsing or fetching
+again.
+
+## The interfaces
+
+- `lhtml_parse::parse(bytes, content_type, base_url, &ParseOptions) -> Parsed` (the document, its parse errors,
+  the encoding and how sure the parser was).
+- `lhtml_css::Stylist::new(MediaContext)`, `add_stylesheet(Arc<StyleSheet>)`, `set_hints(..)`,
+  `style_document(&Document) -> StyleMap`.
+- `lhtml_text::TextSystem`: `match_font(&FontQuery) -> Option<FontId>`, `face(FontId) -> Option<&FaceInfo>`,
+  `metrics(FontId) -> Option<FontMetrics>`, `shape(&ShapeRequest) -> ShapedRun`, `add_font_data(Vec<u8>)`; and
+  `GlyphRasterizer::rasterize(font, glyph, size, subpixel) -> Option<GlyphImage>` for CPU drawing. Implemented by
+  `CosmicTextSystem` and `FixedTextSystem`.
+- `lhtml_layout::build_box_tree(&Document, &StyleMap, &dyn IntrinsicSizes) -> BoxTree`;
+  `layout(&BoxTree, Viewport, &mut dyn TextSystem) -> FragmentTree`.
+- `lhtml_paint::paint(&FragmentTree, &dyn TextSystem) -> DisplayList`.
+- `lhtml_resource::ResourceResolver::fetch(&ResourceRequest) -> Result<Resource, ResourceError>`, with
+  `ResourcePolicy::decide(&ResourceRequest) -> Decision` in front (`PolicyResolver`).
+- `lhtml_engine::Engine<T: TextSystem>`: `load(&DocumentInput, Viewport, &dyn ResourceResolver) ->
+  Result<DocumentSession, RenderError>`; `set_viewport(&mut DocumentSession, Viewport) -> &Rendered` (the incremental
+  relayout hook); `render(&DocumentInput, Viewport, &dyn ResourceResolver) -> Result<Rendered, RenderError>` in one
+  call. `Rendered` is the display list, the document's size and the diagnostics.
+
+## The display list
+
+A flat list of items in painting order, later items over earlier ones: `Rect` (a fill, rounded when it has radii),
+`Border` (four sides' widths, styles and colours, radii), `Text` (a run in one font, size and colour: glyph ids with
+their positions from the run's baseline origin, its text and each glyph's cluster), `Image` (an image table entry
+drawn into a rectangle), `PushClip`/`PopClip`, `PushTransform`/`PopTransform` (a 2D affine matrix), and
+`PushStackingContext`/`PopStackingContext` (a group composited with its opacity; `z_index` is for inspection, since
+the order is already final). Around them: the version, the viewport, the document's size, the canvas colour, the font
+table and the image table.
+
+Units are CSS px as `f32`, y down, from the document's top left; colours are sRGB RGBA8 with straight alpha.
+Scrolling is the drawer's: it translates the list by the scroll offset and scales by its device pixel ratio.
+
+Encodings: JSON (serde's default shape, for people, tests and fixtures) and binary (`LHDL`, the major and minor
+versions as little-endian `u16`s, then postcard). A reader reads its own major version at its own minor version or
+below; it checks the version before anything else and validates the list (balanced, nested pushes no deeper than
+1024, table indexes in range, finite numbers, one cluster per glyph) before drawing.
+
+Identity: a glyph id means something only in its font file, so the font table names each face by family, PostScript
+name, weight, style, stretch and index in its file, with the file's FNV-1a 64 fingerprint and its source: `Local`
+(installed where the list was made), `Data` (bytes the engine was handed: a web font, a font shipped with the browser
+build) or `Builtin` (the fixed test face). Images are named by URL, natural size and the fingerprint of their bytes.
+
+## How Xiu consumes it (proposal, for T31)
+
+Xiu already has the pieces: wgpu 30 for drawing, glyphon 0.12 on cosmic-text 0.19 for text, and a scene that places
+surfaces.
+- **Fonts.** The engine and Xiu use the same cosmic-text and fontdb, so a `Local` face is found in Xiu's font
+  database by its names and confirmed by its fingerprint; glyph ids then go straight into glyphon's atlas through
+  cosmic-text's `CacheKey`. In WASM there are no system fonts: the browser build ships its fonts and hands them to
+  both sides (`Data`). A face Xiu cannot find is drawn with a fallback, and Xiu says so.
+- **Items.** Rectangles and borders as instanced quads (rounded corners by a signed distance in the fragment shader);
+  text through glyphon; images as textures keyed by fingerprint; clips as scissor rectangles when axis-aligned, a
+  stencil otherwise; transforms as a matrix stack; a stacking context with an opacity below 1 rendered to an offscreen
+  texture and composited.
+- **The surface.** Whether the renderer draws into Xiu's device or Xiu draws the list into a texture it places in the
+  scene is T31's question; the display list works either way, and keeps the renderer free of wgpu.
+- **Pixels and bytes.** The list carries no pixels. In one process Xiu asks the engine's `DocumentSession::image(url)`;
+  across Liminal Net it asks the renderer node for an image or font by fingerprint.
+
+## Over Liminal Net later (proposal)
+
+The renderer becomes a node whose interface is the engine's: `load(document input, viewport) -> session`,
+`set_viewport(session, viewport) -> display list` and `render(..)`, the display list sent in its binary form. Its
+resource resolver becomes a call back to the node that asked, so the caller's policy decides what the document may
+reach, and the renderer itself reaches nothing. The node is resident only while a client is attached, and declares its
+needs. The plan's O14 names a GPU among them; with a display list the GPU work is Xiu's, so T31 should say which side
+declares it.
+
+## Incremental relayout
+
+`Engine::set_viewport` is the hook. In 0.1.0 it restyles (media queries may change), rebuilds the box tree, relays out
+and repaints; parsing and fetching are never repeated. What is kept grows behind the same call: styles when no media
+query changes its answer, the box tree when the styles stand, shaped text (it does not depend on the width), and
+fragments of subtrees whose containing block keeps its width.
+
+## Text
+
+`lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses
+through glyphon 0.12; where cosmic-text cannot take what CSS asks (one family per run, the direction found from the
+text, no language per run), our code bridges it and GAPS.md records it. `FixedTextSystem` makes every glyph a 1em
+square (ascent 0.8em, descent 0.2em, as WPT's Ahem font), so layout tests and reftests do not depend on the machine.
+The Unicode below layout (UAX #14 line breaks, UAX #9 levels and reordering, UAX #24 script runs, UAX #29 graphemes) is
+there for layout to use; 0.1.0 lays out left to right.
+
+## Resources
+
+The engine reaches nothing but through the `ResourceResolver` it is handed. `PolicyResolver` asks a `ResourcePolicy`
+first; `LocalOnly`, the default, allows `file:` and `data:` and denies every other scheme, so a document reaches the
+network only through a policy its embedder chose. `LocalFileProvider` reads `file:` URLs inside one folder, and
+refuses what resolves outside it (`..`, a link out); it is not in the browser build. `MemoryResolver` holds resources
+in memory, for tests and for pages bundled with an app. There is no network provider.
+
+## The CLI's rasterizer
+
+`xiu-html render` and `raster` draw a display list with tiny-skia on the CPU, for looking at pages and for T34's
+reftests. It is not Xiu's renderer: every border style is drawn solid, a rounded border only when its four sides
+match, and glyphs are not rotated by a transform. Its tests call the library and start no process.

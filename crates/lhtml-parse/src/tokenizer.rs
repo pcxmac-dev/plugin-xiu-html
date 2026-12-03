@@ -1,0 +1,878 @@
+//! The tokenizer (HTML 13.2.5): characters in, tokens out.
+//!
+//! The interface is the standard's: [`Token`]s, and [`TokenizerState`] with all of the
+//! standard's states, which the tree builder switches between ([`Tokenizer::set_state`]:
+//! RCDATA after `<title>`, RAWTEXT after `<style>`, script data after `<script>`, PLAINTEXT
+//! after `<plaintext>`).
+//!
+//! The implementation in 0.1.0 is a stub that tokenizes well-formed pages: tags and their
+//! attributes, comments, DOCTYPEs, character references (numeric ones, and the names in
+//! `entities.rs`), and RCDATA, RAWTEXT, script data (without its escaped states) and
+//! PLAINTEXT. CDATA sections become bogus comments. The full state machine replaces it,
+//! state by state, against html5lib-tests' tokenizer tests (O14, T32).
+
+use std::collections::VecDeque;
+
+use lhtml_dom::Attribute;
+
+use crate::entities::{match_named, numeric_value};
+use crate::errors::{ParseError, ParseErrorCode, SourcePosition};
+
+/// A DOCTYPE token. An identifier is `None` when the DOCTYPE did not give one, which the
+/// quirks-mode choice tells apart from an empty one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DoctypeToken {
+    pub name: Option<String>,
+    pub public_id: Option<String>,
+    pub system_id: Option<String>,
+    pub force_quirks: bool,
+}
+
+/// A start or end tag: its name in lowercase ASCII, its attributes in source order (the
+/// first of any duplicates kept), and whether it ended `/>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    pub attrs: Vec<Attribute>,
+    pub self_closing: bool,
+}
+
+impl Tag {
+    /// The value of the tag's attribute with this name.
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|a| a.name.local == name)
+            .map(|a| a.value.as_str())
+    }
+}
+
+/// What the tokenizer emits. Character tokens come as runs of text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Token {
+    Doctype(DoctypeToken),
+    StartTag(Tag),
+    EndTag(Tag),
+    Comment(String),
+    Characters(String),
+    Eof,
+}
+
+/// Every state of the standard's tokenizer (13.2.5.1 to 13.2.5.80).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TokenizerState {
+    Data,
+    RcData,
+    RawText,
+    ScriptData,
+    PlainText,
+    TagOpen,
+    EndTagOpen,
+    TagName,
+    RcDataLessThanSign,
+    RcDataEndTagOpen,
+    RcDataEndTagName,
+    RawTextLessThanSign,
+    RawTextEndTagOpen,
+    RawTextEndTagName,
+    ScriptDataLessThanSign,
+    ScriptDataEndTagOpen,
+    ScriptDataEndTagName,
+    ScriptDataEscapeStart,
+    ScriptDataEscapeStartDash,
+    ScriptDataEscaped,
+    ScriptDataEscapedDash,
+    ScriptDataEscapedDashDash,
+    ScriptDataEscapedLessThanSign,
+    ScriptDataEscapedEndTagOpen,
+    ScriptDataEscapedEndTagName,
+    ScriptDataDoubleEscapeStart,
+    ScriptDataDoubleEscaped,
+    ScriptDataDoubleEscapedDash,
+    ScriptDataDoubleEscapedDashDash,
+    ScriptDataDoubleEscapedLessThanSign,
+    ScriptDataDoubleEscapeEnd,
+    BeforeAttributeName,
+    AttributeName,
+    AfterAttributeName,
+    BeforeAttributeValue,
+    AttributeValueDoubleQuoted,
+    AttributeValueSingleQuoted,
+    AttributeValueUnquoted,
+    AfterAttributeValueQuoted,
+    SelfClosingStartTag,
+    BogusComment,
+    MarkupDeclarationOpen,
+    CommentStart,
+    CommentStartDash,
+    Comment,
+    CommentLessThanSign,
+    CommentLessThanSignBang,
+    CommentLessThanSignBangDash,
+    CommentLessThanSignBangDashDash,
+    CommentEndDash,
+    CommentEnd,
+    CommentEndBang,
+    Doctype,
+    BeforeDoctypeName,
+    DoctypeName,
+    AfterDoctypeName,
+    AfterDoctypePublicKeyword,
+    BeforeDoctypePublicIdentifier,
+    DoctypePublicIdentifierDoubleQuoted,
+    DoctypePublicIdentifierSingleQuoted,
+    AfterDoctypePublicIdentifier,
+    BetweenDoctypePublicAndSystemIdentifiers,
+    AfterDoctypeSystemKeyword,
+    BeforeDoctypeSystemIdentifier,
+    DoctypeSystemIdentifierDoubleQuoted,
+    DoctypeSystemIdentifierSingleQuoted,
+    AfterDoctypeSystemIdentifier,
+    BogusDoctype,
+    CdataSection,
+    CdataSectionBracket,
+    CdataSectionEnd,
+    CharacterReference,
+    NamedCharacterReference,
+    AmbiguousAmpersand,
+    NumericCharacterReference,
+    HexadecimalCharacterReferenceStart,
+    DecimalCharacterReferenceStart,
+    HexadecimalCharacterReference,
+    DecimalCharacterReference,
+    NumericCharacterReferenceEnd,
+}
+
+/// What a `<` turned out to start.
+enum Markup {
+    Token(Token),
+    /// Not markup after all: the characters are text.
+    Text(&'static str),
+    /// Nothing to emit (`</>`).
+    Skip,
+}
+
+fn is_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{c}' | ' ')
+}
+
+/// The tokenizer over preprocessed input (newlines already normalized).
+#[derive(Clone, Debug)]
+pub struct Tokenizer {
+    input: Vec<char>,
+    pos: usize,
+    line: u32,
+    column: u32,
+    state: TokenizerState,
+    last_start_tag: Option<String>,
+    pending: VecDeque<Token>,
+    errors: Vec<ParseError>,
+}
+
+impl Tokenizer {
+    pub fn new(input: &str) -> Tokenizer {
+        Tokenizer {
+            input: input.chars().collect(),
+            pos: 0,
+            line: 1,
+            column: 1,
+            state: TokenizerState::Data,
+            last_start_tag: None,
+            pending: VecDeque::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn state(&self) -> TokenizerState {
+        self.state
+    }
+
+    /// Switches state, as the tree builder does after `<title>`, `<style>`, `<script>`,
+    /// `<plaintext>` and the like.
+    pub fn set_state(&mut self, state: TokenizerState) {
+        self.state = state;
+    }
+
+    /// Where the next character is.
+    pub fn position(&self) -> SourcePosition {
+        SourcePosition {
+            line: self.line,
+            column: self.column,
+        }
+    }
+
+    /// The parse errors found so far, handed over.
+    pub fn take_errors(&mut self) -> Vec<ParseError> {
+        std::mem::take(&mut self.errors)
+    }
+
+    /// The next token; [`Token::Eof`] at the end, and again after it.
+    pub fn next_token(&mut self) -> Token {
+        let token = match self.pending.pop_front() {
+            Some(token) => token,
+            None => match self.state {
+                TokenizerState::PlainText => self.plaintext(),
+                TokenizerState::RcData => self.raw_text(true),
+                TokenizerState::RawText | TokenizerState::ScriptData => self.raw_text(false),
+                _ => self.data(),
+            },
+        };
+        if let Token::StartTag(tag) = &token {
+            self.last_start_tag = Some(tag.name.clone());
+        }
+        token
+    }
+
+    // ---- reading the input ----
+
+    fn peek(&self, offset: usize) -> Option<char> {
+        self.input.get(self.pos + offset).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek(0)?;
+        self.pos += 1;
+        if c == '\n' {
+            self.line += 1;
+            self.column = 1;
+        } else {
+            self.column += 1;
+        }
+        Some(c)
+    }
+
+    fn bump_n(&mut self, n: usize) {
+        for _ in 0..n {
+            self.bump();
+        }
+    }
+
+    fn lookahead(&self, s: &str) -> bool {
+        s.chars().enumerate().all(|(i, c)| self.peek(i) == Some(c))
+    }
+
+    fn lookahead_ignore_case(&self, s: &str) -> bool {
+        s.chars()
+            .enumerate()
+            .all(|(i, c)| self.peek(i).is_some_and(|p| p.eq_ignore_ascii_case(&c)))
+    }
+
+    fn skip_spaces(&mut self) {
+        while self.peek(0).is_some_and(is_space) {
+            self.bump();
+        }
+    }
+
+    fn error(&mut self, code: ParseErrorCode) {
+        let position = self.position();
+        self.errors.push(ParseError { code, position });
+    }
+
+    // ---- the states ----
+
+    fn data(&mut self) -> Token {
+        let mut text = String::new();
+        while let Some(c) = self.peek(0) {
+            match c {
+                '<' => match self.markup() {
+                    Markup::Token(token) => {
+                        if text.is_empty() {
+                            return token;
+                        }
+                        self.pending.push_back(token);
+                        return Token::Characters(text);
+                    }
+                    Markup::Text(chars) => text.push_str(chars),
+                    Markup::Skip => {}
+                },
+                '&' => {
+                    self.bump();
+                    self.character_reference(false, &mut text);
+                }
+                '\0' => {
+                    // the tree builder drops U+0000 in data; the stub drops it here
+                    self.error(ParseErrorCode::UnexpectedNullCharacter);
+                    self.bump();
+                }
+                c => {
+                    text.push(c);
+                    self.bump();
+                }
+            }
+        }
+        if text.is_empty() {
+            Token::Eof
+        } else {
+            Token::Characters(text)
+        }
+    }
+
+    fn plaintext(&mut self) -> Token {
+        let mut text = String::new();
+        while let Some(c) = self.bump() {
+            text.push(if c == '\0' { '\u{fffd}' } else { c });
+        }
+        if text.is_empty() {
+            Token::Eof
+        } else {
+            Token::Characters(text)
+        }
+    }
+
+    /// RCDATA, RAWTEXT and script data: text up to the appropriate end tag (the last start
+    /// tag's name), which is then tokenized in the data state.
+    fn raw_text(&mut self, character_references: bool) -> Token {
+        let mut text = String::new();
+        while let Some(c) = self.peek(0) {
+            if c == '<' && self.at_appropriate_end_tag() {
+                self.state = TokenizerState::Data;
+                break;
+            }
+            self.bump();
+            match c {
+                '&' if character_references => self.character_reference(false, &mut text),
+                '\0' => {
+                    self.error(ParseErrorCode::UnexpectedNullCharacter);
+                    text.push('\u{fffd}');
+                }
+                c => text.push(c),
+            }
+        }
+        if !text.is_empty() {
+            Token::Characters(text)
+        } else if self.state == TokenizerState::Data {
+            self.data()
+        } else {
+            Token::Eof
+        }
+    }
+
+    fn at_appropriate_end_tag(&self) -> bool {
+        let Some(name) = &self.last_start_tag else {
+            return false;
+        };
+        if !(self.peek(0) == Some('<') && self.peek(1) == Some('/')) {
+            return false;
+        }
+        let matches = name
+            .chars()
+            .enumerate()
+            .all(|(i, c)| self.peek(2 + i).is_some_and(|p| p.eq_ignore_ascii_case(&c)));
+        matches
+            && self
+                .peek(2 + name.chars().count())
+                .is_some_and(|c| is_space(c) || c == '/' || c == '>')
+    }
+
+    /// At a `<`: a tag, a comment, a DOCTYPE, or text.
+    fn markup(&mut self) -> Markup {
+        match self.peek(1) {
+            Some('!') => {
+                self.bump_n(2);
+                Markup::Token(self.markup_declaration())
+            }
+            Some('/') => {
+                self.bump_n(2);
+                match self.peek(0) {
+                    Some(c) if c.is_ascii_alphabetic() => Markup::Token(self.tag(true)),
+                    Some('>') => {
+                        self.error(ParseErrorCode::MissingEndTagName);
+                        self.bump();
+                        Markup::Skip
+                    }
+                    None => {
+                        self.error(ParseErrorCode::EofBeforeTagName);
+                        Markup::Text("</")
+                    }
+                    Some(_) => {
+                        self.error(ParseErrorCode::InvalidFirstCharacterOfTagName);
+                        Markup::Token(self.bogus_comment())
+                    }
+                }
+            }
+            Some(c) if c.is_ascii_alphabetic() => {
+                self.bump();
+                Markup::Token(self.tag(false))
+            }
+            Some('?') => {
+                self.error(ParseErrorCode::UnexpectedQuestionMarkInsteadOfTagName);
+                self.bump();
+                Markup::Token(self.bogus_comment())
+            }
+            None => {
+                self.bump();
+                self.error(ParseErrorCode::EofBeforeTagName);
+                Markup::Text("<")
+            }
+            Some(_) => {
+                self.bump();
+                self.error(ParseErrorCode::InvalidFirstCharacterOfTagName);
+                Markup::Text("<")
+            }
+        }
+    }
+
+    /// A start or end tag, from its name's first character.
+    fn tag(&mut self, end: bool) -> Token {
+        let mut tag = Tag::default();
+        while let Some(c) = self.peek(0) {
+            if is_space(c) || c == '/' || c == '>' {
+                break;
+            }
+            self.bump();
+            tag.name.push(match c {
+                '\0' => '\u{fffd}',
+                c => c.to_ascii_lowercase(),
+            });
+        }
+        loop {
+            self.skip_spaces();
+            match self.peek(0) {
+                None => {
+                    self.error(ParseErrorCode::EofInTag);
+                    return Token::Eof;
+                }
+                Some('>') => {
+                    self.bump();
+                    break;
+                }
+                Some('/') => {
+                    self.bump();
+                    if self.peek(0) == Some('>') {
+                        self.bump();
+                        tag.self_closing = true;
+                        break;
+                    }
+                    self.error(ParseErrorCode::UnexpectedSolidusInTag);
+                }
+                Some(_) => {
+                    if let Some(attr) = self.attribute() {
+                        if tag.attrs.iter().any(|a| a.name == attr.name) {
+                            self.error(ParseErrorCode::DuplicateAttribute);
+                        } else {
+                            tag.attrs.push(attr);
+                        }
+                    }
+                }
+            }
+        }
+        if end {
+            if !tag.attrs.is_empty() {
+                self.error(ParseErrorCode::EndTagWithAttributes);
+                tag.attrs.clear();
+            }
+            if tag.self_closing {
+                self.error(ParseErrorCode::EndTagWithTrailingSolidus);
+            }
+            Token::EndTag(tag)
+        } else {
+            Token::StartTag(tag)
+        }
+    }
+
+    /// One attribute: its name, then `=` and a quoted or unquoted value if there is one.
+    fn attribute(&mut self) -> Option<Attribute> {
+        let mut name = String::new();
+        if self.peek(0) == Some('=') {
+            self.error(ParseErrorCode::UnexpectedEqualsSignBeforeAttributeName);
+            self.bump();
+            name.push('=');
+        }
+        while let Some(c) = self.peek(0) {
+            if is_space(c) || c == '/' || c == '>' || c == '=' {
+                break;
+            }
+            self.bump();
+            if matches!(c, '"' | '\'' | '<') {
+                self.error(ParseErrorCode::UnexpectedCharacterInAttributeName);
+            }
+            name.push(match c {
+                '\0' => '\u{fffd}',
+                c => c.to_ascii_lowercase(),
+            });
+        }
+        self.skip_spaces();
+        let mut value = String::new();
+        if self.peek(0) == Some('=') {
+            self.bump();
+            self.skip_spaces();
+            match self.peek(0) {
+                Some(q @ ('"' | '\'')) => {
+                    self.bump();
+                    loop {
+                        match self.bump() {
+                            None => {
+                                self.error(ParseErrorCode::EofInTag);
+                                break;
+                            }
+                            Some(c) if c == q => break,
+                            Some('&') => self.character_reference(true, &mut value),
+                            Some('\0') => value.push('\u{fffd}'),
+                            Some(c) => value.push(c),
+                        }
+                    }
+                }
+                Some('>') => self.error(ParseErrorCode::MissingAttributeValue),
+                _ => {
+                    while let Some(c) = self.peek(0) {
+                        if is_space(c) || c == '>' {
+                            break;
+                        }
+                        self.bump();
+                        match c {
+                            '&' => self.character_reference(true, &mut value),
+                            '\0' => value.push('\u{fffd}'),
+                            c => {
+                                if matches!(c, '"' | '\'' | '<' | '=' | '`') {
+                                    self.error(ParseErrorCode::UnexpectedCharacterInUnquotedAttributeValue);
+                                }
+                                value.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (!name.is_empty()).then(|| Attribute::new(name, value))
+    }
+
+    /// After `<!`: a comment, a DOCTYPE, or a bogus comment.
+    fn markup_declaration(&mut self) -> Token {
+        if self.lookahead("--") {
+            self.bump_n(2);
+            return self.comment();
+        }
+        if self.lookahead_ignore_case("doctype") {
+            self.bump_n(7);
+            return self.doctype();
+        }
+        if self.lookahead("[CDATA[") {
+            // foreign content's CDATA sections come with the full tokenizer
+            self.error(ParseErrorCode::CdataInHtmlContent);
+        } else {
+            self.error(ParseErrorCode::IncorrectlyOpenedComment);
+        }
+        self.bogus_comment()
+    }
+
+    fn comment(&mut self) -> Token {
+        if self.peek(0) == Some('>') || self.lookahead("->") {
+            self.error(ParseErrorCode::AbruptClosingOfEmptyComment);
+            self.bump_n(if self.peek(0) == Some('>') { 1 } else { 2 });
+            return Token::Comment(String::new());
+        }
+        let mut text = String::new();
+        loop {
+            if self.lookahead("-->") {
+                self.bump_n(3);
+                break;
+            }
+            if self.lookahead("--!>") {
+                self.error(ParseErrorCode::IncorrectlyClosedComment);
+                self.bump_n(4);
+                break;
+            }
+            match self.bump() {
+                None => {
+                    self.error(ParseErrorCode::EofInComment);
+                    break;
+                }
+                Some('\0') => text.push('\u{fffd}'),
+                Some(c) => text.push(c),
+            }
+        }
+        Token::Comment(text)
+    }
+
+    fn bogus_comment(&mut self) -> Token {
+        let mut text = String::new();
+        while let Some(c) = self.bump() {
+            match c {
+                '>' => break,
+                '\0' => text.push('\u{fffd}'),
+                c => text.push(c),
+            }
+        }
+        Token::Comment(text)
+    }
+
+    /// After `<!DOCTYPE`: the name, then a PUBLIC or SYSTEM identifier or both. Anything the
+    /// stub does not expect makes it a bogus DOCTYPE, forcing quirks mode.
+    fn doctype(&mut self) -> Token {
+        let mut doctype = DoctypeToken::default();
+        if self.peek(0).is_some_and(|c| !is_space(c) && c != '>') {
+            self.error(ParseErrorCode::MissingWhitespaceBeforeDoctypeName);
+        }
+        self.skip_spaces();
+        match self.peek(0) {
+            None => {
+                self.error(ParseErrorCode::EofInDoctype);
+                doctype.force_quirks = true;
+                return Token::Doctype(doctype);
+            }
+            Some('>') => {
+                self.error(ParseErrorCode::MissingDoctypeName);
+                self.bump();
+                doctype.force_quirks = true;
+                return Token::Doctype(doctype);
+            }
+            Some(_) => {}
+        }
+        let mut name = String::new();
+        while let Some(c) = self.peek(0) {
+            if is_space(c) || c == '>' {
+                break;
+            }
+            self.bump();
+            name.push(match c {
+                '\0' => '\u{fffd}',
+                c => c.to_ascii_lowercase(),
+            });
+        }
+        doctype.name = Some(name);
+        self.skip_spaces();
+        if self.lookahead_ignore_case("public") {
+            self.bump_n(6);
+            doctype.public_id = self.doctype_identifier(&mut doctype.force_quirks);
+            self.skip_spaces();
+            if matches!(self.peek(0), Some('"' | '\'')) {
+                doctype.system_id = self.doctype_identifier(&mut doctype.force_quirks);
+            }
+        } else if self.lookahead_ignore_case("system") {
+            self.bump_n(6);
+            doctype.system_id = self.doctype_identifier(&mut doctype.force_quirks);
+        } else if self.peek(0).is_some_and(|c| c != '>') {
+            self.error(ParseErrorCode::InvalidCharacterSequenceAfterDoctypeName);
+            doctype.force_quirks = true;
+        }
+        // to the end of the DOCTYPE
+        loop {
+            match self.bump() {
+                Some('>') => break,
+                Some(c) if is_space(c) => {}
+                Some(_) => {
+                    if !doctype.force_quirks {
+                        self.error(ParseErrorCode::UnexpectedCharacterAfterDoctypeSystemIdentifier);
+                    }
+                }
+                None => {
+                    self.error(ParseErrorCode::EofInDoctype);
+                    doctype.force_quirks = true;
+                    break;
+                }
+            }
+        }
+        Token::Doctype(doctype)
+    }
+
+    /// A quoted DOCTYPE identifier; a missing quote or an early `>` forces quirks mode.
+    fn doctype_identifier(&mut self, force_quirks: &mut bool) -> Option<String> {
+        self.skip_spaces();
+        let quote = match self.peek(0) {
+            Some(q @ ('"' | '\'')) => q,
+            _ => {
+                self.error(ParseErrorCode::MissingQuoteBeforeDoctypePublicIdentifier);
+                *force_quirks = true;
+                return None;
+            }
+        };
+        self.bump();
+        let mut id = String::new();
+        loop {
+            match self.peek(0) {
+                None => {
+                    self.error(ParseErrorCode::EofInDoctype);
+                    *force_quirks = true;
+                    return Some(id);
+                }
+                Some('>') => {
+                    self.error(ParseErrorCode::AbruptDoctypePublicIdentifier);
+                    *force_quirks = true;
+                    return Some(id);
+                }
+                Some(c) => {
+                    self.bump();
+                    if c == quote {
+                        return Some(id);
+                    }
+                    id.push(if c == '\0' { '\u{fffd}' } else { c });
+                }
+            }
+        }
+    }
+
+    /// After `&`: a character reference's text, or `&` itself when there is none.
+    fn character_reference(&mut self, in_attribute: bool, out: &mut String) {
+        match self.peek(0) {
+            Some('#') => {
+                self.bump();
+                let hex = matches!(self.peek(0), Some('x' | 'X'));
+                let prefix = if hex { self.bump() } else { None };
+                let radix = if hex { 16 } else { 10 };
+                let mut number: u32 = 0;
+                let mut digits = 0;
+                while let Some(d) = self.peek(0).and_then(|c| c.to_digit(radix)) {
+                    self.bump();
+                    number = number.saturating_mul(radix).saturating_add(d).min(0x11_0000);
+                    digits += 1;
+                }
+                if digits == 0 {
+                    self.error(ParseErrorCode::AbsenceOfDigitsInNumericCharacterReference);
+                    out.push_str("&#");
+                    if let Some(x) = prefix {
+                        out.push(x);
+                    }
+                    return;
+                }
+                if self.peek(0) == Some(';') {
+                    self.bump();
+                } else {
+                    self.error(ParseErrorCode::MissingSemicolonAfterCharacterReference);
+                }
+                match number {
+                    0 => self.error(ParseErrorCode::NullCharacterReference),
+                    0x11_0000.. => self.error(ParseErrorCode::CharacterReferenceOutsideUnicodeRange),
+                    0xd800..=0xdfff => self.error(ParseErrorCode::SurrogateCharacterReference),
+                    _ => {}
+                }
+                out.push(numeric_value(number));
+            }
+            Some(c) if c.is_ascii_alphanumeric() => {
+                let rest = &self.input[self.pos..];
+                match match_named(rest) {
+                    Some(m) => {
+                        let next = rest.get(m.len).copied();
+                        if in_attribute && !m.semicolon && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric()) {
+                            // historical: left as written inside an attribute value
+                            out.push('&');
+                            return;
+                        }
+                        self.bump_n(m.len);
+                        if !m.semicolon {
+                            self.error(ParseErrorCode::MissingSemicolonAfterCharacterReference);
+                        }
+                        out.push(m.value);
+                    }
+                    None => {
+                        let word = rest.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+                        if rest.get(word) == Some(&';') {
+                            self.error(ParseErrorCode::UnknownNamedCharacterReference);
+                        }
+                        out.push('&');
+                    }
+                }
+            }
+            _ => out.push('&'),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(input: &str) -> Vec<Token> {
+        let mut t = Tokenizer::new(input);
+        let mut out = Vec::new();
+        loop {
+            let token = t.next_token();
+            if token == Token::Eof {
+                return out;
+            }
+            out.push(token);
+        }
+    }
+
+    fn start(name: &str, attrs: &[(&str, &str)]) -> Token {
+        Token::StartTag(Tag {
+            name: name.into(),
+            attrs: attrs.iter().map(|(n, v)| Attribute::new(*n, *v)).collect(),
+            self_closing: false,
+        })
+    }
+
+    fn end(name: &str) -> Token {
+        Token::EndTag(Tag {
+            name: name.into(),
+            ..Tag::default()
+        })
+    }
+
+    #[test]
+    fn tags_attributes_and_text() {
+        assert_eq!(
+            tokens("<P CLASS=a id='b' hidden>Hi</p>"),
+            vec![
+                start("p", &[("class", "a"), ("id", "b"), ("hidden", "")]),
+                Token::Characters("Hi".into()),
+                end("p"),
+            ]
+        );
+    }
+
+    #[test]
+    fn self_closing_and_duplicates() {
+        let mut t = Tokenizer::new("<br/><a x=1 x=2>");
+        assert_eq!(
+            t.next_token(),
+            Token::StartTag(Tag {
+                name: "br".into(),
+                attrs: vec![],
+                self_closing: true
+            })
+        );
+        assert_eq!(t.next_token(), start("a", &[("x", "1")]));
+        assert_eq!(t.take_errors()[0].code, ParseErrorCode::DuplicateAttribute);
+    }
+
+    #[test]
+    fn comments_and_doctypes() {
+        assert_eq!(
+            tokens("<!-- a -- b --><!DOCTYPE html><!doctype HTML PUBLIC \"p\" 's'>"),
+            vec![
+                Token::Comment(" a -- b ".into()),
+                Token::Doctype(DoctypeToken {
+                    name: Some("html".into()),
+                    ..DoctypeToken::default()
+                }),
+                Token::Doctype(DoctypeToken {
+                    name: Some("html".into()),
+                    public_id: Some("p".into()),
+                    system_id: Some("s".into()),
+                    force_quirks: false,
+                }),
+            ]
+        );
+        assert_eq!(tokens("<!-->"), vec![Token::Comment(String::new())]);
+        assert_eq!(tokens("<?xml x?>"), vec![Token::Comment("?xml x?".into())]);
+    }
+
+    #[test]
+    fn character_references() {
+        assert_eq!(
+            tokens("&amp;&lt;&#65;&#x42;&eacute&nope; &"),
+            vec![Token::Characters("&<AB\u{e9}&nope; &".into())]
+        );
+        // in an attribute, a legacy name followed by '=' stays as written
+        assert_eq!(
+            tokens("<a href=\"?a=1&copy=2\">"),
+            vec![start("a", &[("href", "?a=1&copy=2")])]
+        );
+    }
+
+    #[test]
+    fn raw_text_runs_to_its_end_tag() {
+        let mut t = Tokenizer::new("<style>a</b> { }</STYLE>x");
+        assert_eq!(t.next_token(), start("style", &[]));
+        t.set_state(TokenizerState::RawText);
+        assert_eq!(t.next_token(), Token::Characters("a</b> { }".into()));
+        assert_eq!(t.next_token(), end("style"));
+        assert_eq!(t.next_token(), Token::Characters("x".into()));
+    }
+
+    #[test]
+    fn a_lone_less_than_sign_is_text() {
+        assert_eq!(tokens("a < b"), vec![Token::Characters("a < b".into())]);
+        assert_eq!(tokens("x</>y"), vec![Token::Characters("xy".into())]);
+    }
+}

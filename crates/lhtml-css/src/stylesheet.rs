@@ -1,0 +1,255 @@
+//! Style sheets: their origin, their rules and the declaration blocks the cascade reads.
+
+use std::sync::Arc;
+
+use lhtml_dom::QuirksMode;
+use url::Url;
+
+use crate::media::{MediaContext, evaluate};
+use crate::properties::{DeclarationError, PropertyDeclaration, parse_declaration};
+use crate::selectors::{Selector, parse_selector_list};
+use crate::syntax::{
+    ComponentValue, Declaration, Rule, Token, declarations, parse_declaration_list, parse_stylesheet, rules,
+};
+
+/// Where a style sheet comes from (CSS Cascade 4's origins).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// The user agent's: the HTML standard's Rendering section ([`crate::ua`]).
+    UserAgent,
+    /// The user's own style sheet.
+    User,
+    /// The page's: `<style>`, `<link rel=stylesheet>`, `style` attributes, and the
+    /// presentational hints of old markup.
+    Author,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Importance {
+    Normal,
+    Important,
+}
+
+/// The longhand declarations of one rule (or one `style` attribute), in order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeclarationBlock {
+    pub declarations: Vec<(PropertyDeclaration, Importance)>,
+}
+
+impl DeclarationBlock {
+    /// Interprets parsed declarations, recording the names of properties not in the
+    /// registry in `unknown`.
+    pub fn from_declarations(
+        parsed: &[Declaration],
+        quirks_mode: QuirksMode,
+        unknown: &mut Vec<String>,
+    ) -> DeclarationBlock {
+        let mut block = DeclarationBlock::default();
+        for declaration in parsed {
+            let importance = if declaration.important {
+                Importance::Important
+            } else {
+                Importance::Normal
+            };
+            match parse_declaration(&declaration.name, &declaration.value, quirks_mode) {
+                Ok(longhands) => block
+                    .declarations
+                    .extend(longhands.into_iter().map(|d| (d, importance))),
+                Err(DeclarationError::UnknownProperty) => {
+                    let name = declaration.name.to_ascii_lowercase();
+                    if !unknown.contains(&name) {
+                        unknown.push(name);
+                    }
+                }
+                Err(DeclarationError::InvalidValue) => {}
+            }
+        }
+        block
+    }
+}
+
+/// A style rule: its selectors and its declarations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleRule {
+    pub selectors: Vec<Selector>,
+    pub block: Arc<DeclarationBlock>,
+}
+
+/// A rule of a style sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CssRule {
+    Style(StyleRule),
+    /// `@media`: its query list and its rules.
+    Media {
+        query: Vec<ComponentValue>,
+        rules: Vec<CssRule>,
+    },
+    /// `@import`: the URL, resolved against the sheet's base URL when it could be. The
+    /// engine fetches it through the resource resolver (it is listed, not yet applied).
+    Import {
+        url: String,
+    },
+    /// An at-rule the engine does not apply yet (`@font-face`, `@supports`, `@layer`,
+    /// `@keyframes`, ...), kept by name for diagnostics.
+    Unsupported(String),
+}
+
+/// A parsed style sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleSheet {
+    pub origin: Origin,
+    /// The URL its relative references resolve against (the sheet's own, or the
+    /// document's for a `<style>` element).
+    pub base_url: Option<Url>,
+    pub rules: Vec<CssRule>,
+    /// Properties the sheet uses that the registry does not have yet: what the next
+    /// properties to add are chosen from, beside the tests (D13).
+    pub unknown_properties: Vec<String>,
+    /// How many style rules were dropped for a selector the engine could not read.
+    pub dropped_rules: usize,
+}
+
+impl StyleSheet {
+    pub fn parse(css: &str, origin: Origin, base_url: Option<Url>, quirks_mode: QuirksMode) -> StyleSheet {
+        let mut sheet = StyleSheet {
+            origin,
+            base_url,
+            rules: Vec::new(),
+            unknown_properties: Vec::new(),
+            dropped_rules: 0,
+        };
+        let parsed = parse_stylesheet(css);
+        sheet.rules = sheet.interpret(&parsed, quirks_mode);
+        sheet
+    }
+
+    fn interpret(&mut self, parsed: &[Rule], quirks_mode: QuirksMode) -> Vec<CssRule> {
+        let mut out = Vec::new();
+        for rule in parsed {
+            match rule {
+                Rule::Qualified(rule) => match parse_selector_list(&rule.prelude) {
+                    Ok(selectors) => {
+                        let block = DeclarationBlock::from_declarations(
+                            &declarations(&rule.block),
+                            quirks_mode,
+                            &mut self.unknown_properties,
+                        );
+                        out.push(CssRule::Style(StyleRule {
+                            selectors,
+                            block: Arc::new(block),
+                        }));
+                    }
+                    Err(_) => self.dropped_rules += 1,
+                },
+                Rule::At(at) => {
+                    let name = at.name.to_ascii_lowercase();
+                    match (name.as_str(), &at.block) {
+                        ("media", Some(block)) => {
+                            let inner = rules(block, false);
+                            let rules = self.interpret(&inner, quirks_mode);
+                            out.push(CssRule::Media {
+                                query: at.prelude.clone(),
+                                rules,
+                            });
+                        }
+                        ("import", None) => {
+                            let url = at.prelude.iter().find_map(|v| match v {
+                                ComponentValue::Token(Token::Url(u) | Token::String(u)) => Some(u.clone()),
+                                ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
+                                    args.iter().find_map(|a| match a {
+                                        ComponentValue::Token(Token::String(u)) => Some(u.clone()),
+                                        _ => None,
+                                    })
+                                }
+                                _ => None,
+                            });
+                            if let Some(url) = url {
+                                let resolved = self
+                                    .base_url
+                                    .as_ref()
+                                    .and_then(|b| b.join(&url).ok())
+                                    .map_or(url, |u| u.to_string());
+                                out.push(CssRule::Import { url: resolved });
+                            }
+                        }
+                        _ => out.push(CssRule::Unsupported(name)),
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The style rules that apply under these media conditions, in order.
+    pub fn effective_rules<'a>(&'a self, media: &MediaContext, out: &mut Vec<&'a StyleRule>) {
+        fn walk<'a>(rules: &'a [CssRule], media: &MediaContext, out: &mut Vec<&'a StyleRule>) {
+            for rule in rules {
+                match rule {
+                    CssRule::Style(style) => out.push(style),
+                    CssRule::Media { query, rules } => {
+                        if evaluate(query, media) {
+                            walk(rules, media, out);
+                        }
+                    }
+                    CssRule::Import { .. } | CssRule::Unsupported(_) => {}
+                }
+            }
+        }
+        walk(&self.rules, media, out);
+    }
+
+    /// The URLs the sheet `@import`s, for the engine to fetch.
+    pub fn imports(&self) -> Vec<&str> {
+        self.rules
+            .iter()
+            .filter_map(|r| match r {
+                CssRule::Import { url } => Some(url.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Parses a `style` attribute's value.
+pub fn parse_style_attribute(css: &str, quirks_mode: QuirksMode) -> DeclarationBlock {
+    DeclarationBlock::from_declarations(&parse_declaration_list(css), quirks_mode, &mut Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_media_and_unknown_properties() {
+        let sheet = StyleSheet::parse(
+            "p { color: red; frobnicate: 1 } @media (max-width: 500px) { p { color: blue } } :bad-thing { } @font-face { }",
+            Origin::Author,
+            None,
+            QuirksMode::NoQuirks,
+        );
+        assert_eq!(sheet.rules.len(), 3);
+        assert_eq!(sheet.unknown_properties, vec!["frobnicate".to_string()]);
+        assert_eq!(sheet.dropped_rules, 1);
+        let mut wide = Vec::new();
+        sheet.effective_rules(&MediaContext::screen(800.0, 600.0), &mut wide);
+        assert_eq!(wide.len(), 1);
+        let mut narrow = Vec::new();
+        sheet.effective_rules(&MediaContext::screen(400.0, 600.0), &mut narrow);
+        assert_eq!(narrow.len(), 2);
+    }
+
+    #[test]
+    fn imports_resolve_against_the_base_url() {
+        let base = Url::parse("file:///site/css/main.css").unwrap();
+        let sheet = StyleSheet::parse(
+            "@import url(\"theme.css\"); @import '../x.css';",
+            Origin::Author,
+            Some(base),
+            QuirksMode::NoQuirks,
+        );
+        assert_eq!(
+            sheet.imports(),
+            vec!["file:///site/css/theme.css", "file:///site/x.css"]
+        );
+    }
+}

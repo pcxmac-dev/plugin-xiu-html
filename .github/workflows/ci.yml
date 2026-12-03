@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # the workspace on Linux and Windows: formatted, no clippy warnings, built and tested (no test starts a process,
+  # opens a window or reaches the network; the one with the machine's fonts checks only what holds for any font)
+  rust:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
+
+  # the engine for a browser (D19: Xiu draws the display list in WASM too): every crate but the CLI, checked for
+  # wasm32-unknown-unknown with cosmic-text's default features, as Xiu's browser build has them
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --workspace --exclude lhtml-cli --target wasm32-unknown-unknown --locked -- -D warnings
+
+  # the oldest Rust the workspace names (rust-version in Cargo.toml: the newest floor of its locked graph, 1.89 for
+  # cosmic-text 0.19, as in Xiu's workspace) builds it: read from Cargo.toml, so the two never disagree
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: the workspace checked with the Rust its rust-version names
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$v"
+          rustup toolchain install "$v" --profile minimal
+          cargo +"$v" check --workspace --all-targets --locked

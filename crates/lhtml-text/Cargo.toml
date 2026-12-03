@@ -1,0 +1,20 @@
+[package]
+name = "lhtml-text"
+description = "plugin-xiu-html's text interface: fonts, matching, shaping, metrics, line breaking and bidi, over cosmic-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["cosmic"]
+# the implementation over cosmic-text 0.19 (Xiu's text stack); without it, the interface and the fixed metrics only
+cosmic = ["dep:cosmic-text"]
+
+[dependencies]
+cosmic-text = { workspace = true, optional = true }
+unicode-linebreak.workspace = true
+unicode-bidi.workspace = true
+unicode-script.workspace = true
+unicode-segmentation.workspace = true

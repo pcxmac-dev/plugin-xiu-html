@@ -1,0 +1,11 @@
+[package]
+name = "lhtml-resource"
+description = "plugin-xiu-html's resource resolver interface, its local-file provider and the untrusted-document policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+url.workspace = true

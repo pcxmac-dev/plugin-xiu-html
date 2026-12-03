@@ -1,0 +1,460 @@
+//! The box tree: the boxes the styled document generates (CSS Display 3, CSS 2.1 9.2), with
+//! white space processed (CSS Text 3, 4.1.1).
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use lhtml_css::properties::{Display, WhiteSpace};
+use lhtml_css::{ComputedValues, LonghandId, StyleMap};
+use lhtml_dom::{Document, NodeData, NodeId};
+
+/// A box's index in its [`BoxTree`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BoxId(pub u32);
+
+impl BoxId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// What a replaced element shows, as the engine found it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageInfo {
+    /// The image's URL, resolved.
+    pub url: String,
+    pub media_type: Option<String>,
+    /// The natural size in CSS px (image pixels at a density of 1).
+    pub width: f32,
+    pub height: f32,
+    /// The bytes' fingerprint, when the engine had them.
+    pub fingerprint: Option<u64>,
+}
+
+/// The engine's answer to "what does this replaced element show, and how big is it?".
+pub trait IntrinsicSizes {
+    /// The image `element` shows (an `img`'s current request), or `None` when it shows
+    /// none: no source, not fetched, not an image.
+    fn image(&self, element: NodeId) -> Option<ImageInfo>;
+}
+
+/// No images at all.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoImages;
+
+impl IntrinsicSizes for NoImages {
+    fn image(&self, _element: NodeId) -> Option<ImageInfo> {
+        None
+    }
+}
+
+/// What kind of box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoxKind {
+    /// A block container: the root, `block`, `list-item`, `flow-root` (and, until their
+    /// layouts come, tables, flex and grid containers).
+    Block,
+    /// A block wrapping inline-level boxes that sit next to block-level ones (CSS 2.1
+    /// 9.2.1.1).
+    AnonymousBlock,
+    /// An inline box (`display: inline`, not replaced).
+    Inline,
+    /// An inline-level block container (`inline-block`; `inline-table`, `inline-flex` and
+    /// `inline-grid` for now).
+    InlineBlock,
+    /// A replaced element (`img`), and what it shows.
+    Replaced(Option<ImageInfo>),
+    /// Text, its white space processed.
+    Text(String),
+    /// A forced line break (`br`, or a preserved newline).
+    LineBreak,
+}
+
+/// One box.
+#[derive(Clone, Debug)]
+pub struct LayoutBox {
+    pub kind: BoxKind,
+    /// The node that generated it (`None` for anonymous boxes).
+    pub node: Option<NodeId>,
+    /// Its style: a text box's is its parent element's, an anonymous box's inherits.
+    pub style: Arc<ComputedValues>,
+    /// Whether it takes part in a block formatting context (otherwise it sits in lines).
+    pub block_level: bool,
+    pub children: Vec<BoxId>,
+}
+
+/// The boxes of a document.
+#[derive(Clone, Debug, Default)]
+pub struct BoxTree {
+    boxes: Vec<LayoutBox>,
+    root: Option<BoxId>,
+    body: Option<BoxId>,
+}
+
+impl BoxTree {
+    /// The root element's box (`None` when the root is `display: none` or missing).
+    pub fn root(&self) -> Option<BoxId> {
+        self.root
+    }
+
+    /// The `body` element's box when it is the root's child: its background can become the
+    /// canvas's.
+    pub fn body(&self) -> Option<BoxId> {
+        self.body
+    }
+
+    pub fn get(&self, id: BoxId) -> &LayoutBox {
+        &self.boxes[id.index()]
+    }
+
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    /// The tree as indented text, one box per line (for the CLI and tests).
+    pub fn dump(&self, doc: &Document) -> String {
+        let mut out = String::new();
+        if let Some(root) = self.root {
+            self.dump_box(doc, root, 0, &mut out);
+        }
+        out
+    }
+
+    fn dump_box(&self, doc: &Document, id: BoxId, depth: usize, out: &mut String) {
+        let b = self.get(id);
+        let name = b
+            .node
+            .and_then(|n| doc.local_name(n))
+            .map(|n| format!(" <{n}>"))
+            .unwrap_or_default();
+        let level = if b.block_level { "block-level" } else { "inline-level" };
+        let _ = match &b.kind {
+            BoxKind::Text(text) => writeln!(out, "{:indent$}Text {text:?}", "", indent = depth * 2),
+            BoxKind::Replaced(image) => writeln!(
+                out,
+                "{:indent$}Replaced{name} {level} {}",
+                "",
+                image.as_ref().map_or("(nothing)", |i| i.url.as_str()),
+                indent = depth * 2
+            ),
+            kind => writeln!(out, "{:indent$}{kind:?}{name} {level}", "", indent = depth * 2),
+        };
+        for &child in &b.children {
+            self.dump_box(doc, child, depth + 1, out);
+        }
+    }
+}
+
+/// Builds the box tree of a styled document. `images` says what replaced elements show.
+pub fn build_box_tree(doc: &Document, styles: &StyleMap, images: &dyn IntrinsicSizes) -> BoxTree {
+    let mut builder = Builder {
+        doc,
+        styles,
+        images,
+        boxes: Vec::new(),
+        after_space: true,
+    };
+    let mut tree = BoxTree::default();
+    let Some(root) = doc.document_element() else {
+        return tree;
+    };
+    let Some(style) = styles.get(root).cloned() else {
+        return tree;
+    };
+    if style.display == Display::None {
+        return tree;
+    }
+    // the root element is always a block container (CSS Display 3, 2.7)
+    let id = builder.push(LayoutBox {
+        kind: BoxKind::Block,
+        node: Some(root),
+        style: style.clone(),
+        block_level: true,
+        children: Vec::new(),
+    });
+    builder.after_space = true;
+    let children = builder.children_of(root, &style);
+    let children = builder.wrap_inline_runs(children, &style);
+    let body = doc.body().and_then(|body| {
+        children
+            .iter()
+            .copied()
+            .find(|&c| builder.boxes[c.index()].node == Some(body))
+    });
+    builder.boxes[id.index()].children = children;
+    tree.boxes = builder.boxes;
+    tree.root = Some(id);
+    tree.body = body;
+    tree
+}
+
+struct Builder<'a> {
+    doc: &'a Document,
+    styles: &'a StyleMap,
+    images: &'a dyn IntrinsicSizes,
+    boxes: Vec<LayoutBox>,
+    /// Whether the inline content so far ends in a collapsible space (or nothing), so that
+    /// a following collapsible space is removed.
+    after_space: bool,
+}
+
+impl Builder<'_> {
+    fn push(&mut self, b: LayoutBox) -> BoxId {
+        self.boxes.push(b);
+        BoxId((self.boxes.len() - 1) as u32)
+    }
+
+    fn children_of(&mut self, element: NodeId, style: &Arc<ComputedValues>) -> Vec<BoxId> {
+        let mut out = Vec::new();
+        for child in self.doc.children(element) {
+            match self.doc.data(child) {
+                NodeData::Text(text) => self.text(child, text, style, &mut out),
+                NodeData::Element(_) => self.element(child, &mut out),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn text(&mut self, node: NodeId, text: &str, style: &Arc<ComputedValues>, out: &mut Vec<BoxId>) {
+        for piece in process_white_space(text, style.white_space, &mut self.after_space) {
+            let kind = match piece {
+                Piece::Text(t) => BoxKind::Text(t),
+                Piece::Break => BoxKind::LineBreak,
+            };
+            out.push(self.push(LayoutBox {
+                kind,
+                node: Some(node),
+                style: style.clone(),
+                block_level: false,
+                children: Vec::new(),
+            }));
+        }
+    }
+
+    fn element(&mut self, node: NodeId, out: &mut Vec<BoxId>) {
+        let Some(style) = self.styles.get(node).cloned() else {
+            return;
+        };
+        match style.display {
+            Display::None => return,
+            Display::Contents => {
+                out.extend(self.children_of(node, &style));
+                return;
+            }
+            _ => {}
+        }
+        let inline_level = style.display.is_inline_level();
+        if self.doc.is_html_element(node, "br") {
+            self.after_space = true;
+            out.push(self.push(LayoutBox {
+                kind: BoxKind::LineBreak,
+                node: Some(node),
+                style,
+                block_level: false,
+                children: Vec::new(),
+            }));
+            return;
+        }
+        if self.doc.is_html_element(node, "img") {
+            let image = self.images.image(node);
+            self.after_space = !inline_level;
+            out.push(self.push(LayoutBox {
+                kind: BoxKind::Replaced(image),
+                node: Some(node),
+                style,
+                block_level: !inline_level,
+                children: Vec::new(),
+            }));
+            return;
+        }
+        if style.display == Display::Inline {
+            let children = self.children_of(node, &style);
+            if children.iter().any(|c| self.boxes[c.index()].block_level) {
+                // a block inside an inline box: the inline box becomes a block (it should be
+                // split around the block, CSS 2.1 9.2.1.1)
+                let children = self.wrap_inline_runs(children, &style);
+                self.after_space = true;
+                out.push(self.push(LayoutBox {
+                    kind: BoxKind::Block,
+                    node: Some(node),
+                    style,
+                    block_level: true,
+                    children,
+                }));
+                return;
+            }
+            out.push(self.push(LayoutBox {
+                kind: BoxKind::Inline,
+                node: Some(node),
+                style,
+                block_level: false,
+                children,
+            }));
+            return;
+        }
+        // a block container: a new inline formatting context starts inside it
+        self.after_space = true;
+        let children = self.children_of(node, &style);
+        let children = self.wrap_inline_runs(children, &style);
+        let kind = if inline_level {
+            BoxKind::InlineBlock
+        } else {
+            BoxKind::Block
+        };
+        // after an atomic inline the line goes on; after a block a new one starts
+        self.after_space = !inline_level;
+        out.push(self.push(LayoutBox {
+            kind,
+            node: Some(node),
+            style,
+            block_level: !inline_level,
+            children,
+        }));
+    }
+
+    /// A block container's children: when block-level and inline-level boxes are mixed,
+    /// each run of inline-level ones goes in an anonymous block, and runs of nothing but
+    /// collapsible white space are dropped.
+    fn wrap_inline_runs(&mut self, children: Vec<BoxId>, parent: &Arc<ComputedValues>) -> Vec<BoxId> {
+        if !children.iter().any(|c| self.boxes[c.index()].block_level) {
+            return children;
+        }
+        let mut out = Vec::new();
+        let mut run: Vec<BoxId> = Vec::new();
+        for child in children {
+            if self.boxes[child.index()].block_level {
+                self.flush_run(&mut run, parent, &mut out);
+                out.push(child);
+            } else {
+                run.push(child);
+            }
+        }
+        self.flush_run(&mut run, parent, &mut out);
+        out
+    }
+
+    fn flush_run(&mut self, run: &mut Vec<BoxId>, parent: &Arc<ComputedValues>, out: &mut Vec<BoxId>) {
+        if run.is_empty() {
+            return;
+        }
+        let only_white_space = run.iter().all(|c| {
+            let b = &self.boxes[c.index()];
+            matches!(&b.kind, BoxKind::Text(t) if t.chars().all(|ch| ch == ' ') && collapses_spaces(b.style.white_space))
+        });
+        let children = std::mem::take(run);
+        if only_white_space {
+            return;
+        }
+        out.push(self.push(LayoutBox {
+            kind: BoxKind::AnonymousBlock,
+            node: None,
+            style: Arc::new(anonymous_style(parent)),
+            block_level: true,
+            children,
+        }));
+    }
+}
+
+/// An anonymous box's style: the parent's inherited properties, the rest initial.
+pub(crate) fn anonymous_style(parent: &ComputedValues) -> ComputedValues {
+    let mut style = ComputedValues::initial();
+    for &id in LonghandId::ALL {
+        if id.inherited() {
+            style.copy_property(parent, id);
+        }
+    }
+    style.custom = parent.custom.clone();
+    style.display = Display::Block;
+    style
+}
+
+/// Whether `white-space` collapses spaces and tabs.
+pub(crate) fn collapses_spaces(white_space: WhiteSpace) -> bool {
+    matches!(
+        white_space,
+        WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
+    )
+}
+
+/// Whether `white-space` lets lines wrap.
+pub(crate) fn wraps(white_space: WhiteSpace) -> bool {
+    !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre)
+}
+
+enum Piece {
+    Text(String),
+    Break,
+}
+
+/// CSS Text 3's white space processing, phase I (4.1.1), for one text node: spaces and
+/// tabs collapse (`normal`, `nowrap`, `pre-line`), segment breaks become spaces (`normal`,
+/// `nowrap`) or forced breaks (the rest). `after_space` carries "the text so far ends in a
+/// collapsible space" across text nodes in one inline formatting context.
+fn process_white_space(text: &str, white_space: WhiteSpace, after_space: &mut bool) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut current = String::new();
+    let collapse = collapses_spaces(white_space);
+    let keep_breaks = !matches!(white_space, WhiteSpace::Normal | WhiteSpace::Nowrap);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' if keep_breaks => {
+                if collapse {
+                    // spaces before a preserved break are removed
+                    while current.ends_with(' ') {
+                        current.pop();
+                    }
+                }
+                if !current.is_empty() {
+                    pieces.push(Piece::Text(std::mem::take(&mut current)));
+                }
+                pieces.push(Piece::Break);
+                *after_space = true;
+            }
+            ' ' | '\t' | '\n' | '\r' | '\u{c}' if collapse => {
+                if !*after_space {
+                    current.push(' ');
+                    *after_space = true;
+                }
+            }
+            c => {
+                current.push(c);
+                *after_space = false;
+            }
+        }
+    }
+    if !current.is_empty() {
+        pieces.push(Piece::Text(current));
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collapse(text: &str, white_space: WhiteSpace) -> Vec<String> {
+        let mut after = true;
+        process_white_space(text, white_space, &mut after)
+            .into_iter()
+            .map(|p| match p {
+                Piece::Text(t) => t,
+                Piece::Break => "<br>".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn white_space_collapses_as_css_text_says() {
+        assert_eq!(collapse("  a \n\t b  ", WhiteSpace::Normal), vec!["a b "]);
+        assert_eq!(collapse("a  \n  b", WhiteSpace::PreLine), vec!["a", "<br>", "b"]);
+        assert_eq!(collapse(" a  b\nc", WhiteSpace::Pre), vec![" a  b", "<br>", "c"]);
+        assert!(collapse(" \n ", WhiteSpace::Normal).is_empty());
+    }
+}

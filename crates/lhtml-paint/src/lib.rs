@@ -1,0 +1,478 @@
+//! Painting for plugin-xiu-html: the fragment tree turned into a display list, in CSS 2.1
+//! Appendix E's painting order (D19).
+//!
+//! # What this crate owns
+//!
+//! - The painting order: for each stacking context, its root's background and border, the
+//!   backgrounds and borders of its in-flow block-level descendants in tree order, then
+//!   their inline content line by line (inline boxes' backgrounds and borders, text, and
+//!   atomic inlines painted whole, as if each made a stacking context), then the stacking
+//!   contexts inside it (elements with `opacity` below 1) as groups.
+//! - Turning computed styles into display items: background colours with their corner
+//!   radii (CSS Backgrounds 3, 5.5, overlapping curves scaled down), borders (`currentcolor`
+//!   resolved), text runs (split by font, with the list's font table), images (the image
+//!   table), and the canvas background.
+//! - `visibility: hidden`: an element's own backgrounds, borders and text are not drawn.
+//!
+//! # What it must not do
+//!
+//! - Lay out, shape or measure: positions are the fragments', glyphs are what layout
+//!   shaped.
+//! - Rasterize: the display list goes to Xiu (or to the CLI's test rasterizer).
+//! - Fetch or decode: images are named by URL in the image table; whoever draws gets
+//!   their pixels.
+//!
+//! Not yet: clipping (`overflow` is not in the registry), transforms, z-index and
+//! positioned elements, and `opacity` on inline boxes (their content is not grouped yet).
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+
+pub use lhtml_display_list as display_list;
+
+use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Visibility};
+use lhtml_css::{ComputedValues, Rgba};
+use lhtml_display_list::{
+    BorderStyle, Color, DisplayItem, DisplayList, FontDescriptor, FontIndex, FontSource, FontStyle, Glyph,
+    ImageDescriptor, ImageRendering, Point, Radii, Rect, Sides, Size, TextRun,
+};
+use lhtml_dom::NodeId;
+use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment, TextFragment};
+use lhtml_text::{FaceSource, FontId, TextSystem};
+
+/// Paints a laid-out document. `text` is the text system layout shaped with: the font
+/// table describes its faces.
+pub fn paint(tree: &FragmentTree, text: &dyn TextSystem) -> DisplayList {
+    let mut list = DisplayList::new(Size {
+        width: tree.viewport.width,
+        height: tree.viewport.height,
+    });
+    list.size = Size {
+        width: tree.scrollable.width,
+        height: tree.scrollable.height,
+    };
+    // the viewport behind the canvas is white
+    list.background = over_white(tree.canvas_background);
+    let Some(root) = &tree.root else {
+        return list;
+    };
+    let mut painter = Painter {
+        text,
+        list,
+        fonts: HashMap::new(),
+        canvas_node: tree.canvas_background_node,
+    };
+    painter.group(root, 0.0, 0.0);
+    painter.list
+}
+
+fn over_white(c: Rgba) -> Color {
+    let a = u32::from(c.a);
+    let blend = |v: u8| ((u32::from(v) * a + 255 * (255 - a) + 127) / 255) as u8;
+    Color::rgba(blend(c.r), blend(c.g), blend(c.b), 255)
+}
+
+fn color(c: Rgba) -> Color {
+    Color::rgba(c.r, c.g, c.b, c.a)
+}
+
+fn rect(r: lhtml_layout::Rect) -> Rect {
+    Rect::new(r.x, r.y, r.width, r.height)
+}
+
+fn border_style(s: CssBorderStyle) -> BorderStyle {
+    match s {
+        CssBorderStyle::None => BorderStyle::None,
+        CssBorderStyle::Hidden => BorderStyle::Hidden,
+        CssBorderStyle::Dotted => BorderStyle::Dotted,
+        CssBorderStyle::Dashed => BorderStyle::Dashed,
+        CssBorderStyle::Solid => BorderStyle::Solid,
+        CssBorderStyle::Double => BorderStyle::Double,
+        CssBorderStyle::Groove => BorderStyle::Groove,
+        CssBorderStyle::Ridge => BorderStyle::Ridge,
+        CssBorderStyle::Inset => BorderStyle::Inset,
+        CssBorderStyle::Outset => BorderStyle::Outset,
+    }
+}
+
+/// The corner radii for a border box, scaled down where adjacent curves would overlap (CSS
+/// Backgrounds 3, 5.5); `None` when every corner is square.
+fn radii(style: &ComputedValues, border_box: &Rect) -> Option<Radii> {
+    let corner = |c: ComputedCornerRadius| Size {
+        width: c.0.resolve(Some(border_box.width)).max(0.0),
+        height: c.1.resolve(Some(border_box.height)).max(0.0),
+    };
+    let mut r = Radii {
+        top_left: corner(style.border_top_left_radius),
+        top_right: corner(style.border_top_right_radius),
+        bottom_right: corner(style.border_bottom_right_radius),
+        bottom_left: corner(style.border_bottom_left_radius),
+    };
+    if r.is_zero() {
+        return None;
+    }
+    let ratio = |length: f32, sum: f32| if sum > 0.0 { length / sum } else { f32::INFINITY };
+    let f = [
+        ratio(border_box.width, r.top_left.width + r.top_right.width),
+        ratio(border_box.width, r.bottom_left.width + r.bottom_right.width),
+        ratio(border_box.height, r.top_left.height + r.bottom_left.height),
+        ratio(border_box.height, r.top_right.height + r.bottom_right.height),
+    ]
+    .into_iter()
+    .fold(f32::INFINITY, f32::min);
+    if f < 1.0 {
+        for s in [
+            &mut r.top_left,
+            &mut r.top_right,
+            &mut r.bottom_right,
+            &mut r.bottom_left,
+        ] {
+            s.width *= f;
+            s.height *= f;
+        }
+    }
+    Some(r)
+}
+
+fn makes_stacking_context(b: &BoxFragment) -> bool {
+    b.style.opacity < 1.0
+}
+
+struct Painter<'a> {
+    text: &'a dyn TextSystem,
+    list: DisplayList,
+    fonts: HashMap<FontId, Option<FontIndex>>,
+    canvas_node: Option<NodeId>,
+}
+
+impl Painter<'_> {
+    /// A stacking context, composited as one group with its opacity.
+    fn group(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
+        self.list.push(DisplayItem::PushStackingContext {
+            z_index: 0,
+            opacity: b.style.opacity.clamp(0.0, 1.0),
+        });
+        self.whole(b, ox, oy);
+        self.list.push(DisplayItem::PopStackingContext);
+    }
+
+    /// A box and everything in it, in Appendix E's order (a stacking context's steps, also
+    /// used for atomic inlines, which paint as if they made one).
+    fn whole(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
+        let mut later = Vec::new();
+        self.decorations(b, ox, oy);
+        let (cx, cy) = (ox + b.content.x, oy + b.content.y);
+        self.block_decorations(&b.children, cx, cy, &mut later);
+        if b.kind == FragmentKind::Replaced {
+            self.replaced(b, ox, oy);
+        }
+        self.inline_content(&b.children, cx, cy);
+        for (inner, x, y) in later {
+            self.group(inner, x, y);
+        }
+    }
+
+    /// Step 4: block-level descendants' backgrounds and borders, in tree order; stacking
+    /// contexts inside are kept for step 8.
+    fn block_decorations<'f>(
+        &mut self,
+        children: &'f [Fragment],
+        ox: f32,
+        oy: f32,
+        later: &mut Vec<(&'f BoxFragment, f32, f32)>,
+    ) {
+        for child in children {
+            let Fragment::Box(b) = child else {
+                continue;
+            };
+            if makes_stacking_context(b) {
+                later.push((b, ox, oy));
+                continue;
+            }
+            self.decorations(b, ox, oy);
+            self.block_decorations(&b.children, ox + b.content.x, oy + b.content.y, later);
+        }
+    }
+
+    /// Step 7: block-level replaced content and every line's content, in tree order.
+    fn inline_content(&mut self, children: &[Fragment], ox: f32, oy: f32) {
+        for child in children {
+            match child {
+                Fragment::Box(b) => {
+                    if makes_stacking_context(b) {
+                        continue;
+                    }
+                    if b.kind == FragmentKind::Replaced {
+                        self.replaced(b, ox, oy);
+                    }
+                    self.inline_content(&b.children, ox + b.content.x, oy + b.content.y);
+                }
+                Fragment::Line(line) => self.line(line, ox + line.rect.x, oy + line.rect.y),
+                Fragment::Text(t) => self.text_fragment(t, ox, oy),
+            }
+        }
+    }
+
+    fn line(&mut self, line: &LineFragment, lx: f32, ly: f32) {
+        for child in &line.children {
+            match child {
+                Fragment::Box(b) if b.kind == FragmentKind::Inline => self.decorations(b, lx, ly),
+                Fragment::Box(b) if makes_stacking_context(b) => self.group(b, lx, ly),
+                Fragment::Box(b) => self.whole(b, lx, ly),
+                Fragment::Text(t) => self.text_fragment(t, lx, ly),
+                Fragment::Line(_) => {}
+            }
+        }
+    }
+
+    /// A box's background and border.
+    fn decorations(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
+        let style = &b.style;
+        if style.visibility != Visibility::Visible {
+            return;
+        }
+        let border_box = rect(b.border_box().translate(ox, oy));
+        let radii = radii(style, &border_box);
+        let background = style.resolve_color(style.background_color);
+        // the element whose background became the canvas's does not draw it again
+        let is_canvas = b.node.is_some() && b.node == self.canvas_node;
+        if background.a > 0 && !is_canvas && b.kind != FragmentKind::AnonymousBlock {
+            self.list.push(DisplayItem::Rect {
+                rect: border_box,
+                color: color(background),
+                radii,
+            });
+        }
+        let widths = Sides {
+            top: b.border.top,
+            right: b.border.right,
+            bottom: b.border.bottom,
+            left: b.border.left,
+        };
+        if widths.to_array().iter().any(|w| *w > 0.0) {
+            self.list.push(DisplayItem::Border {
+                rect: border_box,
+                widths,
+                styles: Sides {
+                    top: border_style(style.border_top_style),
+                    right: border_style(style.border_right_style),
+                    bottom: border_style(style.border_bottom_style),
+                    left: border_style(style.border_left_style),
+                },
+                colors: Sides {
+                    top: color(style.resolve_color(style.border_top_color)),
+                    right: color(style.resolve_color(style.border_right_color)),
+                    bottom: color(style.resolve_color(style.border_bottom_color)),
+                    left: color(style.resolve_color(style.border_left_color)),
+                },
+                radii,
+            });
+        }
+    }
+
+    fn replaced(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
+        if b.style.visibility != Visibility::Visible {
+            return;
+        }
+        let Some(image) = &b.image else {
+            return;
+        };
+        let index = self.list.add_image(ImageDescriptor {
+            url: image.url.clone(),
+            media_type: image.media_type.clone(),
+            width: image.width.round().max(0.0) as u32,
+            height: image.height.round().max(0.0) as u32,
+            fingerprint: image.fingerprint,
+        });
+        self.list.push(DisplayItem::Image {
+            image: index,
+            rect: rect(b.content.translate(ox, oy)),
+            rendering: ImageRendering::Auto,
+        });
+    }
+
+    /// A face's entry in the font table.
+    fn font(&mut self, font: FontId) -> Option<FontIndex> {
+        if let Some(index) = self.fonts.get(&font) {
+            return *index;
+        }
+        let index = self.text.face(font).map(|face| {
+            self.list.add_font(FontDescriptor {
+                family: face.family.clone(),
+                postscript_name: face.postscript_name.clone(),
+                weight: face.weight,
+                style: match face.style {
+                    lhtml_text::FontStyle::Normal => FontStyle::Normal,
+                    lhtml_text::FontStyle::Italic => FontStyle::Italic,
+                    lhtml_text::FontStyle::Oblique => FontStyle::Oblique,
+                },
+                stretch: face.stretch,
+                face_index: face.face_index,
+                fingerprint: face.fingerprint,
+                source: match &face.source {
+                    FaceSource::System => FontSource::Local,
+                    FaceSource::Data => FontSource::Data,
+                    FaceSource::Builtin(name) => FontSource::Builtin(name.clone()),
+                },
+            })
+        });
+        self.fonts.insert(font, index);
+        index
+    }
+
+    /// A text fragment as runs, one per font its glyphs use in a row.
+    fn text_fragment(&mut self, t: &TextFragment, ox: f32, oy: f32) {
+        if t.style.visibility != Visibility::Visible || t.glyphs.is_empty() {
+            return;
+        }
+        let origin = Point {
+            x: ox + t.rect.x,
+            y: oy + t.baseline,
+        };
+        let mut start = 0;
+        while start < t.glyphs.len() {
+            let font = t.glyphs[start].font;
+            let end = t.glyphs[start..]
+                .iter()
+                .position(|g| g.font != font)
+                .map_or(t.glyphs.len(), |n| start + n);
+            let glyphs = &t.glyphs[start..end];
+            if let Some(index) = self.font(font) {
+                // the run's text: from its first cluster to the next run's (clusters only
+                // ever grow in left-to-right text; otherwise the whole fragment's text)
+                let first = glyphs.iter().map(|g| g.cluster).min().unwrap_or(0) as usize;
+                let last = t.glyphs.get(end).map_or(t.text.len(), |g| g.cluster as usize);
+                let monotonic = glyphs.windows(2).all(|w| w[0].cluster <= w[1].cluster);
+                let (text, base) = match t.text.get(first..last) {
+                    Some(slice) if monotonic && first <= last => (slice.to_string(), first as u32),
+                    _ => (t.text.clone(), 0),
+                };
+                self.list.push(DisplayItem::Text(TextRun {
+                    font: index,
+                    size: t.font_size,
+                    color: color(t.style.color),
+                    origin,
+                    glyphs: glyphs
+                        .iter()
+                        .map(|g| Glyph {
+                            id: g.glyph_id,
+                            x: g.x,
+                            y: g.y,
+                        })
+                        .collect(),
+                    text,
+                    clusters: glyphs.iter().map(|g| g.cluster - base).collect(),
+                }));
+            }
+            start = end;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lhtml_css::{MediaContext, Stylist};
+    use lhtml_layout::{NoImages, Viewport, build_box_tree, layout};
+    use lhtml_text::FixedTextSystem;
+    use url::Url;
+
+    use super::*;
+
+    fn paint_html(html: &str) -> DisplayList {
+        let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
+        let styles = Stylist::new(MediaContext::screen(800.0, 600.0)).style_document(&doc);
+        let boxes = build_box_tree(&doc, &styles, &NoImages);
+        let mut text = FixedTextSystem::new();
+        let fragments = layout(
+            &boxes,
+            Viewport {
+                width: 800.0,
+                height: 600.0,
+            },
+            &mut text,
+        );
+        paint(&fragments, &text)
+    }
+
+    fn kinds(list: &DisplayList) -> Vec<String> {
+        list.items
+            .iter()
+            .map(|item| match item {
+                DisplayItem::Rect { color, .. } => format!("Rect #{:02x}{:02x}{:02x}", color.r, color.g, color.b),
+                DisplayItem::Text(run) => format!("Text {}", run.text),
+                DisplayItem::Border { .. } => "Border".to_string(),
+                DisplayItem::PushStackingContext { opacity, .. } => format!("Push {opacity}"),
+                DisplayItem::PopStackingContext => "Pop".to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_text_and_display_list_fingerprints_agree() {
+        for bytes in [&b""[..], b"a", b"liminal", &[0, 255, 128]] {
+            assert_eq!(lhtml_text::fingerprint(bytes), display_list::fingerprint(bytes));
+        }
+    }
+
+    #[test]
+    fn blocks_then_lines_then_stacking_contexts() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0;background-color:#eeeeee'>\
+             <div style='opacity:0.5;background-color:#00ff00;height:10px'></div>\
+             <div style='background-color:#ff0000'><span style='background-color:#0000ff'>a</span></div>\
+             <div style='border:1px solid'></div>",
+        );
+        assert_eq!(list.validate(), Ok(()));
+        assert_eq!(list.background, Color::rgba(0xee, 0xee, 0xee, 255));
+        assert_eq!(
+            kinds(&list),
+            vec![
+                "Push 1",
+                "Rect #ff0000",
+                "Border",
+                "Rect #0000ff",
+                "Text a",
+                "Push 0.5",
+                "Rect #00ff00",
+                "Pop",
+                "Pop"
+            ]
+        );
+        let DisplayItem::Text(run) = &list.items[4] else {
+            panic!("not text");
+        };
+        // the line is 16px with the fixed font: the baseline 12.8px below its top, which is
+        // below the 10px first div
+        assert_eq!(run.origin, Point { x: 0.0, y: 22.8 });
+        assert_eq!(
+            list.fonts[run.font.0 as usize].source,
+            FontSource::Builtin("fixed".into())
+        );
+        assert_eq!(run.glyphs[0].id, 'a' as u32);
+    }
+
+    #[test]
+    fn hidden_elements_draw_nothing_of_their_own() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0'>\
+             <div style='visibility:hidden;background-color:red'>x<span style='visibility:visible'>y</span></div>",
+        );
+        assert_eq!(kinds(&list), vec!["Push 1", "Text y", "Pop"]);
+    }
+
+    #[test]
+    fn corner_radii_are_scaled_to_fit() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0'>\
+             <div style='width:100px;height:20px;border-radius:15px;background-color:red'></div>",
+        );
+        let DisplayItem::Rect { radii: Some(r), .. } = &list.items[1] else {
+            panic!("no rounded rect: {:?}", list.items);
+        };
+        // 15 + 15 > 20: everything is scaled by 20/30
+        assert!((r.top_left.height - 10.0).abs() < 1e-4);
+        assert!((r.top_left.width - 10.0).abs() < 1e-4);
+    }
+}

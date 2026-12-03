@@ -1,0 +1,2 @@
+# the CLI's page fixtures are kept byte for byte: the tests read them as they are
+crates/*/fixtures/** -text -whitespace

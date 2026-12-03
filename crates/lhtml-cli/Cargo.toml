@@ -1,0 +1,29 @@
+[package]
+name = "lhtml-cli"
+description = "xiu-html: dumps a local page's tree, styles, fragments and display list, and rasterizes a display list to PNG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# the commands are a library too, so the reftest runner (T34) calls them in its own process: tests start no process
+[lib]
+name = "lhtml_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xiu-html"
+path = "src/main.rs"
+
+[dependencies]
+lhtml-dom.workspace = true
+lhtml-css.workspace = true
+lhtml-text = { workspace = true, features = ["cosmic"] }
+lhtml-image.workspace = true
+lhtml-display-list.workspace = true
+lhtml-resource.workspace = true
+lhtml-engine.workspace = true
+url.workspace = true
+png.workspace = true
+tiny-skia.workspace = true

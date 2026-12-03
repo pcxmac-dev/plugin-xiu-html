@@ -1,0 +1,13 @@
+[package]
+name = "lhtml-parse"
+description = "plugin-xiu-html's parser: the WHATWG HTML Living Standard's encoding sniffing, tokenizer and tree construction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lhtml-dom.workspace = true
+encoding_rs.workspace = true
+url.workspace = true

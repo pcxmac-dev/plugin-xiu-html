@@ -1,0 +1,11 @@
+[package]
+name = "lhtml-dom"
+description = "plugin-xiu-html's document tree: an arena of nodes, the document's quirks mode and its base URL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+url.workspace = true

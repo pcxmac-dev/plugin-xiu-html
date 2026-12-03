@@ -1,0 +1,651 @@
+//! Block layout: the normal flow of block-level boxes (CSS 2.1 9.4.1), their widths and
+//! heights (10.3.3, 10.6.3, min and max sizes by 10.4 and 10.7, `box-sizing`), margin
+//! collapsing (8.3.1), replaced elements' used sizes (10.3.2, 10.6.2), and the entry point.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use lhtml_css::ComputedValues;
+use lhtml_css::properties::{BoxSizing, Display};
+use lhtml_css::values::{ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone};
+use lhtml_text::TextSystem;
+
+use crate::box_tree::{BoxId, BoxKind, BoxTree, ImageInfo};
+use crate::fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment};
+use crate::inline::{FontInfo, Segment};
+use crate::{Edges, Rect, Size};
+
+/// The viewport (the initial containing block), in CSS px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Lays out a box tree in a viewport, measuring text with `text`.
+pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> FragmentTree {
+    let size = Size {
+        width: viewport.width.max(0.0),
+        height: viewport.height.max(0.0),
+    };
+    let mut result = FragmentTree {
+        root: None,
+        viewport: size,
+        scrollable: size,
+        canvas_background: lhtml_css::Rgba::TRANSPARENT,
+        canvas_background_node: None,
+    };
+    let Some(root) = tree.root() else {
+        return result;
+    };
+    let mut cx = Layout {
+        tree,
+        text,
+        segments: HashMap::new(),
+        fonts: HashMap::new(),
+    };
+    let icb = ContainingBlock {
+        width: size.width,
+        height: Some(size.height),
+    };
+    let (mut fragment, margins) = cx.block_level(root, icb, true);
+    // the root's margins collapse with nothing: its border box sits below its top margin
+    fragment.content.y += margins.start.solve();
+    let mut extent = fragment.margin_box();
+    overflow(&fragment.children, fragment.content.x, fragment.content.y, &mut extent);
+    result.scrollable = Size {
+        width: size.width.max(extent.right()),
+        height: size.height.max(extent.bottom()),
+    };
+    // the canvas takes the root's background, or the body's when the root's is transparent
+    let root_box = tree.get(root);
+    let root_background = root_box.style.resolve_color(root_box.style.background_color);
+    if root_background.a > 0 {
+        result.canvas_background = root_background;
+        result.canvas_background_node = root_box.node;
+    } else if let Some(body) = tree.body() {
+        let body = tree.get(body);
+        result.canvas_background = body.style.resolve_color(body.style.background_color);
+        result.canvas_background_node = body.node;
+    }
+    result.root = Some(fragment);
+    result
+}
+
+/// The union of every fragment's border box (or line, or text), from an origin.
+fn overflow(children: &[Fragment], x: f32, y: f32, extent: &mut Rect) {
+    for child in children {
+        match child {
+            Fragment::Box(b) => {
+                *extent = extent.union(&b.border_box().translate(x, y));
+                overflow(&b.children, x + b.content.x, y + b.content.y, extent);
+            }
+            Fragment::Line(line) => {
+                *extent = extent.union(&line.rect.translate(x, y));
+                overflow(&line.children, x + line.rect.x, y + line.rect.y, extent);
+            }
+            Fragment::Text(t) => *extent = extent.union(&t.rect.translate(x, y)),
+        }
+    }
+}
+
+/// One layout run's state: the tree, the text system and what has been measured.
+pub(crate) struct Layout<'a> {
+    pub(crate) tree: &'a BoxTree,
+    pub(crate) text: &'a mut dyn TextSystem,
+    /// Each text box's shaped segments (they do not depend on the available width).
+    pub(crate) segments: HashMap<BoxId, Rc<Vec<Segment>>>,
+    /// Font metrics by style (the tree keeps every style alive while it runs).
+    pub(crate) fonts: HashMap<usize, FontInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ContainingBlock {
+    pub(crate) width: f32,
+    /// `None` when it depends on the content (percentage heights inside are `auto`).
+    pub(crate) height: Option<f32>,
+}
+
+/// Margins that collapse together: the largest positive one plus the most negative one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CollapsedMargin {
+    max_positive: f32,
+    min_negative: f32,
+}
+
+impl CollapsedMargin {
+    pub(crate) fn new(margin: f32) -> CollapsedMargin {
+        CollapsedMargin {
+            max_positive: margin.max(0.0),
+            min_negative: margin.min(0.0),
+        }
+    }
+
+    pub(crate) fn adjoin(&mut self, other: CollapsedMargin) {
+        self.max_positive = self.max_positive.max(other.max_positive);
+        self.min_negative = self.min_negative.min(other.min_negative);
+    }
+
+    pub(crate) fn solve(&self) -> f32 {
+        self.max_positive + self.min_negative
+    }
+}
+
+/// A block-level box's margins after collapsing with its children's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CollapsedBlockMargins {
+    /// Its top and bottom margins adjoin (an empty box): they collapse through it.
+    pub(crate) collapsed_through: bool,
+    pub(crate) start: CollapsedMargin,
+    pub(crate) end: CollapsedMargin,
+}
+
+/// What laying out a block container's contents gives.
+struct Flow {
+    children: Vec<Fragment>,
+    content_height: f32,
+    margins: CollapsedBlockMargins,
+}
+
+/// Placing block-level children and lines one after another, collapsing margins.
+struct Placement {
+    /// Nothing in flow yet separates the next child's top margin from the parent's.
+    collapses_with_parent_start: bool,
+    start: CollapsedMargin,
+    current: CollapsedMargin,
+    position: f32,
+}
+
+impl Placement {
+    fn place_block(&mut self, fragment: &mut BoxFragment, margins: CollapsedBlockMargins) {
+        let height = fragment.border_box().height;
+        if self.collapses_with_parent_start {
+            self.start.adjoin(margins.start);
+            if margins.collapsed_through {
+                self.start.adjoin(margins.end);
+                fragment.content.y += self.position;
+                return;
+            }
+            self.collapses_with_parent_start = false;
+        } else {
+            self.current.adjoin(margins.start);
+        }
+        let top = self.position + self.current.solve();
+        fragment.content.y += top;
+        if margins.collapsed_through {
+            self.position += height;
+            self.current.adjoin(margins.end);
+            return;
+        }
+        self.position = top + height;
+        self.current = margins.end;
+    }
+
+    fn place_line(&mut self, line: &mut LineFragment) {
+        self.position += self.current.solve();
+        self.current = CollapsedMargin::default();
+        self.collapses_with_parent_start = false;
+        line.rect.y = self.position;
+        self.position += line.rect.height;
+    }
+
+    fn finish(self, children: Vec<Fragment>) -> Flow {
+        Flow {
+            children,
+            content_height: self.position,
+            margins: CollapsedBlockMargins {
+                collapsed_through: self.collapses_with_parent_start,
+                start: self.start,
+                end: self.current,
+            },
+        }
+    }
+}
+
+/// A size property's used value: `None` for `auto`, or a percentage of an unknown basis.
+pub(crate) fn resolve_size(value: ComputedLengthOrAuto, basis: Option<f32>) -> Option<f32> {
+    match value {
+        ComputedLengthOrAuto::Auto => None,
+        ComputedLengthOrAuto::Length(ComputedLength::Px(px)) => Some(px),
+        ComputedLengthOrAuto::Length(ComputedLength::Percent(p)) => basis.map(|b| b * p),
+    }
+}
+
+fn resolve_max(value: ComputedLengthOrNone, basis: Option<f32>) -> f32 {
+    match value {
+        ComputedLengthOrNone::None => f32::INFINITY,
+        ComputedLengthOrNone::Length(ComputedLength::Px(px)) => px,
+        ComputedLengthOrNone::Length(ComputedLength::Percent(p)) => basis.map_or(f32::INFINITY, |b| b * p),
+    }
+}
+
+/// The content-box size a `width` or `height` value means under `box-sizing`.
+fn content_size(value: f32, style: &ComputedValues, padding_border: f32) -> f32 {
+    match style.box_sizing {
+        BoxSizing::ContentBox => value,
+        BoxSizing::BorderBox => (value - padding_border).max(0.0),
+    }
+}
+
+/// `min` wins over `max` (CSS 2.1 10.4).
+fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    value.min(max).max(min)
+}
+
+pub(crate) fn padding(style: &ComputedValues, cb_width: f32) -> Edges {
+    let basis = Some(cb_width);
+    Edges {
+        top: style.padding_top.resolve(basis).max(0.0),
+        right: style.padding_right.resolve(basis).max(0.0),
+        bottom: style.padding_bottom.resolve(basis).max(0.0),
+        left: style.padding_left.resolve(basis).max(0.0),
+    }
+}
+
+pub(crate) fn border(style: &ComputedValues) -> Edges {
+    Edges {
+        top: style.border_top_width,
+        right: style.border_right_width,
+        bottom: style.border_bottom_width,
+        left: style.border_left_width,
+    }
+}
+
+/// Margins with `auto` as zero (vertical margins, and inline-level boxes' horizontal ones).
+pub(crate) fn margins_auto_zero(style: &ComputedValues, cb_width: f32) -> Edges {
+    let basis = Some(cb_width);
+    Edges {
+        top: style.margin_top.resolve(basis).unwrap_or(0.0),
+        right: style.margin_right.resolve(basis).unwrap_or(0.0),
+        bottom: style.margin_bottom.resolve(basis).unwrap_or(0.0),
+        left: style.margin_left.resolve(basis).unwrap_or(0.0),
+    }
+}
+
+/// The used width and horizontal margins of a block-level box in normal flow (CSS 2.1
+/// 10.3.3, applied again for `max-width` and `min-width` by 10.4). `width` is the content
+/// width asked for (`None` for `auto`).
+fn block_width(style: &ComputedValues, cb_width: f32, padding_border: f32, width: Option<f32>) -> (f32, f32, f32) {
+    let basis = Some(cb_width);
+    let margin_left = style.margin_left.resolve(basis);
+    let margin_right = style.margin_right.resolve(basis);
+    let solve = |width: Option<f32>| -> (f32, f32, f32) {
+        match width {
+            None => {
+                let (l, r) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
+                ((cb_width - l - r - padding_border).max(0.0), l, r)
+            }
+            Some(w) => {
+                let rest = cb_width - w - padding_border;
+                match (margin_left, margin_right) {
+                    (None, None) if rest >= 0.0 => (w, rest / 2.0, rest / 2.0),
+                    (None, None) => (w, 0.0, rest),
+                    (None, Some(r)) => (w, rest - r, r),
+                    // over-constrained: margin-right gives way in left-to-right text
+                    (Some(l), _) => (w, l, rest - l),
+                }
+            }
+        }
+    };
+    let min = resolve_size(style.min_width, basis).map_or(0.0, |m| content_size(m, style, padding_border));
+    let max = resolve_max(style.max_width, basis);
+    let max = if max.is_finite() {
+        content_size(max, style, padding_border)
+    } else {
+        max
+    };
+    let mut used = solve(width);
+    if used.0 > max {
+        used = solve(Some(max));
+    }
+    if used.0 < min {
+        used = solve(Some(min));
+    }
+    used
+}
+
+impl Layout<'_> {
+    /// Lays out a block-level box in its containing block. The fragment's border box top is
+    /// at y = 0 (the caller places it); its x is final.
+    pub(crate) fn block_level(
+        &mut self,
+        id: BoxId,
+        cb: ContainingBlock,
+        bfc_root: bool,
+    ) -> (BoxFragment, CollapsedBlockMargins) {
+        let b = self.tree.get(id);
+        let style = b.style.clone();
+        if let BoxKind::Replaced(image) = &b.kind {
+            return self.block_level_replaced(id, &style, image.as_ref(), cb);
+        }
+        let padding = padding(&style, cb.width);
+        let border = border(&style);
+        let specified = resolve_size(style.width, Some(cb.width))
+            .map(|w| content_size(w, &style, padding.horizontal() + border.horizontal()));
+        let (width, margin_left, margin_right) =
+            block_width(&style, cb.width, padding.horizontal() + border.horizontal(), specified);
+        let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
+        let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);
+        // flow-root, and the containers whose own layouts are still to come, start a new
+        // block formatting context
+        let establishes_bfc = bfc_root
+            || matches!(
+                style.display,
+                Display::FlowRoot
+                    | Display::Table
+                    | Display::TableCell
+                    | Display::TableCaption
+                    | Display::Flex
+                    | Display::Grid
+            );
+        let (content_height, children, margins) = self.block_container(
+            id,
+            &style,
+            width,
+            cb.height,
+            padding,
+            border,
+            margin_top,
+            margin_bottom,
+            establishes_bfc,
+        );
+        let fragment = BoxFragment {
+            kind: if b.node.is_none() {
+                FragmentKind::AnonymousBlock
+            } else {
+                FragmentKind::Block
+            },
+            node: b.node,
+            style,
+            content: Rect::new(
+                margin_left + border.left + padding.left,
+                border.top + padding.top,
+                width,
+                content_height,
+            ),
+            padding,
+            border,
+            margin: Edges {
+                top: margin_top,
+                right: margin_right,
+                bottom: margin_bottom,
+                left: margin_left,
+            },
+            children,
+            image: None,
+        };
+        (fragment, margins)
+    }
+
+    /// A block container's height and contents, and its margins after collapsing (CSS 2.1
+    /// 8.3.1 and 10.6.3).
+    #[allow(clippy::too_many_arguments)]
+    fn block_container(
+        &mut self,
+        id: BoxId,
+        style: &Arc<ComputedValues>,
+        width: f32,
+        cb_height: Option<f32>,
+        padding: Edges,
+        border: Edges,
+        margin_top: f32,
+        margin_bottom: f32,
+        establishes_bfc: bool,
+    ) -> (f32, Vec<Fragment>, CollapsedBlockMargins) {
+        let vertical = padding.vertical() + border.vertical();
+        let height = resolve_size(style.height, cb_height).map(|h| content_size(h, style, vertical));
+        let min_height = resolve_size(style.min_height, cb_height).map_or(0.0, |h| content_size(h, style, vertical));
+        let max_height = resolve_max(style.max_height, cb_height);
+        let max_height = if max_height.is_finite() {
+            content_size(max_height, style, vertical)
+        } else {
+            max_height
+        };
+        let start_collapses = !establishes_bfc && padding.top == 0.0 && border.top == 0.0;
+        let children_cb = ContainingBlock { width, height };
+        let flow = self.contents(id, children_cb, start_collapses);
+        let mut margins = CollapsedBlockMargins {
+            collapsed_through: false,
+            start: CollapsedMargin::new(margin_top),
+            end: CollapsedMargin::new(margin_bottom),
+        };
+        let mut content_height = flow.content_height;
+        let mut flow_end = flow.margins.end;
+        if start_collapses {
+            margins.start.adjoin(flow.margins.start);
+            if flow.margins.collapsed_through {
+                margins.start.adjoin(flow_end);
+                flow_end = CollapsedMargin::default();
+            }
+        }
+        let end_collapses =
+            !establishes_bfc && padding.bottom == 0.0 && border.bottom == 0.0 && height.is_none() && min_height <= 0.0;
+        if end_collapses {
+            margins.end.adjoin(flow_end);
+        } else {
+            content_height += flow_end.solve();
+        }
+        let used_height = clamp(height.unwrap_or(content_height), min_height, max_height);
+        margins.collapsed_through = !establishes_bfc
+            && flow.margins.collapsed_through
+            && vertical == 0.0
+            && used_height == 0.0
+            && min_height <= 0.0;
+        (used_height, flow.children, margins)
+    }
+
+    /// Lays out a block container's children: block-level boxes one under another, or its
+    /// inline content in lines.
+    fn contents(&mut self, id: BoxId, cb: ContainingBlock, start_collapses: bool) -> Flow {
+        let mut placement = Placement {
+            collapses_with_parent_start: start_collapses,
+            start: CollapsedMargin::default(),
+            current: CollapsedMargin::default(),
+            position: 0.0,
+        };
+        let tree = self.tree;
+        let b = tree.get(id);
+        let mut children = Vec::new();
+        if b.children.iter().all(|&c| tree.get(c).block_level) {
+            for &child in &b.children {
+                let (mut fragment, margins) = self.block_level(child, cb, false);
+                placement.place_block(&mut fragment, margins);
+                children.push(Fragment::Box(fragment));
+            }
+        } else {
+            for mut line in self.inline_content(id, cb) {
+                placement.place_line(&mut line);
+                children.push(Fragment::Line(line));
+            }
+        }
+        placement.finish(children)
+    }
+
+    /// A block-level replaced element: its used size, centred by `auto` margins.
+    fn block_level_replaced(
+        &mut self,
+        id: BoxId,
+        style: &Arc<ComputedValues>,
+        image: Option<&ImageInfo>,
+        cb: ContainingBlock,
+    ) -> (BoxFragment, CollapsedBlockMargins) {
+        let padding = padding(style, cb.width);
+        let border = border(style);
+        let (width, height) = replaced_size(style, image, cb, padding, border);
+        let (_, margin_left, margin_right) =
+            block_width(style, cb.width, padding.horizontal() + border.horizontal(), Some(width));
+        let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
+        let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);
+        let fragment = BoxFragment {
+            kind: FragmentKind::Replaced,
+            node: self.tree.get(id).node,
+            style: style.clone(),
+            content: Rect::new(
+                margin_left + border.left + padding.left,
+                border.top + padding.top,
+                width,
+                height,
+            ),
+            padding,
+            border,
+            margin: Edges {
+                top: margin_top,
+                right: margin_right,
+                bottom: margin_bottom,
+                left: margin_left,
+            },
+            children: Vec::new(),
+            image: image.cloned(),
+        };
+        let margins = CollapsedBlockMargins {
+            collapsed_through: false,
+            start: CollapsedMargin::new(margin_top),
+            end: CollapsedMargin::new(margin_bottom),
+        };
+        (fragment, margins)
+    }
+
+    /// An atomic inline (`inline-block`, or an inline-level replaced element) laid out on
+    /// its own, its margin box's top left at the origin.
+    pub(crate) fn atomic(&mut self, id: BoxId, cb: ContainingBlock) -> BoxFragment {
+        let b = self.tree.get(id);
+        let style = b.style.clone();
+        let padding = padding(&style, cb.width);
+        let border = border(&style);
+        let margin = margins_auto_zero(&style, cb.width);
+        if let BoxKind::Replaced(image) = &b.kind {
+            let (width, height) = replaced_size(&style, image.as_ref(), cb, padding, border);
+            return BoxFragment {
+                kind: FragmentKind::Replaced,
+                node: b.node,
+                style: style.clone(),
+                content: Rect::new(
+                    margin.left + border.left + padding.left,
+                    margin.top + border.top + padding.top,
+                    width,
+                    height,
+                ),
+                padding,
+                border,
+                margin,
+                children: Vec::new(),
+                image: image.clone(),
+            };
+        }
+        let horizontal = padding.horizontal() + border.horizontal();
+        let width = match resolve_size(style.width, Some(cb.width)) {
+            Some(w) => content_size(w, &style, horizontal),
+            None => {
+                // shrink-to-fit (CSS 2.1 10.3.9)
+                let (min_content, max_content) = self.intrinsic_widths(id);
+                let available = (cb.width - margin.horizontal() - horizontal).max(0.0);
+                min_content.max(available).min(max_content)
+            }
+        };
+        let min = resolve_size(style.min_width, Some(cb.width)).map_or(0.0, |m| content_size(m, &style, horizontal));
+        let max = resolve_max(style.max_width, Some(cb.width));
+        let max = if max.is_finite() {
+            content_size(max, &style, horizontal)
+        } else {
+            max
+        };
+        let width = clamp(width, min, max);
+        let (height, children, _) = self.block_container(
+            id,
+            &style,
+            width,
+            cb.height,
+            padding,
+            border,
+            margin.top,
+            margin.bottom,
+            true,
+        );
+        BoxFragment {
+            kind: FragmentKind::InlineBlock,
+            node: b.node,
+            style,
+            content: Rect::new(
+                margin.left + border.left + padding.left,
+                margin.top + border.top + padding.top,
+                width,
+                height,
+            ),
+            padding,
+            border,
+            margin,
+            children,
+            image: None,
+        }
+    }
+
+    /// A block container's min-content and max-content widths (its content box's), for
+    /// shrink-to-fit.
+    pub(crate) fn intrinsic_widths(&mut self, id: BoxId) -> (f32, f32) {
+        let tree = self.tree;
+        let b = tree.get(id);
+        if !b.children.iter().all(|&c| tree.get(c).block_level) {
+            return self.inline_intrinsic_widths(id);
+        }
+        let mut widths = (0.0f32, 0.0f32);
+        for &child in &b.children {
+            let (min, max) = self.outer_intrinsic_widths(child);
+            widths = (widths.0.max(min), widths.1.max(max));
+        }
+        widths
+    }
+
+    /// A box's intrinsic widths with its own padding, borders and margins (percentages and
+    /// `auto` as zero).
+    pub(crate) fn outer_intrinsic_widths(&mut self, id: BoxId) -> (f32, f32) {
+        let b = self.tree.get(id);
+        let style = b.style.clone();
+        let padding = padding(&style, 0.0);
+        let border = border(&style);
+        let margin = margins_auto_zero(&style, 0.0);
+        let horizontal = padding.horizontal() + border.horizontal();
+        let outer = horizontal + margin.horizontal();
+        let (min, max) = match (&b.kind, resolve_size(style.width, None)) {
+            (_, Some(w)) => {
+                let w = content_size(w, &style, horizontal);
+                (w, w)
+            }
+            (BoxKind::Replaced(image), None) => {
+                let w = image.as_ref().map_or(0.0, |i| i.width);
+                (w, w)
+            }
+            (_, None) => self.intrinsic_widths(id),
+        };
+        (min + outer, max + outer)
+    }
+}
+
+/// A replaced element's used content size (CSS 2.1 10.3.2 and 10.6.2, then min and max
+/// sizes each on their own).
+fn replaced_size(
+    style: &ComputedValues,
+    image: Option<&ImageInfo>,
+    cb: ContainingBlock,
+    padding: Edges,
+    border: Edges,
+) -> (f32, f32) {
+    let horizontal = padding.horizontal() + border.horizontal();
+    let vertical = padding.vertical() + border.vertical();
+    let natural = image.map(|i| (i.width, i.height));
+    let ratio = natural.and_then(|(w, h)| (h > 0.0).then_some(w / h));
+    let width = resolve_size(style.width, Some(cb.width)).map(|w| content_size(w, style, horizontal));
+    let height = resolve_size(style.height, cb.height).map(|h| content_size(h, style, vertical));
+    let (width, height) = match (width, height) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, ratio.map_or(natural.map_or(0.0, |n| n.1), |r| w / r)),
+        (None, Some(h)) => (ratio.map_or(natural.map_or(0.0, |n| n.0), |r| h * r), h),
+        // an element showing nothing is empty here (browsers draw its alt text or an icon)
+        (None, None) => natural.unwrap_or((0.0, 0.0)),
+    };
+    let min_w = resolve_size(style.min_width, Some(cb.width)).unwrap_or(0.0);
+    let max_w = resolve_max(style.max_width, Some(cb.width));
+    let min_h = resolve_size(style.min_height, cb.height).unwrap_or(0.0);
+    let max_h = resolve_max(style.max_height, cb.height);
+    (clamp(width, min_w, max_w), clamp(height, min_h, max_h))
+}
