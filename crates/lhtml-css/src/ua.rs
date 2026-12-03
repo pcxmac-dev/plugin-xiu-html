@@ -1,3 +1,7 @@
+// Third-party text: UA_STYLESHEET and QUIRKS_STYLESHEET below are copied, in part and adapted, from the WHATWG HTML
+// Standard's Rendering section (15.3, 15.4). Copyright © WHATWG (Apple, Google, Mozilla, Microsoft); these portions
+// are under the BSD 3-Clause License, whose notice is in this repository's LICENSE.md. The rest of the file is 0BSD.
+
 //! The user agent style sheet: the HTML standard's Rendering section (15), as far as the
 //! registry's properties reach.
 //!

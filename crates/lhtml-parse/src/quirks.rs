@@ -1,3 +1,7 @@
+// Third-party text: the DOCTYPE public and system identifier lists below are copied from the WHATWG HTML Standard
+// (13.2.6.4.1, the "initial" insertion mode). Copyright © WHATWG (Apple, Google, Mozilla, Microsoft); these portions
+// are under the BSD 3-Clause License, whose notice is in this repository's LICENSE.md. The rest of the file is 0BSD.
+
 //! The document's mode from its DOCTYPE: the "initial" insertion mode's lists (HTML 13.2.6.4.1).
 //!
 //! This is how one parser serves HTML 2.0 through the Living Standard (D13): pages written to

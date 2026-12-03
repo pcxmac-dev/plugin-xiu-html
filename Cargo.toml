@@ -20,7 +20,7 @@ edition = "2024"
 # the newest floor in the locked graph: cosmic-text 0.19 needs 1.89, the same floor as Xiu's workspace (login/xiu);
 # CI's msrv job reads it from this line
 rust-version = "1.89"
-license = "MIT"
+license = "0BSD"
 # the repository D19 names for this plug-in
 repository = "https://github.com/pcxmac-dev/plugin-xiu-html"
 

@@ -1,3 +1,8 @@
+// Third-party text: the named character references below (names and code points) and the C1 replacement table in
+// `numeric_value` are copied from the WHATWG HTML Standard (13.5, named character references; 13.2.5.80, the numeric
+// character reference end state). Copyright © WHATWG (Apple, Google, Mozilla, Microsoft); these portions are under
+// the BSD 3-Clause License, whose notice is in this repository's LICENSE.md. The rest of the file is 0BSD.
+
 //! Named character references: the part of the standard's table the stub knows.
 //!
 //! The standard's table has 2,231 names (`entities.json`); this one has the legacy names

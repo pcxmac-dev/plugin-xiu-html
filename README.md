@@ -107,4 +107,6 @@ The decisions and tasks named here are the project plan's (`liminal-project-plan
 
 ## Licence
 
-MIT ([LICENSE](LICENSE)).
+0BSD (the BSD Zero Clause License, [LICENSE](LICENSE)): no conditions. What this repository's code asks of
+you, the WHATWG text copied into three source files, and the dependencies' licences are in
+[LICENSE.md](LICENSE.md).
