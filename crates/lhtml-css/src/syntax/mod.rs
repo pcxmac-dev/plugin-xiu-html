@@ -5,7 +5,7 @@ mod parser;
 mod tokenizer;
 
 pub use parser::{
-    AtRule, BlockKind, ComponentValue, Declaration, QualifiedRule, Rule, declarations, parse_component_values,
-    parse_declaration_list, parse_stylesheet, rules,
+    AtRule, BlockKind, ComponentValue, Declaration, MAX_NESTING, QualifiedRule, Rule, declarations,
+    parse_component_values, parse_declaration_list, parse_stylesheet, rules,
 };
 pub use tokenizer::{Token, tokenize};

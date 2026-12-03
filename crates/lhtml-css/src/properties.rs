@@ -1283,19 +1283,37 @@ pub fn contains_var(value: &[ComponentValue]) -> bool {
     })
 }
 
+/// The most component values one `var()` substitution makes. Past it the declaration is
+/// invalid at computed-value time, as with a missing reference: custom properties that each
+/// use the one before twice (`--b: var(--a) var(--a); --c: var(--b) var(--b)` ...) would
+/// otherwise grow one value exponentially until memory runs out and the process aborts.
+pub const MAX_SUBSTITUTED_VALUES: usize = 1 << 16;
+
 /// Replaces each `var(--name[, fallback])` in a value with the custom property's value, or
-/// its fallback; `None` when one has neither (the declaration is then invalid at
-/// computed-value time).
+/// its fallback; `None` when one has neither, or when the result would hold more than
+/// [`MAX_SUBSTITUTED_VALUES`] (the declaration is then invalid at computed-value time).
 pub fn substitute_variables(
     value: &[ComponentValue],
     custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
     depth: usize,
 ) -> Option<Vec<ComponentValue>> {
+    let mut budget = MAX_SUBSTITUTED_VALUES;
+    substitute(value, custom, depth, &mut budget)
+}
+
+fn substitute(
+    value: &[ComponentValue],
+    custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<Vec<ComponentValue>> {
     if depth > 32 {
         return None;
     }
-    let mut out = Vec::with_capacity(value.len());
+    let mut out = Vec::with_capacity(value.len().min(*budget));
     for v in value {
+        // every value made costs one, the ones a replacement brings included
+        *budget = budget.checked_sub(1)?;
         match v {
             ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("var") => {
                 let mut parts = args.splitn(2, |a| matches!(a, ComponentValue::Token(Token::Comma)));
@@ -1305,18 +1323,18 @@ pub fn substitute_variables(
                 })?;
                 let fallback = parts.next();
                 let replacement = match custom.get(&name) {
-                    Some(found) => substitute_variables(found, custom, depth + 1)?,
-                    None => substitute_variables(fallback?, custom, depth + 1)?,
+                    Some(found) => substitute(found, custom, depth + 1, budget)?,
+                    None => substitute(fallback?, custom, depth + 1, budget)?,
                 };
                 out.extend(replacement);
             }
             ComponentValue::Function { name, args } => out.push(ComponentValue::Function {
                 name: name.clone(),
-                args: substitute_variables(args, custom, depth + 1)?,
+                args: substitute(args, custom, depth + 1, budget)?,
             }),
             ComponentValue::Block { kind, contents } => out.push(ComponentValue::Block {
                 kind: *kind,
-                contents: substitute_variables(contents, custom, depth + 1)?,
+                contents: substitute(contents, custom, depth + 1, budget)?,
             }),
             token => out.push(token.clone()),
         }
@@ -1478,6 +1496,24 @@ mod tests {
         let missing = parse_component_values("var(--missing)");
         assert_eq!(
             resolve_with_variables(L::Color, None, &missing, &custom, QuirksMode::NoQuirks),
+            None
+        );
+    }
+
+    /// Thirty custom properties each using the one before twice would make 2^30 values:
+    /// the substitution stops at its budget and the value is invalid, in a moment.
+    #[test]
+    fn exponential_substitution_stops_at_its_budget() {
+        let mut custom = BTreeMap::new();
+        custom.insert("--v0".to_string(), Arc::new(parse_component_values("1px")));
+        for i in 1..=30 {
+            let doubled = format!("var(--v{0}) var(--v{0})", i - 1);
+            custom.insert(format!("--v{i}"), Arc::new(parse_component_values(&doubled)));
+        }
+        let small = substitute_variables(&parse_component_values("var(--v4)"), &custom, 0).unwrap();
+        assert_eq!(small.len(), 16 + 15);
+        assert_eq!(
+            substitute_variables(&parse_component_values("var(--v30)"), &custom, 0),
             None
         );
     }

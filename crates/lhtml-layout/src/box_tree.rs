@@ -115,11 +115,14 @@ impl BoxTree {
         self.boxes.is_empty()
     }
 
-    /// The tree as indented text, one box per line (for the CLI and tests).
+    /// The tree as indented text, one box per line (for the CLI and tests), walked with a
+    /// stack of its own rather than by recursion.
     pub fn dump(&self, doc: &Document) -> String {
         let mut out = String::new();
-        if let Some(root) = self.root {
-            self.dump_box(doc, root, 0, &mut out);
+        let mut stack: Vec<(BoxId, usize)> = self.root.map(|root| (root, 0)).into_iter().collect();
+        while let Some((id, depth)) = stack.pop() {
+            self.dump_box(doc, id, depth, &mut out);
+            stack.extend(self.get(id).children.iter().rev().map(|&child| (child, depth + 1)));
         }
         out
     }
@@ -143,11 +146,27 @@ impl BoxTree {
             ),
             kind => writeln!(out, "{:indent$}{kind:?}{name} {level}", "", indent = depth * 2),
         };
-        for &child in &b.children {
-            self.dump_box(doc, child, depth + 1, out);
+    }
+
+    /// How deep the boxes nest: the root alone is 1.
+    pub fn depth(&self) -> usize {
+        let mut deepest = 0;
+        let mut stack: Vec<(BoxId, usize)> = self.root.map(|root| (root, 1)).into_iter().collect();
+        while let Some((id, depth)) = stack.pop() {
+            deepest = deepest.max(depth);
+            stack.extend(self.get(id).children.iter().map(|&child| (child, depth + 1)));
         }
+        deepest
     }
 }
+
+/// The deepest the box tree builder follows elements: an element nested deeper than this
+/// below the root gets no box of its own, and what it holds (text, line breaks, images) is
+/// laid out inline where it would have been. The parser never nests deeper
+/// (`lhtml_parse::MAX_TREE_DEPTH`, 512), so this is for trees built otherwise. Layout and
+/// paint walk the box tree by recursion, so this limit is what keeps them inside the stack
+/// the engine gives them (`lhtml-engine`'s `ENGINE_STACK_SIZE`).
+pub const MAX_BOX_DEPTH: usize = 512;
 
 /// Builds the box tree of a styled document. `images` says what replaced elements show.
 pub fn build_box_tree(doc: &Document, styles: &StyleMap, images: &dyn IntrinsicSizes) -> BoxTree {
@@ -157,6 +176,7 @@ pub fn build_box_tree(doc: &Document, styles: &StyleMap, images: &dyn IntrinsicS
         images,
         boxes: Vec::new(),
         after_space: true,
+        depth: 0,
     };
     let mut tree = BoxTree::default();
     let Some(root) = doc.document_element() else {
@@ -200,6 +220,8 @@ struct Builder<'a> {
     /// Whether the inline content so far ends in a collapsible space (or nothing), so that
     /// a following collapsible space is removed.
     after_space: bool,
+    /// How many elements' children are being built, one inside another.
+    depth: usize,
 }
 
 impl Builder<'_> {
@@ -210,14 +232,62 @@ impl Builder<'_> {
 
     fn children_of(&mut self, element: NodeId, style: &Arc<ComputedValues>) -> Vec<BoxId> {
         let mut out = Vec::new();
+        self.depth += 1;
         for child in self.doc.children(element) {
             match self.doc.data(child) {
                 NodeData::Text(text) => self.text(child, text, style, &mut out),
+                NodeData::Element(_) if self.depth >= MAX_BOX_DEPTH => self.flattened(child, &mut out),
                 NodeData::Element(_) => self.element(child, &mut out),
                 _ => {}
             }
         }
+        self.depth -= 1;
         out
+    }
+
+    /// Past [`MAX_BOX_DEPTH`]: an element's subtree in tree order, with a stack rather than
+    /// recursion, its text, line breaks and images added inline where the element would
+    /// have been, and no boxes for the elements themselves (`display: none` still hides).
+    fn flattened(&mut self, element: NodeId, out: &mut Vec<BoxId>) {
+        let mut stack = vec![element];
+        while let Some(node) = stack.pop() {
+            match self.doc.data(node) {
+                NodeData::Text(text) => {
+                    let Some(style) = self.doc.parent(node).and_then(|p| self.styles.get(p)).cloned() else {
+                        continue;
+                    };
+                    self.text(node, text, &style, out);
+                }
+                NodeData::Element(_) => {
+                    let Some(style) = self.styles.get(node).cloned() else {
+                        continue;
+                    };
+                    if style.display == Display::None {
+                        continue;
+                    }
+                    let kind = if self.doc.is_html_element(node, "br") {
+                        self.after_space = true;
+                        BoxKind::LineBreak
+                    } else if self.doc.is_html_element(node, "img") {
+                        self.after_space = false;
+                        BoxKind::Replaced(self.images.image(node))
+                    } else {
+                        let start = stack.len();
+                        stack.extend(self.doc.children(node));
+                        stack[start..].reverse();
+                        continue;
+                    };
+                    out.push(self.push(LayoutBox {
+                        kind,
+                        node: Some(node),
+                        style,
+                        block_level: false,
+                        children: Vec::new(),
+                    }));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn text(&mut self, node: NodeId, text: &str, style: &Arc<ComputedValues>, out: &mut Vec<BoxId>) {

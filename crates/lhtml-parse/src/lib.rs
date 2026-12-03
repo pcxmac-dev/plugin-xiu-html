@@ -45,6 +45,7 @@ pub mod tree_builder;
 pub use encoding::{Confidence, EncodingDecision, EncodingSniffer, EncodingSource, WhatwgSniffer};
 pub use errors::{ParseError, ParseErrorCode, SourcePosition};
 pub use lhtml_dom::{Document, QuirksMode};
+pub use tree_builder::MAX_TREE_DEPTH;
 
 use encoding_rs::Encoding;
 use url::Url;

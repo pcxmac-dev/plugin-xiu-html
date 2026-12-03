@@ -118,6 +118,32 @@ reach, and the renderer itself reaches nothing. The node is resident only while 
 needs. The plan's O14 names a GPU among them; with a display list the GPU work is Xiu's, so T31 should say which side
 declares it.
 
+## Limits: what keeps a page from aborting its host
+
+A Rust stack overflow cannot be caught, and running out of memory aborts too, so one hostile or broken page could end
+Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
+
+- **Elements nest no deeper than 512.** The tree builder puts what comes after 512 open elements beside the current
+  node, not inside it (`lhtml_parse::MAX_TREE_DEPTH`, as Blink's and WebKit's `kMaximumHTMLParserDOMTreeDepth`).
+- **Boxes nest no deeper than 512.** A tree made otherwise (a DOM changed by the WASM framework, later) is flattened
+  by the box tree builder past `lhtml_layout::MAX_BOX_DEPTH`: no boxes for the deeper elements, their text and images
+  kept inline.
+- **The recursive stages run on a stack of their own.** The box tree builder, layout and paint recurse once per level;
+  `Engine::load` and `set_viewport` run them on a thread with `ENGINE_STACK_SIZE` (32 MiB reserved: twelve times the
+  2.7 MiB a debug build needed for 512 nested `inline-block`s, the deepest case measured). The embedder's thread (the
+  main thread has 1 MiB on Windows) never holds them. The browser build has no threads: Xiu links its WASM module with
+  a stack of its own size (8 MiB proposed, eight times a release build's need), which T31 records.
+- **What runs on the caller's thread walks iteratively:** the DOM, box and fragment dumps, the overflow extent, and
+  dropping a fragment tree (a deep one used to drop by recursion on whichever thread let go of it).
+- **CSS:** blocks and functions nest no deeper than 64 in parsed values (`lhtml_css::syntax::MAX_NESTING`; deeper
+  ones are read to their end and kept empty), and one `var()` substitution makes no more than 65,536 values
+  (`MAX_SUBSTITUTED_VALUES`), so custom properties that double each other cannot grow without end.
+- **Loading:** 256 style sheets, `@import`s 8 deep, 1,024 images and 64 MiB a file.
+
+Each limit has a test past it (ten thousand nested `div`s, a hundred thousand nested `(`, thirty doubling custom
+properties). Still open: the CPU a page can cost (selector matching walks ancestors without the usual shortcuts, and
+the parser searches its open elements at each start tag), which a time budget per render will bound.
+
 ## Incremental relayout
 
 `Engine::set_viewport` is the hook. In 0.1.0 it restyles (media queries may change), rebuilds the box tree, relays out

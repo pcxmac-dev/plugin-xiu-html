@@ -36,10 +36,11 @@ use url::Url;
 
 pub use raster::{RasterImage, RasterNotes, rasterize};
 
-/// A text system that also rasterizes glyphs: what the CLI renders and draws with.
-pub trait Glyphs: TextSystem + GlyphRasterizer {}
+/// A text system that also rasterizes glyphs: what the CLI renders and draws with. It is
+/// `Send`, since the engine lays out on a thread of its own (`lhtml_engine::on_engine_stack`).
+pub trait Glyphs: TextSystem + GlyphRasterizer + Send {}
 
-impl<T: TextSystem + GlyphRasterizer> Glyphs for T {}
+impl<T: TextSystem + GlyphRasterizer + Send> Glyphs for T {}
 
 /// The CLI's engine.
 pub type CliEngine = Engine<Box<dyn Glyphs>>;
@@ -386,6 +387,32 @@ mod tests {
         );
         let list = DisplayList::from_json(&display_list_json(&session)).unwrap();
         assert_eq!(list, session.rendered().display_list);
+    }
+
+    /// Every dump of a page nested ten thousand deep, on the test thread's stack: the dumps
+    /// walk with stacks of their own, and the engine lays out on its own thread.
+    #[test]
+    fn a_deep_page_dumps_and_draws() {
+        let html = format!(
+            "<!doctype html><body>{}z{}",
+            "<div>".repeat(10_000),
+            "</div>".repeat(10_000)
+        );
+        let mut engine: CliEngine = Engine::new(Box::new(FixedTextSystem::new()));
+        let input = DocumentInput::html(html, Url::parse("file:///t/deep.html").unwrap());
+        let session = engine
+            .load(
+                &input,
+                Viewport::new(200.0, 100.0),
+                &PolicyResolver::local_only(MemoryResolver::new()),
+            )
+            .unwrap();
+        assert_eq!(dump_dom(&session).matches("<div>").count(), 10_000);
+        assert_eq!(dump_styles(&session).matches("<div>").count(), 10_000);
+        assert!(dump_boxes(&session).contains("Text \"z\""));
+        assert!(dump_fragments(&session).contains("Text \"z\""));
+        let list = DisplayList::from_json(&display_list_json(&session)).unwrap();
+        assert_eq!(raster(&list).width, 200);
     }
 
     /// A display list read from a file is untrusted: the images it names are read through the

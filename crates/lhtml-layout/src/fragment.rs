@@ -111,7 +111,8 @@ pub struct FragmentTree {
 }
 
 impl FragmentTree {
-    /// The tree as indented text, one fragment per line (for the CLI and tests).
+    /// The tree as indented text, one fragment per line (for the CLI and tests), walked with
+    /// a stack of its own rather than by recursion.
     pub fn dump(&self, doc: &Document) -> String {
         let mut out = String::new();
         let _ = writeln!(
@@ -123,10 +124,84 @@ impl FragmentTree {
             self.scrollable.height,
             hex(self.canvas_background)
         );
-        if let Some(root) = &self.root {
-            dump_box(doc, root, 1, &mut out);
+        let Some(root) = &self.root else {
+            return out;
+        };
+        dump_box(doc, root, 1, &mut out);
+        let mut stack: Vec<(&Fragment, usize)> = root.children.iter().rev().map(|f| (f, 2)).collect();
+        while let Some((fragment, depth)) = stack.pop() {
+            let children = match fragment {
+                Fragment::Box(b) => {
+                    dump_box(doc, b, depth, &mut out);
+                    &b.children
+                }
+                Fragment::Line(line) => {
+                    let _ = writeln!(
+                        out,
+                        "{:indent$}Line {} baseline {}",
+                        "",
+                        rect(&line.rect),
+                        line.baseline,
+                        indent = depth * 2
+                    );
+                    &line.children
+                }
+                Fragment::Text(t) => {
+                    let _ = writeln!(
+                        out,
+                        "{:indent$}Text {:?} {} {} glyphs",
+                        "",
+                        t.text,
+                        rect(&t.rect),
+                        t.glyphs.len(),
+                        indent = depth * 2
+                    );
+                    continue;
+                }
+            };
+            stack.extend(children.iter().rev().map(|f| (f, depth + 1)));
         }
         out
+    }
+
+    /// How deep the fragments nest: the root alone is 1.
+    pub fn depth(&self) -> usize {
+        let Some(root) = &self.root else {
+            return 0;
+        };
+        let mut deepest = 1;
+        let mut stack: Vec<(&Fragment, usize)> = root.children.iter().map(|f| (f, 2)).collect();
+        while let Some((fragment, depth)) = stack.pop() {
+            deepest = deepest.max(depth);
+            let children = match fragment {
+                Fragment::Box(b) => &b.children,
+                Fragment::Line(line) => &line.children,
+                Fragment::Text(_) => continue,
+            };
+            stack.extend(children.iter().map(|f| (f, depth + 1)));
+        }
+        deepest
+    }
+}
+
+/// Taken apart a level at a time: dropped as they are, the nested vectors of a deep tree
+/// would each take a stack frame, and a tree is often dropped far from the thread that laid
+/// it out (an embedder's main thread).
+impl Drop for FragmentTree {
+    fn drop(&mut self) {
+        let Some(mut root) = self.root.take() else {
+            return;
+        };
+        let mut pending = vec![std::mem::take(&mut root.children)];
+        while let Some(children) = pending.pop() {
+            for child in children {
+                match child {
+                    Fragment::Box(mut b) => pending.push(std::mem::take(&mut b.children)),
+                    Fragment::Line(mut line) => pending.push(std::mem::take(&mut line.children)),
+                    Fragment::Text(_) => {}
+                }
+            }
+        }
     }
 }
 
@@ -152,37 +227,4 @@ fn dump_box(doc: &Document, b: &BoxFragment, depth: usize, out: &mut String) {
         rect(&b.border_box()),
         indent = depth * 2
     );
-    for child in &b.children {
-        dump_fragment(doc, child, depth + 1, out);
-    }
-}
-
-fn dump_fragment(doc: &Document, f: &Fragment, depth: usize, out: &mut String) {
-    match f {
-        Fragment::Box(b) => dump_box(doc, b, depth, out),
-        Fragment::Line(line) => {
-            let _ = writeln!(
-                out,
-                "{:indent$}Line {} baseline {}",
-                "",
-                rect(&line.rect),
-                line.baseline,
-                indent = depth * 2
-            );
-            for child in &line.children {
-                dump_fragment(doc, child, depth + 1, out);
-            }
-        }
-        Fragment::Text(t) => {
-            let _ = writeln!(
-                out,
-                "{:indent$}Text {:?} {} {} glyphs",
-                "",
-                t.text,
-                rect(&t.rect),
-                t.glyphs.len(),
-                indent = depth * 2
-            );
-        }
-    }
 }

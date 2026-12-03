@@ -13,6 +13,13 @@
 //! - [`render`]: the pipeline in one call.
 //! - [`Diagnostics`]: what could not be fetched or used, parse errors counted, properties
 //!   not understood.
+//! - The stack the tree walks run on ([`on_engine_stack`], [`ENGINE_STACK_SIZE`]): styling
+//!   is iterative, but the box tree builder, layout and paint recurse once per level of the
+//!   box tree. The parser nests no deeper than `lhtml_parse::MAX_TREE_DEPTH` and the box
+//!   tree builder flattens past `lhtml_layout::MAX_BOX_DEPTH`; [`Engine::load`] and
+//!   [`Engine::set_viewport`] run those stages on a thread of their own with a stack sized
+//!   for that depth, so a deep page cannot overflow the embedder's thread (Xiu's, or the
+//!   CLI's), which would abort the whole process.
 //!
 //! # What it must not do
 //!
@@ -48,6 +55,48 @@ pub const MAX_STYLE_SHEETS: usize = 256;
 pub const MAX_IMPORT_DEPTH: usize = 8;
 /// The most images one document loads.
 pub const MAX_IMAGES: usize = 1024;
+
+/// The stack the box tree builder, layout and paint run on ([`on_engine_stack`]).
+///
+/// Measured on 2026-12-03 (0.1.0, Windows, Rust 1.99) on the deepest trees the limits let
+/// through, ten thousand nested elements cut to 512 levels by the parser: `inline-block`s
+/// need about 2.7 MiB in a debug build and 0.8 MiB in a release build; `div`s, tables and
+/// bordered boxes 1.6 and 1.0 MiB; `span`s 1.0 and 0.3 MiB. This is twelve times the most a
+/// debug build needed, room for the layouts still to come (tables, flex, grid, floats). It
+/// is reserved, not committed: a page uses what its depth needs. In the browser build the
+/// engine runs on the WASM module's own stack, which its linker sets (8 MiB is eight times
+/// the most a release build needed).
+pub const ENGINE_STACK_SIZE: usize = 32 * 1024 * 1024;
+
+/// Runs `work` on a thread of its own with [`ENGINE_STACK_SIZE`] of stack and waits for it,
+/// so the caller's thread (1 MiB on Windows' main thread) never holds the engine's tree
+/// walks. A panic in `work` is raised again on the caller's thread. Where no thread can be
+/// made (the browser build has none; a system out of threads), `work` runs on the caller's
+/// thread, whose stack must then be as large (a WASM module's is set when it is linked).
+pub fn on_engine_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    let mut work = Some(work);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let outcome = std::thread::scope(|scope| {
+            let slot = &mut work;
+            std::thread::Builder::new()
+                .name("plugin-xiu-html engine".to_string())
+                .stack_size(ENGINE_STACK_SIZE)
+                .spawn_scoped(scope, move || slot.take().map(|work| work()))
+                .map(|thread| thread.join())
+        });
+        match outcome {
+            Ok(Ok(Some(value))) => return value,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            // no thread was made, so `work` was not taken
+            Ok(Ok(None)) | Err(_) => log::warn!("no thread for the engine: it runs on the caller's stack"),
+        }
+    }
+    match work.take() {
+        Some(work) => work(),
+        None => unreachable!("the engine's work ran on its thread"),
+    }
+}
 
 /// A document to render: its bytes, its media type (`text/html; charset=utf-8`; the
 /// `charset` is the transport layer's encoding) and its URL.
@@ -273,9 +322,12 @@ impl<T: TextSystem> Engine<T> {
     pub fn into_text(self) -> T {
         self.text
     }
+}
 
-    /// Loads a document: parses it, fetches what it names through `resolver`, and renders
-    /// it for `viewport`.
+impl<T: TextSystem + Send> Engine<T> {
+    /// Loads a document: parses it, fetches what it names through `resolver` (on the
+    /// caller's thread), and renders it for `viewport` (styled, laid out and painted on the
+    /// engine's own stack, [`on_engine_stack`]).
     pub fn load(
         &mut self,
         input: &DocumentInput,
@@ -337,17 +389,18 @@ impl<T: TextSystem> Engine<T> {
                 diagnostics,
             },
         };
-        self.restyle_and_render(&mut session);
+        on_engine_stack(|| self.restyle_and_render(&mut session));
         Ok(session)
     }
 
     /// The incremental relayout hook: renders a loaded document for a new viewport without
     /// parsing or fetching again. In 0.1.0 it restyles (media queries may change), rebuilds
-    /// the boxes, relays out and repaints; what is reused will grow behind this call.
+    /// the boxes, relays out and repaints, on the engine's own stack; what is reused will
+    /// grow behind this call.
     pub fn set_viewport<'s>(&mut self, session: &'s mut DocumentSession, viewport: Viewport) -> &'s Rendered {
         if session.viewport != viewport {
             session.viewport = viewport;
-            self.restyle_and_render(session);
+            on_engine_stack(|| self.restyle_and_render(session));
         }
         &session.rendered
     }
@@ -715,6 +768,54 @@ mod tests {
             ],
             "{missing:?}"
         );
+    }
+
+    /// Thousands of nested elements of every kind that recurses in layout and paint: the
+    /// parser stops nesting at its limit, the engine lays out and paints on its own stack,
+    /// and the session is relaid out and dropped on the test thread's (2 MiB) stack. Before
+    /// the limits, 350 nested `div`s aborted a debug build's 1 MiB main thread.
+    #[test]
+    fn ten_thousand_nested_elements_render() {
+        // ten thousand of the reviewer's case; the rest only need to pass the limit (each
+        // start tag makes the parser search its open elements, so ten thousand of each
+        // would cost seconds)
+        let cases = [
+            ("<div>", "</div>", 10_000),
+            ("<span>", "</span>", 2_000),
+            ("<div style='display:inline-block'>", "</div>", 2_000),
+            ("<table><tr><td>", "</td></tr></table>", 600),
+            ("<div>x<span style='display:inline-block'>y", "</span></div>", 2_000),
+            (
+                "<div style='padding:1px;border:1px solid;opacity:0.9'>x",
+                "</div>",
+                2_000,
+            ),
+        ];
+        let mut engine = Engine::with_fixed_font();
+        for (open, close, n) in cases {
+            let html = format!("<!doctype html><body>{}z{}", open.repeat(n), close.repeat(n));
+            let input = DocumentInput::html(html, url("deep.html"));
+            let mut session = engine
+                .load(&input, Viewport::new(800.0, 600.0), &MemoryResolver::new())
+                .unwrap();
+            assert!(
+                session.box_tree().depth() <= lhtml_parse::MAX_TREE_DEPTH + 2,
+                "{open}: {}",
+                session.box_tree().depth()
+            );
+            assert_eq!(session.rendered().display_list.validate(), Ok(()), "{open}");
+            let narrow = engine.set_viewport(&mut session, Viewport::new(300.0, 600.0));
+            assert_eq!(narrow.display_list.validate(), Ok(()), "{open}");
+            drop(session);
+        }
+    }
+
+    /// The engine's stack is a thread of its own: a panic there reaches the caller.
+    #[test]
+    fn a_panic_on_the_engine_stack_reaches_the_caller() {
+        let caught = std::panic::catch_unwind(|| on_engine_stack(|| panic!("inside")));
+        assert!(caught.is_err());
+        assert_eq!(on_engine_stack(|| 6 * 7), 42);
     }
 
     #[test]

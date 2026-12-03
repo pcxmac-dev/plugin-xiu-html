@@ -47,6 +47,13 @@ pub enum InsertionMode {
     AfterAfterFrameset,
 }
 
+/// The deepest the tree builder nests elements: once this many elements are open, new
+/// nodes go beside the current node instead of inside it (Blink and WebKit do the same at
+/// 512, `kMaximumHTMLParserDOMTreeDepth`). Every stage after the parser walks the tree, and
+/// a tree this shallow fits the stack they run on (`lhtml-engine`'s `ENGINE_STACK_SIZE`); the
+/// box tree builder flattens deeper trees that do not come from the parser.
+pub const MAX_TREE_DEPTH: usize = 512;
+
 /// What the tree builder needs to know about the document being parsed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TreeBuilderOptions {
@@ -455,12 +462,21 @@ impl TreeBuilder {
     }
 
     /// The appropriate place for inserting a node: the current node, or a `template`'s
-    /// contents (foster parenting comes with the table modes).
+    /// contents (foster parenting comes with the table modes). Past [`MAX_TREE_DEPTH`] open
+    /// elements, the current node's parent instead: what follows goes beside the current
+    /// node rather than inside it, so the tree never nests deeper than the limit (Blink's
+    /// and WebKit's `kMaximumHTMLParserDOMTreeDepth`, 512).
     fn insertion_parent(&self) -> NodeId {
-        match self.current() {
-            Some(node) => self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node),
-            None => NodeId::DOCUMENT,
+        let Some(node) = self.current() else {
+            return NodeId::DOCUMENT;
+        };
+        let parent = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
+        if self.open.len() > MAX_TREE_DEPTH
+            && let Some(up) = self.doc.parent(parent)
+        {
+            return up;
         }
+        parent
     }
 
     fn insert_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
@@ -1396,5 +1412,37 @@ mod tests {
             dump("<pre>\nx</pre>"),
             "| <html>\n|   <head>\n|   <body>\n|     <pre>\n|       \"x\"\n"
         );
+    }
+
+    /// The deepest node's depth below the document node.
+    fn depth(doc: &lhtml_dom::Document) -> usize {
+        doc.descendants(lhtml_dom::NodeId::DOCUMENT)
+            .map(|n| doc.ancestors(n).count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Ten thousand nested elements: past MAX_TREE_DEPTH they go beside the current node, so
+    /// the tree stays shallow (every later stage walks it) and nothing is lost.
+    #[test]
+    fn ten_thousand_nested_elements_stop_nesting_at_the_limit() {
+        let url = Url::parse("file:///deep.html").unwrap();
+        for (open, close, elements) in [
+            ("<div>", "</div>", 10_000),
+            ("<span>", "</span>", 10_000),
+            ("<table><tr><td>", "</td></tr></table>", 3_000),
+        ] {
+            let html = format!("<!doctype html>{}x{}", open.repeat(elements), close.repeat(elements));
+            let doc = parse_str(&html, url.clone(), &ParseOptions::default()).document;
+            // html, body, then elements to the limit; the text one below
+            assert!(depth(&doc) <= super::MAX_TREE_DEPTH + 2, "{open}: {}", depth(&doc));
+            let tag = &open[1..open.find('>').unwrap()];
+            let found = doc
+                .descendants(lhtml_dom::NodeId::DOCUMENT)
+                .filter(|&n| doc.is_html_element(n, tag))
+                .count();
+            assert_eq!(found, elements, "{open}");
+            assert_eq!(doc.text_content(lhtml_dom::NodeId::DOCUMENT), "x");
+        }
     }
 }

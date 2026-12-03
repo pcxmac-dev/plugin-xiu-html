@@ -265,3 +265,38 @@ fn hidden_and_whitespace_only_content_makes_no_boxes() {
         "Block <html> block-level\n  Block <body> block-level\n    Block <div> block-level\n      Text \"a\"\n    Block <div> block-level\n      Text \"b\"\n"
     );
 }
+
+/// A tree that does not come from the parser can nest as deep as its maker likes: past
+/// MAX_BOX_DEPTH the box tree builder makes no more boxes for the elements, keeps their text
+/// (and their line breaks and images) inline, and still hides `display: none`.
+#[test]
+fn a_deeper_tree_than_the_parser_makes_is_flattened() {
+    let mut doc = Document::new(Url::parse("file:///deep.html").unwrap());
+    let html = doc.create_element(lhtml_dom::QualName::html("html"), Vec::new());
+    doc.append_child(NodeId::DOCUMENT, html);
+    let body = doc.create_element(lhtml_dom::QualName::html("body"), Vec::new());
+    doc.append_child(html, body);
+    let mut parent = body;
+    for i in 0..5_000 {
+        let attrs = if i == 4_000 {
+            vec![lhtml_dom::Attribute::new("style", "display:none")]
+        } else {
+            Vec::new()
+        };
+        let div = doc.create_element(lhtml_dom::QualName::html("div"), attrs);
+        doc.append_child(parent, div);
+        if i == 1_000 {
+            doc.append_text(div, "a");
+        }
+        if i == 4_500 {
+            doc.append_text(div, "hidden");
+        }
+        parent = div;
+    }
+    let styles = Stylist::new(MediaContext::screen(800.0, 600.0)).style_document(&doc);
+    let boxes = build_box_tree(&doc, &styles, &NoImages);
+    assert!(boxes.depth() <= MAX_BOX_DEPTH + 1, "{}", boxes.depth());
+    let dump = boxes.dump(&doc);
+    assert!(dump.contains("Text \"a\""), "the text past the limit is kept");
+    assert!(!dump.contains("hidden"), "display: none still hides");
+}

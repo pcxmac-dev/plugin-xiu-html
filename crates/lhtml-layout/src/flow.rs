@@ -73,19 +73,23 @@ pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> 
     result
 }
 
-/// The union of every fragment's border box (or line, or text), from an origin.
+/// The union of every fragment's border box (or line, or text), from an origin: walked with
+/// a stack of its own rather than by recursion.
 fn overflow(children: &[Fragment], x: f32, y: f32, extent: &mut Rect) {
-    for child in children {
-        match child {
-            Fragment::Box(b) => {
-                *extent = extent.union(&b.border_box().translate(x, y));
-                overflow(&b.children, x + b.content.x, y + b.content.y, extent);
+    let mut stack: Vec<(&[Fragment], f32, f32)> = vec![(children, x, y)];
+    while let Some((children, x, y)) = stack.pop() {
+        for child in children {
+            match child {
+                Fragment::Box(b) => {
+                    *extent = extent.union(&b.border_box().translate(x, y));
+                    stack.push((&b.children, x + b.content.x, y + b.content.y));
+                }
+                Fragment::Line(line) => {
+                    *extent = extent.union(&line.rect.translate(x, y));
+                    stack.push((&line.children, x + line.rect.x, y + line.rect.y));
+                }
+                Fragment::Text(t) => *extent = extent.union(&t.rect.translate(x, y)),
             }
-            Fragment::Line(line) => {
-                *extent = extent.union(&line.rect.translate(x, y));
-                overflow(&line.children, x + line.rect.x, y + line.rect.y, extent);
-            }
-            Fragment::Text(t) => *extent = extent.union(&t.rect.translate(x, y)),
         }
     }
 }

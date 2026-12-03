@@ -58,22 +58,31 @@ impl Document {
     }
 
     /// The children of `id` (a fragment's, or an element's) in the same format.
+    ///
+    /// The tree is walked with a stack of its own, not by recursion, so a tree of any depth
+    /// dumps on any thread (the same holds for [`Document::to_html`]).
     pub fn dump_children(&self, id: NodeId) -> String {
         let mut out = String::new();
-        for child in self.children(id) {
-            self.dump_node(child, 0, &mut out);
+        let mut stack: Vec<(NodeId, usize)> = Vec::new();
+        self.push_children(id, 0, &mut stack);
+        while let Some((node, depth)) = stack.pop() {
+            self.dump_node(node, depth, &mut out, &mut stack);
         }
         out
     }
 
-    fn dump_node(&self, id: NodeId, depth: usize, out: &mut String) {
+    /// `id`'s children at `depth`, the last pushed first, so the first comes off first.
+    fn push_children(&self, id: NodeId, depth: usize, stack: &mut Vec<(NodeId, usize)>) {
+        let start = stack.len();
+        stack.extend(self.children(id).map(|child| (child, depth)));
+        stack[start..].reverse();
+    }
+
+    /// One node's lines; what it holds goes on the stack, dumped next.
+    fn dump_node(&self, id: NodeId, depth: usize, out: &mut String, stack: &mut Vec<(NodeId, usize)>) {
         let indent = "  ".repeat(depth);
         match self.data(id) {
-            NodeData::Document | NodeData::DocumentFragment => {
-                for child in self.children(id) {
-                    self.dump_node(child, depth, out);
-                }
-            }
+            NodeData::Document | NodeData::DocumentFragment => self.push_children(id, depth, stack),
             NodeData::Doctype(doctype) => {
                 if doctype.public_id.is_empty() && doctype.system_id.is_empty() {
                     out.push_str(&format!("| {indent}<!DOCTYPE {}>\n", doctype.name));
@@ -100,14 +109,11 @@ impl Document {
                 for (name, value) in attrs {
                     out.push_str(&format!("| {indent}  {name}=\"{value}\"\n"));
                 }
+                // the element's children come after its template contents: pushed first
+                self.push_children(id, depth + 1, stack);
                 if let Some(contents) = element.template_contents {
                     out.push_str(&format!("| {indent}  content\n"));
-                    for child in self.children(contents) {
-                        self.dump_node(child, depth + 2, out);
-                    }
-                }
-                for child in self.children(id) {
-                    self.dump_node(child, depth + 1, out);
+                    self.push_children(contents, depth + 2, stack);
                 }
             }
             NodeData::Text(text) => out.push_str(&format!("| {indent}\"{text}\"\n")),
@@ -120,6 +126,25 @@ impl Document {
     /// whole page).
     pub fn to_html(&self, id: NodeId) -> String {
         let mut out = String::new();
+        let mut stack = Vec::new();
+        self.push_html_children(id, &mut stack);
+        while let Some(step) = stack.pop() {
+            match step {
+                HtmlStep::Node(node, raw_parent) => self.serialize_node(node, raw_parent, &mut out, &mut stack),
+                HtmlStep::EndTag(node) => {
+                    if let Some(element) = self.element(node) {
+                        out.push_str("</");
+                        out.push_str(&element.name.local);
+                        out.push('>');
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// What `id` holds (a `template`'s contents for a template), to serialize next.
+    fn push_html_children(&self, id: NodeId, stack: &mut Vec<HtmlStep>) {
         let raw = self
             .element(id)
             .is_some_and(|e| e.name.ns == Namespace::Html && is_raw_text_parent(&e.name.local));
@@ -130,15 +155,16 @@ impl Document {
             }) => *contents,
             _ => id,
         };
-        for child in self.children(parent) {
-            self.serialize_node(child, raw, &mut out);
-        }
-        out
+        let start = stack.len();
+        stack.extend(self.children(parent).map(|child| HtmlStep::Node(child, raw)));
+        stack[start..].reverse();
     }
 
-    fn serialize_node(&self, id: NodeId, raw_parent: bool, out: &mut String) {
+    /// One node: a leaf whole, an element's start tag, with its contents and end tag
+    /// pushed to come next.
+    fn serialize_node(&self, id: NodeId, raw_parent: bool, out: &mut String, stack: &mut Vec<HtmlStep>) {
         match self.data(id) {
-            NodeData::Document | NodeData::DocumentFragment => out.push_str(&self.to_html(id)),
+            NodeData::Document | NodeData::DocumentFragment => self.push_html_children(id, stack),
             NodeData::Doctype(doctype) => {
                 out.push_str("<!DOCTYPE ");
                 out.push_str(&doctype.name);
@@ -171,13 +197,19 @@ impl Document {
                 if element.name.ns == Namespace::Html && is_void_element(name) {
                     return;
                 }
-                out.push_str(&self.to_html(id));
-                out.push_str("</");
-                out.push_str(name);
-                out.push('>');
+                stack.push(HtmlStep::EndTag(id));
+                self.push_html_children(id, stack);
             }
         }
     }
+}
+
+/// A step of [`Document::to_html`]'s walk.
+enum HtmlStep {
+    /// A node, and whether its parent's text is raw (`style`, `script`, ...).
+    Node(NodeId, bool),
+    /// An element's end tag, after everything it holds.
+    EndTag(NodeId),
 }
 
 /// An attribute's name as html5lib-tests writes it: `xlink href` for an adjusted foreign
@@ -290,5 +322,27 @@ mod tests {
             d.to_html(NodeId::DOCUMENT)
                 .starts_with("<!DOCTYPE html><html><head></head>")
         );
+    }
+
+    /// A tree built without the parser can be as deep as its builder likes: both
+    /// serializations walk it without recursion, on the test thread's own stack.
+    #[test]
+    fn ten_thousand_levels_serialize_without_recursion() {
+        let (mut d, body) = page();
+        let mut parent = body;
+        for _ in 0..10_000 {
+            let div = d.create_element(QualName::html("div"), Vec::new());
+            d.append_child(parent, div);
+            parent = div;
+        }
+        d.append_text(parent, "x");
+        let html = d.to_html(body);
+        assert_eq!(html.len(), 10_000 * "<div></div>".len() + 1);
+        assert!(
+            html.starts_with("<div><div>") && html.contains("<div>x</div></div>") && html.ends_with("</div></div>")
+        );
+        let dump = d.dump();
+        assert_eq!(dump.lines().count(), 3 + 10_000 + 2);
+        assert!(dump.ends_with(&format!("| {}\"x\"\n", "  ".repeat(10_002))));
     }
 }

@@ -67,15 +67,23 @@ pub struct Declaration {
     pub important: bool,
 }
 
+/// The deepest blocks and functions nest in parsed component values. A deeper one is read
+/// to its end and kept empty: the parse, and every walk of the values after it (selectors,
+/// media queries, `var()`, dropping them), recurse once per level, so a style sheet of a
+/// million `(` would otherwise overflow the stack and abort the process. Real style sheets
+/// (CSS Nesting, `calc()`, `:is(:not(...))`) stay far below it.
+pub const MAX_NESTING: usize = 64;
+
 /// Parses text into component values.
 pub fn parse_component_values(css: &str) -> Vec<ComponentValue> {
     let tokens = tokenize(css);
     let mut iter = tokens.into_iter();
-    component_values(&mut iter, None)
+    component_values(&mut iter, None, 0)
 }
 
-/// Consumes component values until the end, or until `end` closes the block being read.
-fn component_values(tokens: &mut impl Iterator<Item = Token>, end: Option<Token>) -> Vec<ComponentValue> {
+/// Consumes component values until the end, or until `end` closes the block being read;
+/// `depth` blocks are open around them.
+fn component_values(tokens: &mut impl Iterator<Item = Token>, end: Option<Token>, depth: usize) -> Vec<ComponentValue> {
     let mut out = Vec::new();
     while let Some(token) = tokens.next() {
         if end.as_ref() == Some(&token) {
@@ -84,24 +92,49 @@ fn component_values(tokens: &mut impl Iterator<Item = Token>, end: Option<Token>
         out.push(match token {
             Token::LeftBrace => ComponentValue::Block {
                 kind: BlockKind::Brace,
-                contents: component_values(tokens, Some(Token::RightBrace)),
+                contents: nested(tokens, Token::RightBrace, depth),
             },
             Token::LeftBracket => ComponentValue::Block {
                 kind: BlockKind::Bracket,
-                contents: component_values(tokens, Some(Token::RightBracket)),
+                contents: nested(tokens, Token::RightBracket, depth),
             },
             Token::LeftParen => ComponentValue::Block {
                 kind: BlockKind::Paren,
-                contents: component_values(tokens, Some(Token::RightParen)),
+                contents: nested(tokens, Token::RightParen, depth),
             },
             Token::Function(name) => ComponentValue::Function {
                 name,
-                args: component_values(tokens, Some(Token::RightParen)),
+                args: nested(tokens, Token::RightParen, depth),
             },
             token => ComponentValue::Token(token),
         });
     }
     out
+}
+
+/// A block's contents, up to its `close`; past [`MAX_NESTING`], read to the end without
+/// recursion and dropped.
+fn nested(tokens: &mut impl Iterator<Item = Token>, close: Token, depth: usize) -> Vec<ComponentValue> {
+    if depth < MAX_NESTING {
+        return component_values(tokens, Some(close), depth + 1);
+    }
+    // the closing tokens expected, innermost last: only the matching one closes a block
+    let mut expected = vec![close];
+    for token in tokens.by_ref() {
+        match token {
+            Token::LeftBrace => expected.push(Token::RightBrace),
+            Token::LeftBracket => expected.push(Token::RightBracket),
+            Token::LeftParen | Token::Function(_) => expected.push(Token::RightParen),
+            token if expected.last() == Some(&token) => {
+                expected.pop();
+                if expected.is_empty() {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
 }
 
 /// Parses a style sheet into its top-level rules ("parse a stylesheet": `<!--` and `-->`
@@ -264,5 +297,43 @@ mod tests {
         };
         assert_eq!(name, "rgb");
         assert_eq!(args.len(), 7);
+    }
+
+    /// How deep blocks and functions nest, walked without recursion.
+    fn nesting(values: &[ComponentValue]) -> usize {
+        let mut deepest = 0;
+        let mut stack: Vec<(&[ComponentValue], usize)> = vec![(values, 0)];
+        while let Some((values, depth)) = stack.pop() {
+            deepest = deepest.max(depth);
+            for value in values {
+                match value {
+                    ComponentValue::Block { contents, .. } => stack.push((contents, depth + 1)),
+                    ComponentValue::Function { args, .. } => stack.push((args, depth + 1)),
+                    ComponentValue::Token(_) => {}
+                }
+            }
+        }
+        deepest
+    }
+
+    /// A hundred thousand nested blocks and functions parse on the test thread's stack:
+    /// past MAX_NESTING they are read to their end and kept empty, and what follows them
+    /// is read as usual.
+    #[test]
+    fn deep_nesting_stops_at_the_limit() {
+        let n = 100_000;
+        for (open, close) in [("(", ")"), ("{", "}"), ("[", "]"), ("f(", ")"), ("{(", ")}")] {
+            let css = format!("{}x{} a", open.repeat(n), close.repeat(n));
+            let values = parse_component_values(&css);
+            assert_eq!(values.len(), 3, "{open}");
+            assert!(nesting(&values) <= MAX_NESTING + 1, "{open}: {}", nesting(&values));
+            assert_eq!(values[2], ComponentValue::Token(Token::Ident("a".into())), "{open}");
+        }
+        // a stray closer of another kind does not close a block being skipped
+        let css = format!("{}){} b", "{".repeat(MAX_NESTING + 2), "}".repeat(MAX_NESTING + 2));
+        let values = parse_component_values(&css);
+        assert_eq!(values.last(), Some(&ComponentValue::Token(Token::Ident("b".into()))));
+        let rules = parse_stylesheet(&format!("p {{ color: {}red{} }} q {{}}", "(".repeat(n), ")".repeat(n)));
+        assert_eq!(rules.len(), 2);
     }
 }
