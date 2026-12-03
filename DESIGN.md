@@ -56,7 +56,8 @@ again.
 - `lhtml_css::Stylist::new(MediaContext)`, `add_stylesheet(Arc<StyleSheet>)`, `set_hints(..)`,
   `style_document(&Document) -> StyleMap`.
 - `lhtml_text::TextSystem`: `match_font(&FontQuery) -> Option<FontId>`, `face(FontId) -> Option<&FaceInfo>`,
-  `metrics(FontId) -> Option<FontMetrics>`, `shape(&ShapeRequest) -> ShapedRun`, `add_font_data(Vec<u8>)`; and
+  `metrics(FontId) -> Option<FontMetrics>`, `shape(&ShapeRequest) -> ShapedRun`, `add_font_data(Vec<u8>)`,
+  `instance(FontId, &[FontVariation], FontSynthesis) -> Option<FontId>`; and
   `GlyphRasterizer::rasterize(font, glyph, size, subpixel) -> Option<GlyphImage>` for CPU drawing. Implemented by
   `CosmicTextSystem` and `FixedTextSystem`.
 - `lhtml_layout::build_box_tree(&Document, &StyleMap, &dyn IntrinsicSizes) -> BoxTree`;
@@ -92,14 +93,22 @@ name, weight, style, stretch and index in its file, with the file's FNV-1a 64 fi
 (installed where the list was made), `Data` (bytes the engine was handed: a web font, a font shipped with the browser
 build) or `Builtin` (the fixed test face). Images are named by URL, natural size and the fingerprint of their bytes.
 
+An entry is a face *instance*: the axis values the runs were shaped at (`variations`: a variable face's `wght` for
+the weight asked) and what the drawer synthesizes (`synthesis`: bold, and an oblique angle for an italic asked of an
+upright face). Two weights of one variable face are two entries with one fingerprint; layout measured each at its own
+weight, and the drawer draws each so.
+
 ## How Xiu consumes it (proposal, for T31)
 
 Xiu already has the pieces: wgpu 30 for drawing, glyphon 0.12 on cosmic-text 0.19 for text, and a scene that places
 surfaces.
-- **Fonts.** The engine and Xiu use the same cosmic-text and fontdb, so a `Local` face is found in Xiu's font
-  database by its names and confirmed by its fingerprint; glyph ids then go straight into glyphon's atlas through
-  cosmic-text's `CacheKey`. In WASM there are no system fonts: the browser build ships its fonts and hands them to
-  both sides (`Data`). A face Xiu cannot find is drawn with a fallback, and Xiu says so.
+- **Fonts.** The engine and Xiu use the same cosmic-text and fontdb natively, so a `Local` face is found in Xiu's
+  font database by its names and confirmed by its fingerprint; glyph ids then go straight into glyphon's atlas through
+  cosmic-text's `CacheKey`, with the entry's `wght` as its `font_weight` and `FAKE_ITALIC` for a 14° oblique. That
+  key takes no other axis and no emboldening, so synthetic bold (and, later, other axes) needs a glyph path of Xiu's
+  own over swash, as the CLI's rasterizer has: T31 decides. In WASM there are no system fonts: the browser build
+  ships its fonts and hands them to both sides (`Data`). A face Xiu cannot find is drawn with a fallback, and Xiu
+  says so.
 - **Items.** Rectangles and borders as instanced quads (rounded corners by a signed distance in the fragment shader);
   text through glyphon; images as textures keyed by fingerprint; clips as scissor rectangles when axis-aligned, a
   stencil otherwise; transforms as a matrix stack; a stacking context with an opacity below 1 rendered to an offscreen
@@ -155,7 +164,11 @@ fragments of subtrees whose containing block keeps its width.
 
 `lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses
 through glyphon 0.12; where cosmic-text cannot take what CSS asks (one family per run, the direction found from the
-text, no language per run), our code bridges it and GAPS.md records it. `FixedTextSystem` makes every glyph a 1em
+text, no language per run), our code bridges it and GAPS.md records it. A `FontId` names a face instance: the face,
+the variation coordinates it is shaped at and the synthesis its drawer applies (Firefox's rule: bold for 600 or more
+asked of a face below 600, a 14° oblique for an italic asked of an upright face), so the font table says what layout
+measured; `TextSystem::instance` finds the instance again from a font table entry, and the CLI's rasterizer draws it
+with swash directly (cosmic-text's glyph cache cannot embolden). `FixedTextSystem` makes every glyph a 1em
 square (ascent 0.8em, descent 0.2em, as WPT's Ahem font), so layout tests and reftests do not depend on the machine.
 The Unicode below layout (UAX #14 line breaks, UAX #9 levels and reordering, UAX #24 script runs, UAX #29 graphemes) is
 there for layout to use; 0.1.0 lays out left to right.

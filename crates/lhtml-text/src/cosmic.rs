@@ -1,22 +1,29 @@
 //! The text system over cosmic-text 0.19, the version Xiu draws with (through glyphon 0.12),
 //! so one font stack serves both: fontdb holds the faces and matches them, harfrust shapes
-//! (with cosmic-text's font fallback), skrifa reads metrics and swash rasterizes.
+//! (with cosmic-text's font fallback), skrifa reads metrics, and swash (cosmic-text's own)
+//! rasterizes.
 //!
 //! What cosmic-text cannot take is bridged here and listed in GAPS.md: it takes one family
 //! per run (the CSS list is matched here first), finds a paragraph's direction from its text
 //! (the run is prefixed with a directional mark), and takes no script or language per run.
+//! It shapes a variable face at the weight asked and fakes italic with a flag of its glyph
+//! cache; both reach our glyphs as the instance they name ([`FaceInfo::variations`] and
+//! [`FaceInfo::synthesis`]), and glyphs are rasterized here with swash directly, since
+//! cosmic-text's glyph cache cannot embolden.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use cosmic_text::{
-    Attrs, AttrsList, CacheKey, CacheKeyFlags, FeatureTag, FontFeatures, FontSystem, Hinting, ShapeLine, Shaping,
-    SwashCache, SwashContent, Wrap, fontdb,
+    Attrs, AttrsList, CacheKeyFlags, FeatureTag, FontFeatures, FontSystem, Hinting, ShapeLine, Shaping, Wrap, fontdb,
 };
+use swash::scale::image::Content;
+use swash::scale::{Render, ScaleContext, Source, StrikeWith};
+use swash::zeno::{Angle, Format, Transform, Vector};
 
 use crate::{
-    Direction, FaceInfo, FaceSource, Family, FontId, FontMetrics, FontQuery, FontStyle, GlyphContent, GlyphImage,
-    GlyphRasterizer, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem, fingerprint,
+    Direction, FaceInfo, FaceSource, Family, FontId, FontMetrics, FontQuery, FontStyle, FontSynthesis, FontVariation,
+    GlyphContent, GlyphImage, GlyphRasterizer, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem, fingerprint,
 };
 
 /// The families tried, in order, for each CSS generic family: the first one installed is
@@ -47,14 +54,34 @@ const CURSIVE: &[&str] = &["Comic Sans MS", "URW Chancery L", "Apple Chancery"];
 const FANTASY: &[&str] = &["Impact", "Papyrus"];
 const SYSTEM_UI: &[&str] = &["Segoe UI", "Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans"];
 
+/// A face of the database as read once: what every instance of it shares.
+#[derive(Clone, Debug)]
+struct BaseFace {
+    /// The face's names, weight, style, stretch, index, fingerprint and source (`id`,
+    /// `variations` and `synthesis` are the instance's).
+    info: FaceInfo,
+    /// The `wght` axis's range, for a variable face.
+    weight_axis: Option<(f32, f32)>,
+}
+
+/// An instance's identity: its face, its variations and its synthesis (floats as bits).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct InstanceKey {
+    face: fontdb::ID,
+    variations: Vec<([u8; 4], u32)>,
+    bold: bool,
+    oblique: u32,
+}
+
 /// The text system over cosmic-text.
 pub struct CosmicTextSystem {
     fonts: FontSystem,
-    swash: SwashCache,
-    /// Our face table: the faces matched or used so far.
+    scale: ScaleContext,
+    /// Our face table: the instances matched, shaped or asked for so far.
     faces: Vec<FaceInfo>,
     db_ids: Vec<fontdb::ID>,
-    by_db_id: HashMap<fontdb::ID, FontId>,
+    instances: HashMap<InstanceKey, FontId>,
+    bases: HashMap<fontdb::ID, BaseFace>,
     /// Lower-cased family name to the database's spelling: CSS compares family names
     /// without ASCII case, fontdb with it.
     family_names: HashMap<String, String>,
@@ -92,10 +119,11 @@ impl CosmicTextSystem {
     fn from_database(db: fontdb::Database) -> CosmicTextSystem {
         let mut system = CosmicTextSystem {
             fonts: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
-            swash: SwashCache::new(),
+            scale: ScaleContext::new(),
             faces: Vec::new(),
             db_ids: Vec::new(),
-            by_db_id: HashMap::new(),
+            instances: HashMap::new(),
+            bases: HashMap::new(),
             family_names: HashMap::new(),
             system_ui: None,
         };
@@ -106,6 +134,14 @@ impl CosmicTextSystem {
     /// The number of faces in the font database.
     pub fn database_len(&self) -> usize {
         self.fonts.db().len()
+    }
+
+    /// The bytes of the font file an instance's face is in (its whole collection, for a
+    /// face in one): what a drawer without the face would be handed, found by its
+    /// fingerprint.
+    pub fn font_file(&self, font: FontId) -> Option<Vec<u8>> {
+        let id = self.db_id(font)?;
+        self.fonts.db().with_face_data(id, |data, _| data.to_vec())
     }
 
     /// Re-reads the family names and picks the generic families after the database changed.
@@ -158,16 +194,25 @@ impl CosmicTextSystem {
         }
     }
 
-    /// Our id for a database face, adding it to the face table the first time.
-    fn font_id(&mut self, id: fontdb::ID) -> Option<FontId> {
-        if let Some(&font) = self.by_db_id.get(&id) {
-            return Some(font);
+    /// A database face as read once: its names and the rest, and its weight axis.
+    fn base_face(&mut self, id: fontdb::ID) -> Option<BaseFace> {
+        if let Some(base) = self.bases.get(&id) {
+            return Some(base.clone());
         }
         let db = self.fonts.db();
         let face = db.face(id)?;
-        let font = FontId(u32::try_from(self.faces.len()).ok()?);
+        let (fingerprint, weight_axis) = db
+            .with_face_data(id, |data, index| {
+                let axis = swash::FontRef::from_index(data, index as usize).and_then(|font| {
+                    font.variations()
+                        .find_by_tag(swash::Tag::from_be_bytes(FontVariation::WGHT))
+                        .map(|axis| (axis.min_value(), axis.max_value()))
+                });
+                (fingerprint(data), axis)
+            })
+            .unwrap_or((0, None));
         let info = FaceInfo {
-            id: font,
+            id: FontId(u32::MAX),
             family: face.families.first().map(|(n, _)| n.clone()).unwrap_or_default(),
             postscript_name: face.post_script_name.clone(),
             weight: face.weight.0,
@@ -179,16 +224,74 @@ impl CosmicTextSystem {
             stretch: stretch_percentage(face.stretch),
             monospaced: face.monospaced,
             face_index: face.index,
-            fingerprint: db.with_face_data(id, |data, _| fingerprint(data)).unwrap_or(0),
+            fingerprint,
             source: match face.source {
                 fontdb::Source::Binary(_) => FaceSource::Data,
                 #[allow(unreachable_patterns)]
                 _ => FaceSource::System,
             },
+            variations: Vec::new(),
+            synthesis: FontSynthesis::default(),
         };
+        let base = BaseFace { info, weight_axis };
+        self.bases.insert(id, base.clone());
+        Some(base)
+    }
+
+    /// The instance of a database face for a weight and style asked: a variable face at that
+    /// weight (within its axis), with the synthesis the face needs. `fake_italic` is
+    /// cosmic-text's own decision for a shaped glyph.
+    fn instance_at(
+        &mut self,
+        id: fontdb::ID,
+        weight: u16,
+        style: FontStyle,
+        fake_italic: Option<bool>,
+    ) -> Option<FontId> {
+        let base = self.base_face(id)?;
+        let weight = weight.clamp(1, 1000);
+        let variations = match base.weight_axis {
+            Some((min, max)) if min <= max => vec![FontVariation::new(
+                FontVariation::WGHT,
+                f32::from(weight).clamp(min, max),
+            )],
+            _ => Vec::new(),
+        };
+        let heaviest = base
+            .weight_axis
+            .map_or(base.info.weight, |(_, max)| max.clamp(0.0, 1000.0) as u16);
+        let mut synthesis = FontSynthesis::for_request(weight, style, heaviest, base.info.style);
+        if let Some(fake) = fake_italic {
+            synthesis.oblique_degrees = if fake { FontSynthesis::OBLIQUE_DEGREES } else { 0.0 };
+        }
+        self.instance_of(id, base, variations, synthesis)
+    }
+
+    /// The face table's entry for an instance, added the first time.
+    fn instance_of(
+        &mut self,
+        id: fontdb::ID,
+        base: BaseFace,
+        variations: Vec<FontVariation>,
+        synthesis: FontSynthesis,
+    ) -> Option<FontId> {
+        let key = InstanceKey {
+            face: id,
+            variations: variations.iter().map(|v| (v.tag, v.value.to_bits())).collect(),
+            bold: synthesis.bold,
+            oblique: synthesis.oblique_degrees.to_bits(),
+        };
+        if let Some(&font) = self.instances.get(&key) {
+            return Some(font);
+        }
+        let font = FontId(u32::try_from(self.faces.len()).ok()?);
+        let mut info = base.info;
+        info.id = font;
+        info.variations = variations;
+        info.synthesis = synthesis;
         self.faces.push(info);
         self.db_ids.push(id);
-        self.by_db_id.insert(id, font);
+        self.instances.insert(key, font);
         Some(font)
     }
 
@@ -225,6 +328,14 @@ fn stretch_keyword(percentage: f32) -> fontdb::Stretch {
         p if p <= 175.0 => S::ExtraExpanded,
         _ => S::UltraExpanded,
     }
+}
+
+/// The weight an instance is at: its `wght`, or the face's own.
+fn instance_weight(info: &FaceInfo) -> u16 {
+    info.variations
+        .iter()
+        .find(|v| v.tag == FontVariation::WGHT)
+        .map_or(info.weight, |v| v.value.round().clamp(1.0, 1000.0) as u16)
 }
 
 fn style_of(style: FontStyle) -> fontdb::Style {
@@ -282,11 +393,11 @@ impl TextSystem for CosmicTextSystem {
                 style,
             });
             if let Some(id) = found {
-                return self.font_id(id);
+                return self.instance_at(id, query.weight, query.style, None);
             }
         }
         let any = self.fonts.db().faces().next()?.id;
-        self.font_id(any)
+        self.instance_at(any, query.weight, query.style, None)
     }
 
     fn face(&self, font: FontId) -> Option<&FaceInfo> {
@@ -295,7 +406,8 @@ impl TextSystem for CosmicTextSystem {
 
     fn metrics(&mut self, font: FontId) -> Option<FontMetrics> {
         let id = self.db_id(font)?;
-        let weight = fontdb::Weight(self.faces[font.0 as usize].weight);
+        // cosmic-text reads a variable face's metrics at the weight it loads it with
+        let weight = fontdb::Weight(instance_weight(&self.faces[font.0 as usize]));
         let loaded = self.fonts.get_font(id, weight)?;
         let m = loaded.metrics();
         let upem = f32::from(m.units_per_em);
@@ -364,8 +476,21 @@ impl TextSystem for CosmicTextSystem {
         let dropped: f32 = line.glyphs.iter().filter(|g| g.end <= prefix).map(|g| g.w).sum();
         let shift = kept.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
         let shift = if shift.is_finite() { shift } else { 0.0 };
+        // each glyph's instance: its face (fallback may bring others), the weight cosmic-text
+        // shaped a variable face at, and whether it fakes italic
+        let mut instances: HashMap<(fontdb::ID, u16, bool), Option<FontId>> = HashMap::new();
         for g in kept {
-            let Some(font) = self.font_id(g.font_id) else {
+            let fake_italic = g.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC);
+            let key = (g.font_id, g.font_weight.0, fake_italic);
+            let font = match instances.get(&key) {
+                Some(font) => *font,
+                None => {
+                    let font = self.instance_at(g.font_id, g.font_weight.0, request.font.style, Some(fake_italic));
+                    instances.insert(key, font);
+                    font
+                }
+            };
+            let Some(font) = font else {
                 continue;
             };
             run.glyphs.push(ShapedGlyph {
@@ -389,29 +514,85 @@ impl TextSystem for CosmicTextSystem {
             .db_mut()
             .load_font_source(fontdb::Source::Binary(Arc::new(data)));
         self.database_changed();
-        ids.into_iter().filter_map(|id| self.font_id(id)).collect()
+        // each face at its own weight and style: nothing synthesized
+        ids.into_iter()
+            .filter_map(|id| {
+                let face = self.fonts.db().face(id)?;
+                let style = match face.style {
+                    fontdb::Style::Normal => FontStyle::Normal,
+                    fontdb::Style::Italic => FontStyle::Italic,
+                    fontdb::Style::Oblique => FontStyle::Oblique,
+                };
+                let weight = face.weight.0;
+                self.instance_at(id, weight, style, None)
+            })
+            .collect()
+    }
+
+    fn instance(&mut self, font: FontId, variations: &[FontVariation], synthesis: FontSynthesis) -> Option<FontId> {
+        let id = self.db_id(font)?;
+        let base = self.base_face(id)?;
+        let variations = variations.iter().filter(|v| v.value.is_finite()).copied().collect();
+        let oblique = synthesis.oblique_degrees;
+        let synthesis = FontSynthesis {
+            bold: synthesis.bold,
+            oblique_degrees: if oblique.is_finite() {
+                oblique.clamp(-89.0, 89.0)
+            } else {
+                0.0
+            },
+        };
+        self.instance_of(id, base, variations, synthesis)
     }
 }
 
 impl GlyphRasterizer for CosmicTextSystem {
+    /// With swash, as cosmic-text's glyph cache does (hinted, a colour outline or bitmap
+    /// first), and also the instance's variations, its oblique skew and its emboldening:
+    /// thicker by `size / 24` in all (swash moves each side out by its strength, `size / 48`,
+    /// as FreeType's synthetic bold does).
     fn rasterize(&mut self, font: FontId, glyph_id: u32, size: f32, subpixel: (f32, f32)) -> Option<GlyphImage> {
         let id = self.db_id(font)?;
         let glyph = u16::try_from(glyph_id).ok()?;
         if !size.is_finite() || size <= 0.0 {
             return None;
         }
-        let weight = fontdb::Weight(self.faces[font.0 as usize].weight);
-        let (key, _, _) = CacheKey::new(id, glyph, size, subpixel, weight, CacheKeyFlags::empty());
-        let image = self.swash.get_image_uncached(&mut self.fonts, key)?;
+        let info = &self.faces[font.0 as usize];
+        let (weight, variations, synthesis) = (instance_weight(info), info.variations.clone(), info.synthesis);
+        let loaded = self.fonts.get_font(id, fontdb::Weight(weight))?;
+        let face = loaded.as_swash();
+        let coords: Vec<i16> = face
+            .variations()
+            .normalized_coords(variations.iter().map(|v| (swash::Tag::from_be_bytes(v.tag), v.value)))
+            .collect();
+        let mut scaler = self
+            .scale
+            .builder(face)
+            .size(size)
+            .hint(true)
+            .normalized_coords(&coords)
+            .build();
+        let skew = (synthesis.oblique_degrees != 0.0)
+            .then(|| Transform::skew(Angle::from_degrees(synthesis.oblique_degrees), Angle::from_degrees(0.0)));
+        let image = Render::new(&[
+            Source::ColorOutline(0),
+            Source::ColorBitmap(StrikeWith::BestFit),
+            Source::Outline,
+        ])
+        .format(Format::Alpha)
+        .offset(Vector::new(subpixel.0, subpixel.1))
+        .transform(skew)
+        .embolden(if synthesis.bold { size / 48.0 } else { 0.0 })
+        .render(&mut scaler, glyph)?;
         let (width, height) = (image.placement.width, image.placement.height);
         if width == 0 || height == 0 {
             return None;
         }
         let content = match image.content {
-            SwashContent::Mask => GlyphContent::Mask(image.data),
-            SwashContent::Color => GlyphContent::Color(image.data),
+            Content::Mask => GlyphContent::Mask(image.data),
+            Content::Color => GlyphContent::Color(image.data),
             // one coverage value per pixel from the subpixel mask's green channel
-            SwashContent::SubpixelMask => GlyphContent::Mask(image.data.iter().skip(1).step_by(4).copied().collect()),
+            Content::SubpixelMask => GlyphContent::Mask(image.data.iter().skip(1).step_by(4).copied().collect()),
         };
         Some(GlyphImage {
             left: image.placement.left,
@@ -452,6 +633,142 @@ mod tests {
         for p in [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0] {
             assert_eq!(stretch_percentage(stretch_keyword(p)), p);
         }
+    }
+
+    fn ink(image: &GlyphImage) -> u64 {
+        match &image.content {
+            GlyphContent::Mask(coverage) => coverage.iter().map(|&c| u64::from(c)).sum(),
+            GlyphContent::Color(rgba) => rgba.chunks(4).map(|p| u64::from(p[3])).sum(),
+        }
+    }
+
+    fn request<'a>(text: &'a str, font: &'a FontQuery) -> ShapeRequest<'a> {
+        ShapeRequest {
+            text,
+            font,
+            size: 40.0,
+            direction: Direction::Ltr,
+            script: None,
+            language: None,
+            features: &[],
+            letter_spacing: 0.0,
+        }
+    }
+
+    /// The machine's sans-serif face when it is static and upright regular (Arial on
+    /// Windows, DejaVu Sans on Linux): its file's bytes and its family.
+    fn a_static_regular_face() -> Option<(Vec<u8>, String)> {
+        let mut system = CosmicTextSystem::with_system_fonts();
+        let query = FontQuery {
+            families: vec![Family::SansSerif],
+            ..FontQuery::default()
+        };
+        let font = system.match_font(&query)?;
+        let face = system.face(font)?.clone();
+        if !face.variations.is_empty() || face.style != FontStyle::Normal || face.weight >= 600 {
+            return None;
+        }
+        Some((system.font_file(font)?, face.family))
+    }
+
+    /// The review's case: Windows' variable Bahnschrift at 400 and 700 had one font table
+    /// entry and the same glyph ids, and the 700 line was drawn at 400. Each weight is now an
+    /// instance with its `wght`, drawn at it. (Here both lines measure the same: harfrust
+    /// takes Bahnschrift's advances from `hmtx` at any weight.) Skipped where the face is not
+    /// installed.
+    #[test]
+    fn a_variable_face_is_shaped_and_drawn_at_the_weight_asked() {
+        let mut text = CosmicTextSystem::with_system_fonts();
+        let query = |weight| FontQuery {
+            families: vec![Family::Named("Bahnschrift".into())],
+            weight,
+            ..FontQuery::default()
+        };
+        let (regular_query, bold_query) = (query(400), query(700));
+        let Some(font) = text.match_font(&regular_query) else {
+            return;
+        };
+        let face = text.face(font).unwrap();
+        if face.family != "Bahnschrift" || face.variations.is_empty() {
+            return;
+        }
+        let regular = text.shape(&request("Hello world", &regular_query));
+        let bold = text.shape(&request("Hello world", &bold_query));
+        let (r, b) = (regular.glyphs[0], bold.glyphs[0]);
+        assert_ne!(r.font, b.font);
+        assert_eq!(r.glyph_id, b.glyph_id);
+        let (r_face, b_face) = (text.face(r.font).unwrap().clone(), text.face(b.font).unwrap().clone());
+        assert_eq!(r_face.variations, vec![FontVariation::new(FontVariation::WGHT, 400.0)]);
+        assert_eq!(b_face.variations, vec![FontVariation::new(FontVariation::WGHT, 700.0)]);
+        assert!(r_face.synthesis.is_none() && b_face.synthesis.is_none());
+        assert_eq!(r_face.fingerprint, b_face.fingerprint);
+        let r_image = text.rasterize(r.font, r.glyph_id, 40.0, (0.0, 0.0)).unwrap();
+        let b_image = text.rasterize(b.font, b.glyph_id, 40.0, (0.0, 0.0)).unwrap();
+        assert!(ink(&b_image) > ink(&r_image) * 11 / 10);
+        // the metrics are the instance's
+        assert!(text.metrics(b.font).is_some());
+        // a drawer finds the instance again from the face and the entry's variations
+        assert_eq!(
+            text.instance(r.font, &b_face.variations, FontSynthesis::default()),
+            Some(b.font)
+        );
+    }
+
+    /// A database with one static upright regular face: bold and italic are synthesized,
+    /// with the advances layout measured, and drawn thicker and skewed.
+    #[test]
+    fn a_face_without_bold_or_italic_is_synthesized() {
+        let Some((data, family)) = a_static_regular_face() else {
+            return;
+        };
+        let mut text = CosmicTextSystem::with_fonts(vec![data]);
+        let regular_query = FontQuery {
+            families: vec![Family::Named(family)],
+            ..FontQuery::default()
+        };
+        let bold_query = FontQuery {
+            weight: 700,
+            ..regular_query.clone()
+        };
+        let italic_query = FontQuery {
+            style: FontStyle::Italic,
+            ..regular_query.clone()
+        };
+        let regular = text.shape(&request("H", &regular_query)).glyphs[0];
+        let bold = text.shape(&request("H", &bold_query)).glyphs[0];
+        let italic = text.shape(&request("H", &italic_query)).glyphs[0];
+        let face = |text: &CosmicTextSystem, font| text.face(font).unwrap().clone();
+        assert!(face(&text, regular.font).synthesis.is_none());
+        let bold_face = face(&text, bold.font);
+        if bold_face.weight < 600 {
+            assert!(bold_face.synthesis.bold && bold_face.synthesis.oblique_degrees == 0.0);
+            assert_eq!(bold.advance, regular.advance);
+            let r = text
+                .rasterize(regular.font, regular.glyph_id, 40.0, (0.0, 0.0))
+                .unwrap();
+            let b = text.rasterize(bold.font, bold.glyph_id, 40.0, (0.0, 0.0)).unwrap();
+            assert!(ink(&b) > ink(&r) * 11 / 10);
+            assert!(b.width > r.width);
+        }
+        let italic_face = face(&text, italic.font);
+        if italic_face.style == FontStyle::Normal {
+            assert_eq!(italic_face.synthesis.oblique_degrees, FontSynthesis::OBLIQUE_DEGREES);
+            assert!(!italic_face.synthesis.bold);
+            let r = text
+                .rasterize(regular.font, regular.glyph_id, 40.0, (0.0, 0.0))
+                .unwrap();
+            let i = text.rasterize(italic.font, italic.glyph_id, 40.0, (0.0, 0.0)).unwrap();
+            // the skew leans the H's top right: a wider image
+            assert!(i.width > r.width);
+        }
+        // the same instance asked again is the same entry; another is another
+        let again = text.instance(regular.font, &[], bold_face.synthesis);
+        assert_eq!(again, Some(bold.font));
+        let other = FontSynthesis {
+            bold: true,
+            oblique_degrees: 7.0,
+        };
+        assert_ne!(text.instance(regular.font, &[], other), Some(bold.font));
     }
 
     /// Shapes with the machine's fonts when it has any; checks only what holds for every

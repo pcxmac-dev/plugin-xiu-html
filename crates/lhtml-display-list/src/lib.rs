@@ -36,6 +36,9 @@ pub const MAGIC: [u8; 4] = *b"LHDL";
 /// The most pushes open at once (clips, transforms and stacking contexts together).
 pub const MAX_DEPTH: usize = 1024;
 
+/// The most variation axes a font table entry sets (OpenType fonts have a handful).
+pub const MAX_VARIATIONS: usize = 64;
+
 /// The format's version. A reader reads its own major version, at its own minor version or
 /// below; a minor version adds items or fields, a major version changes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -271,20 +274,49 @@ pub enum FontStyle {
     Oblique,
 }
 
-/// A font table entry: which face the runs naming it were shaped with.
+/// A variation axis of a font and its value, in the axis's own units, as OpenType and CSS's
+/// `font-variation-settings` write it (`wght` 700).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FontVariation {
+    /// The axis's tag: four characters from U+0020 to U+007E (`wght`).
+    pub tag: String,
+    pub value: f32,
+}
+
+/// What the drawer synthesizes for a face that lacks the weight or slant the runs ask for
+/// (CSS Fonts 4's `font-synthesis`). Layout measured the glyphs without it: synthesis
+/// changes outlines, not advances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FontSynthesis {
+    /// Thicken the outlines. The CLI thickens them by `size / 24` in all, as FreeType's
+    /// synthetic bold does.
+    pub bold: bool,
+    /// Skew the outlines by this angle in degrees, their tops to the right (14 for an italic
+    /// asked of an upright face); 0 upright. Within -90 and 90.
+    pub oblique_degrees: f32,
+}
+
+/// A font table entry: the face instance the runs naming it were shaped with, and are drawn
+/// with. The names, weight, style, stretch, index and fingerprint find the face; the
+/// variations and the synthesis make the instance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FontDescriptor {
     pub family: String,
     pub postscript_name: String,
+    /// The face's own weight, 1 to 1000 (the instance's is in `variations`).
     pub weight: u16,
     pub style: FontStyle,
-    /// A percentage of the normal width.
+    /// A percentage of the normal width, above 0.
     pub stretch: f32,
     /// The face's index in its font file.
     pub face_index: u32,
     /// [`fingerprint`] of the font file's bytes: glyph ids mean something only in that file.
     pub fingerprint: u64,
     pub source: FontSource,
+    /// The axis values the runs were shaped at: a variable face's `wght` for the weight
+    /// asked; empty for a face without axes. At most [`MAX_VARIATIONS`].
+    pub variations: Vec<FontVariation>,
+    pub synthesis: FontSynthesis,
 }
 
 /// An image table entry.
@@ -360,6 +392,9 @@ pub enum ValidationError {
     BadNumber(Option<usize>),
     /// A run whose glyphs and clusters differ in number, or a cluster past its text.
     BadClusters(usize),
+    /// A font table entry out of range: its weight, stretch, variations or synthesis (the
+    /// number is the entry's index in the font table).
+    BadFont(usize),
 }
 
 impl fmt::Display for ValidationError {
@@ -372,6 +407,7 @@ impl fmt::Display for ValidationError {
             ValidationError::BadNumber(Some(i)) => write!(f, "item {i} has a number out of range"),
             ValidationError::BadNumber(None) => f.write_str("the header has a number out of range"),
             ValidationError::BadClusters(i) => write!(f, "item {i}'s clusters do not match its glyphs"),
+            ValidationError::BadFont(i) => write!(f, "font table entry {i} is out of range"),
         }
     }
 }
@@ -384,6 +420,17 @@ fn finite(values: &[f32]) -> bool {
 
 fn rect_ok(r: &Rect) -> bool {
     finite(&[r.x, r.y, r.width, r.height]) && r.width >= 0.0 && r.height >= 0.0
+}
+
+fn font_ok(font: &FontDescriptor) -> bool {
+    let tag_ok = |tag: &str| tag.len() == 4 && tag.bytes().all(|b| (0x20..=0x7e).contains(&b));
+    (1..=1000).contains(&font.weight)
+        && font.stretch.is_finite()
+        && font.stretch > 0.0
+        && font.variations.len() <= MAX_VARIATIONS
+        && font.variations.iter().all(|v| tag_ok(&v.tag) && v.value.is_finite())
+        && font.synthesis.oblique_degrees.is_finite()
+        && font.synthesis.oblique_degrees.abs() < 90.0
 }
 
 fn radii_ok(r: &Option<Radii>) -> bool {
@@ -439,7 +486,7 @@ impl DisplayList {
 
     /// Checks what a drawer relies on: balanced, nested pushes and pops no deeper than
     /// [`MAX_DEPTH`]; table indexes in range; finite numbers, sizes not negative, opacity in
-    /// 0 to 1; one cluster per glyph, each inside its text.
+    /// 0 to 1; one cluster per glyph, each inside its text; font table entries in range.
     pub fn validate(&self) -> Result<(), ValidationError> {
         let header = [
             self.viewport.width,
@@ -449,6 +496,9 @@ impl DisplayList {
         ];
         if !finite(&header) || header.iter().any(|v| *v < 0.0) {
             return Err(ValidationError::BadNumber(None));
+        }
+        if let Some(i) = self.fonts.iter().position(|f| !font_ok(f)) {
+            return Err(ValidationError::BadFont(i));
         }
         let mut open: Vec<Open> = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
@@ -630,6 +680,14 @@ mod tests {
             face_index: 0,
             fingerprint: fingerprint(b"face"),
             source: FontSource::Builtin("fixed".into()),
+            variations: vec![FontVariation {
+                tag: "wght".into(),
+                value: 700.0,
+            }],
+            synthesis: FontSynthesis {
+                bold: false,
+                oblique_degrees: 14.0,
+            },
         });
         let image = list.add_image(ImageDescriptor {
             url: "file:///a.png".into(),
@@ -763,5 +821,30 @@ mod tests {
         };
         deep.items = std::iter::repeat_n(push, MAX_DEPTH + 1).collect();
         assert_eq!(deep.validate(), Err(ValidationError::TooDeep(MAX_DEPTH)));
+    }
+
+    #[test]
+    fn font_entries_are_checked() {
+        let bad: [fn(&mut FontDescriptor); 7] = [
+            |f| f.weight = 0,
+            |f| f.stretch = f32::NAN,
+            |f| f.variations[0].tag = "wgh".into(),
+            |f| f.variations[0].tag = "wg\u{e9}".into(),
+            |f| f.variations[0].value = f32::INFINITY,
+            |f| f.synthesis.oblique_degrees = 90.0,
+            |f| {
+                f.variations = (0..=MAX_VARIATIONS)
+                    .map(|_| FontVariation {
+                        tag: "wght".into(),
+                        value: 400.0,
+                    })
+                    .collect()
+            },
+        ];
+        for (i, spoil) in bad.iter().enumerate() {
+            let mut list = sample();
+            spoil(&mut list.fonts[0]);
+            assert_eq!(list.validate(), Err(ValidationError::BadFont(0)), "case {i}");
+        }
     }
 }

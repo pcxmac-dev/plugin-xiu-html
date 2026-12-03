@@ -449,6 +449,7 @@ name = "lhtml-text"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "swash",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",

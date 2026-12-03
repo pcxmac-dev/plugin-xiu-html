@@ -6,8 +6,8 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Direction, FaceInfo, FaceSource, FontId, FontMetrics, FontQuery, FontStyle, GlyphContent, GlyphImage,
-    GlyphRasterizer, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem, fingerprint,
+    Direction, FaceInfo, FaceSource, FontId, FontMetrics, FontQuery, FontStyle, FontSynthesis, FontVariation,
+    GlyphContent, GlyphImage, GlyphRasterizer, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem, fingerprint,
 };
 
 const METRICS: FontMetrics = FontMetrics {
@@ -22,8 +22,9 @@ const METRICS: FontMetrics = FontMetrics {
     strikeout_thickness: 0.05,
 };
 
-/// The fixed text system. Its one face is [`FontId`]`(0)`; a glyph's id is its cluster's
-/// first code point.
+/// The fixed text system. Its one face is [`FontId`]`(0)`, every weight and style drawn the
+/// same (no variations, nothing synthesized); a glyph's id is its cluster's first code
+/// point.
 #[derive(Clone, Debug)]
 pub struct FixedTextSystem {
     face: FaceInfo,
@@ -46,6 +47,8 @@ impl FixedTextSystem {
                 // the face's identity names what it is, not the repository, so a rename keeps it
                 fingerprint: fingerprint(b"liminal fixed face: 1em squares, ascent 0.8em, version 1"),
                 source: FaceSource::Builtin("fixed".to_string()),
+                variations: Vec::new(),
+                synthesis: FontSynthesis::default(),
             },
         }
     }
@@ -127,6 +130,11 @@ impl TextSystem for FixedTextSystem {
     fn add_font_data(&mut self, _data: Vec<u8>) -> Vec<FontId> {
         // it holds no font files: a web font still draws as boxes
         Vec::new()
+    }
+
+    fn instance(&mut self, font: FontId, _variations: &[FontVariation], _synthesis: FontSynthesis) -> Option<FontId> {
+        // boxes have no instances
+        (font == FontId(0)).then_some(font)
     }
 }
 

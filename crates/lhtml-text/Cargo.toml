@@ -10,10 +10,11 @@ repository.workspace = true
 [features]
 default = ["cosmic"]
 # the implementation over cosmic-text 0.19 (Xiu's text stack); without it, the interface and the fixed metrics only
-cosmic = ["dep:cosmic-text"]
+cosmic = ["dep:cosmic-text", "dep:swash"]
 
 [dependencies]
 cosmic-text = { workspace = true, optional = true }
+swash = { workspace = true, optional = true }
 unicode-linebreak.workspace = true
 unicode-bidi.workspace = true
 unicode-script.workspace = true

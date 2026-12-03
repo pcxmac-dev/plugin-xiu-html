@@ -12,7 +12,7 @@ use lhtml_display_list::{
     Rect, Sides, TextRun,
 };
 use lhtml_image::DecodedImage;
-use lhtml_text::{Family, FontId, FontQuery, FontStyle, GlyphContent, GlyphImage};
+use lhtml_text::{Family, FontId, FontQuery, FontStyle, FontSynthesis, FontVariation, GlyphContent, GlyphImage};
 use tiny_skia::{FillRule, FilterQuality, IntSize, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 use crate::{CliError, Glyphs};
@@ -165,8 +165,9 @@ pub fn rasterize(
     Ok((RasterImage { width, height, pixels }, notes))
 }
 
-/// The text system's face for each font table entry, found by family, weight, style and
-/// stretch, and checked by fingerprint.
+/// The text system's instance for each font table entry: the face found by family, weight,
+/// style and stretch and checked by fingerprint, then the entry's variations and synthesis
+/// applied to it.
 fn map_fonts(list: &DisplayList, text: &mut dyn Glyphs, notes: &mut RasterNotes) -> Vec<Option<FontId>> {
     list.fonts
         .iter()
@@ -190,7 +191,16 @@ fn map_fonts(list: &DisplayList, text: &mut dyn Glyphs, notes: &mut RasterNotes)
                     .font_mismatches
                     .push(format!("{} ({})", desc.family, desc.postscript_name));
             }
-            id
+            let variations: Vec<FontVariation> = desc
+                .variations
+                .iter()
+                .filter_map(|v| Some(FontVariation::new(v.tag.as_bytes().try_into().ok()?, v.value)))
+                .collect();
+            let synthesis = FontSynthesis {
+                bold: desc.synthesis.bold,
+                oblique_degrees: desc.synthesis.oblique_degrees,
+            };
+            id.and_then(|id| text.instance(id, &variations, synthesis))
         })
         .collect()
 }

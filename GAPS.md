@@ -12,7 +12,9 @@ implementation shows the gap, and stays, marked, when the crate catches up.
 | `font-family` (generic families) | cosmic-text 0.19, fontdb 0.23 | Its defaults name Linux families (DejaVu Serif, Open Sans, Noto Sans Mono); there is no `system-ui`. | Each generic family takes the first installed family of a list (Windows' names first, then Linux's); `system-ui` is ours. |
 | `font-stretch` | fontdb 0.23 | Nine keyword widths, no percentages. | The nearest keyword. (The property itself is not in the registry yet.) |
 | `lang` (the content language), and the script | cosmic-text 0.19 | No language or script per run: one locale for the whole font system. | None yet: `ShapeRequest` carries both, and they are dropped. |
-| `font-style` (synthesized oblique) | cosmic-text 0.19 | Fakes italic with a cache-key flag that does not reach our glyphs. | None yet: the display list draws the face as it is. |
+| `font-style` (synthesized italic) | cosmic-text 0.19 | Fakes italic with a flag of its glyph cache (`FAKE_ITALIC`, a 14° skew) that named no face, so it reached none of our glyphs. | Each glyph names an instance whose `FontSynthesis::oblique_degrees` is 14, carried in the display list's font table; the CLI's rasterizer skews with swash. CSS's `oblique <angle>` is not parsed yet. |
+| `font-weight` (variable faces) | cosmic-text 0.19 | Shapes and draws a variable face at the weight asked (`LayoutGlyph::font_weight`), but its glyphs name only the face. | Each weight is an instance with its `wght` (`FaceInfo::variations`, the font table's `variations`), drawn at it. In our test Bahnschrift, which has an `HVAR` table, measured the same advances at 400 and 700 (the review measured 210.4 against 207.3 px): not explained yet. |
+| `font-weight` (synthetic bold) | cosmic-text 0.19, glyphon 0.12 | No synthetic bold: 700 asked of a face without a bold one is shaped and drawn regular. | `FontSynthesis::bold`, by Firefox's rule (600 or more asked of a face below 600); the CLI's rasterizer emboldens with swash, by `size / 24` in all, as FreeType does. Advances are not widened (Firefox adds about a pixel). Xiu's glyphon path cannot embolden: T31. |
 
 ## Expected, not yet shown by a test
 
@@ -21,7 +23,8 @@ What the text stack is expected to lack, from reading the crates; each moves to 
 - `writing-mode` and `text-orientation`: cosmic-text lays out horizontally only.
 - Ruby (`ruby-position` and the `ruby` display types).
 - `word-spacing`: cosmic-text has letter spacing, not word spacing.
-- `font-variation-settings` and the variation axes other than weight.
+- `font-variation-settings`, `font-optical-sizing` and the axes other than weight: the display list carries any axis
+  (`variations`), the cascade sets only `wght` yet.
 - `line-break`, `word-break` and `overflow-wrap`: unicode-linebreak has UAX #14's default rules and no tailoring.
 - `hyphens`: no hyphenation dictionaries.
 - `font-size-adjust`.

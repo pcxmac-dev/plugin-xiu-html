@@ -46,6 +46,9 @@ encoding_rs = "0.8.44"
 # text: the same stack as Xiu (login/xiu: glyphon 0.12 on cosmic-text 0.19), so one font stack serves both; its
 # default features (system fonts, swash's rasterizer, fontconfig's files on Linux) build for wasm32 too
 cosmic-text = "0.19.0"
+# glyph images for CPU drawing: the swash cosmic-text 0.19 itself rasterizes with, called directly for what its glyph
+# cache does not take (variation coordinates beyond the weight, an oblique angle, synthetic bold)
+swash = "0.2.10"
 # Unicode below the text interface: line breaking (UAX #14), bidi (UAX #9), scripts (UAX #24), graphemes (UAX #29);
 # the versions cosmic-text 0.19 itself uses
 unicode-linebreak = "0.1.5"

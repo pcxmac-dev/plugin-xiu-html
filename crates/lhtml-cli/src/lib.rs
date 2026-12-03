@@ -442,4 +442,86 @@ mod tests {
             assert!(images(&image).is_none(), "{url}");
         }
     }
+
+    /// Renders and rasterizes a page with a text system, returning the list and how many
+    /// pixels are not white.
+    fn render_with(engine: &mut CliEngine, html: &str) -> (DisplayList, usize) {
+        let input = DocumentInput::html(html, Url::parse("file:///t/fonts.html").unwrap());
+        let session = engine
+            .load(
+                &input,
+                Viewport::new(300.0, 80.0),
+                &PolicyResolver::local_only(MemoryResolver::new()),
+            )
+            .unwrap();
+        let list = session.into_rendered().display_list;
+        let (image, notes) = rasterize(&list, 1.0, &mut **engine.text_mut(), &mut |_| None).unwrap();
+        assert_eq!(notes, RasterNotes::default());
+        let inked = image.pixels.chunks(4).filter(|p| p[..3] != [255, 255, 255]).count();
+        (list, inked)
+    }
+
+    /// The font table carries each instance a run was shaped with, and the rasterizer draws
+    /// it: synthesized bold and italic for a face that has neither, and a variable face's
+    /// weights (Bahnschrift, where installed).
+    #[test]
+    fn font_instances_reach_the_drawing() {
+        let mut system = CosmicTextSystem::with_system_fonts();
+        let sans = lhtml_text::FontQuery {
+            families: vec![lhtml_text::Family::SansSerif],
+            ..lhtml_text::FontQuery::default()
+        };
+        // a static regular face alone: bold and italic are synthesized
+        if let Some(font) = system.match_font(&sans)
+            && let Some(face) = system.face(font).cloned()
+            && face.variations.is_empty()
+            && face.weight < 600
+            && face.style == lhtml_text::FontStyle::Normal
+        {
+            let data = system.font_file(font).expect("the face's file");
+            let mut engine: CliEngine = Engine::new(Box::new(CosmicTextSystem::with_fonts(vec![data])));
+            let page = |inner: &str| {
+                format!(
+                    "<body style='margin:0;font-size:40px;font-family:\"{}\"'>{inner}",
+                    face.family
+                )
+            };
+            let (regular, regular_ink) = render_with(&mut engine, &page("HHH"));
+            let (bold, bold_ink) = render_with(&mut engine, &page("<b>HHH</b>"));
+            let (italic, italic_ink) = render_with(&mut engine, &page("<i>HHH</i>"));
+            assert!(regular.fonts[0].synthesis == lhtml_display_list::FontSynthesis::default());
+            assert!(bold.fonts[0].synthesis.bold);
+            assert_eq!(italic.fonts[0].synthesis.oblique_degrees, 14.0);
+            assert!(bold_ink > regular_ink * 11 / 10, "{bold_ink} {regular_ink}");
+            assert!(italic_ink > 0 && italic_ink != regular_ink);
+            // a list read back draws the same: the instance is in the list, not in the engine
+            let json = bold.to_json();
+            let again = DisplayList::from_json(&json).unwrap();
+            let (image, _) = rasterize(&again, 1.0, &mut **engine.text_mut(), &mut |_| None).unwrap();
+            let inked = image.pixels.chunks(4).filter(|p| p[..3] != [255, 255, 255]).count();
+            assert_eq!(inked, bold_ink);
+        }
+        // a variable face: one entry per weight, each drawn at its wght
+        let bahnschrift = lhtml_text::FontQuery {
+            families: vec![lhtml_text::Family::Named("Bahnschrift".into())],
+            ..lhtml_text::FontQuery::default()
+        };
+        if let Some(font) = system.match_font(&bahnschrift)
+            && system
+                .face(font)
+                .is_some_and(|f| f.family == "Bahnschrift" && !f.variations.is_empty())
+        {
+            let mut engine: CliEngine = Engine::new(Box::new(system));
+            let page = |weight: u16| {
+                format!("<body style='margin:0;font-size:40px;font-family:Bahnschrift;font-weight:{weight}'>Hello")
+            };
+            let (regular, regular_ink) = render_with(&mut engine, &page(400));
+            let (bold, bold_ink) = render_with(&mut engine, &page(700));
+            let wght = |list: &DisplayList| list.fonts[0].variations.clone();
+            assert_eq!(wght(&regular)[0].tag, "wght");
+            assert_eq!((wght(&regular)[0].value, wght(&bold)[0].value), (400.0, 700.0));
+            assert_eq!(regular.fonts[0].fingerprint, bold.fonts[0].fingerprint);
+            assert!(bold_ink > regular_ink * 11 / 10, "{bold_ink} {regular_ink}");
+        }
+    }
 }

@@ -7,6 +7,9 @@
 //!   matching by family, weight, style and stretch, shaping a run with its direction,
 //!   script and language, font metrics) and [`GlyphRasterizer`] (a glyph's image, for the
 //!   CLI's test rasterizer; Xiu draws glyphs itself).
+//! - Font instances: a [`FontId`] names a face at the variation coordinates it is shaped
+//!   with (a variable face's `wght`) and with the synthesis its drawer applies (bold,
+//!   oblique), so what is drawn is what layout measured ([`FaceInfo`]).
 //! - Unicode below layout ([`unicode`]): line breaking opportunities (UAX #14), bidi
 //!   levels (UAX #9), script runs (UAX #24) and graphemes (UAX #29).
 //! - Two implementations: [`CosmicTextSystem`] over cosmic-text 0.19, the text stack Xiu
@@ -37,7 +40,8 @@ pub use cosmic::CosmicTextSystem;
 pub use fixed::FixedTextSystem;
 pub use unicode::{BidiRun, BreakOpportunity, Script};
 
-/// A face the text system knows: its position in the system's face table.
+/// A face instance the text system knows (a face, its variation coordinates and its
+/// synthesis): its position in the system's face table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(pub u32);
 
@@ -96,12 +100,70 @@ pub enum FaceSource {
     Builtin(String),
 }
 
-/// What a face is: what the display list's font table carries for it.
+/// An OpenType variation axis and its value in the axis's own units, as OpenType and CSS's
+/// `font-variation-settings` write it (`wght` 700).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontVariation {
+    pub tag: [u8; 4],
+    pub value: f32,
+}
+
+impl FontVariation {
+    /// The weight axis.
+    pub const WGHT: [u8; 4] = *b"wght";
+
+    pub const fn new(tag: [u8; 4], value: f32) -> FontVariation {
+        FontVariation { tag, value }
+    }
+}
+
+/// What a drawer synthesizes for a face that lacks the weight or slant asked of it (CSS
+/// Fonts 4's `font-synthesis`). Layout measures without it: synthesis changes the glyphs'
+/// outlines, not their advances.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontSynthesis {
+    /// Thicken the outlines: a weight of 600 or more was asked of a face whose heaviest
+    /// weight is below 600.
+    pub bold: bool,
+    /// Skew the outlines by this angle in degrees, their tops to the right: italic or
+    /// oblique asked of an upright face ([`FontSynthesis::OBLIQUE_DEGREES`]); 0 upright.
+    pub oblique_degrees: f32,
+}
+
+impl FontSynthesis {
+    /// The skew of a synthesized italic: 14 degrees, cosmic-text's (and about Skia's, a
+    /// quarter of the height).
+    pub const OBLIQUE_DEGREES: f32 = 14.0;
+
+    /// Our rule, as Firefox's (CSS Fonts 4 leaves it to the user agent): bold when a weight
+    /// of 600 or more is asked of a face whose heaviest weight (a variable face's `wght`
+    /// maximum) is below 600; oblique when italic or oblique is asked of an upright face.
+    pub fn for_request(weight: u16, style: FontStyle, heaviest: u16, face_style: FontStyle) -> FontSynthesis {
+        FontSynthesis {
+            bold: weight >= 600 && heaviest < 600,
+            oblique_degrees: if style != FontStyle::Normal && face_style == FontStyle::Normal {
+                Self::OBLIQUE_DEGREES
+            } else {
+                0.0
+            },
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        !self.bold && self.oblique_degrees == 0.0
+    }
+}
+
+/// What a face instance is: a face, at the variation coordinates it was shaped with, with
+/// the synthesis its drawer applies. It is what the display list's font table carries for
+/// it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceInfo {
     pub id: FontId,
     pub family: String,
     pub postscript_name: String,
+    /// The face's own weight, style and stretch: what finds it in a font database (the
+    /// instance's weight is in `variations`).
     pub weight: u16,
     pub style: FontStyle,
     pub stretch: f32,
@@ -111,6 +173,10 @@ pub struct FaceInfo {
     /// [`fingerprint`] of the font file's bytes: the face's identity across machines.
     pub fingerprint: u64,
     pub source: FaceSource,
+    /// The axis values it was shaped with: a variable face's `wght` (from the weight asked,
+    /// within the axis's range); empty for a face without axes.
+    pub variations: Vec<FontVariation>,
+    pub synthesis: FontSynthesis,
 }
 
 /// A face's metrics in em units (multiply by the font size).
@@ -221,17 +287,24 @@ pub trait TextSystem {
     /// A face's metrics.
     fn metrics(&mut self, font: FontId) -> Option<FontMetrics>;
     /// Shapes one run, falling back to other faces for characters the first lacks. The text
-    /// holds no paragraph separator: layout splits lines at forced breaks first.
+    /// holds no paragraph separator: layout splits lines at forced breaks first. Each glyph
+    /// names the instance it was shaped with: the request's weight on a variable face, and
+    /// the synthesis the face needs for the request's weight and style.
     fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun;
     /// Adds font data (a web font, a font shipped with the browser build); the faces it
     /// held.
     fn add_font_data(&mut self, data: Vec<u8>) -> Vec<FontId>;
+    /// The instance of `font`'s face at these variation coordinates and with this
+    /// synthesis: what a drawer rasterizes a display list's font table entry with. `None`
+    /// for a font the system does not know.
+    fn instance(&mut self, font: FontId, variations: &[FontVariation], synthesis: FontSynthesis) -> Option<FontId>;
 }
 
 /// Glyph images, for whoever rasterizes on the CPU.
 pub trait GlyphRasterizer {
-    /// The image of one glyph at `size` px, at a subpixel offset in `[0, 1)` on each axis;
-    /// `None` for a glyph with no pixels (a space).
+    /// The image of one glyph of an instance (its variations applied, its synthesis drawn)
+    /// at `size` px, at a subpixel offset in `[0, 1)` on each axis; `None` for a glyph with
+    /// no pixels (a space).
     fn rasterize(&mut self, font: FontId, glyph_id: u32, size: f32, subpixel: (f32, f32)) -> Option<GlyphImage>;
 }
 
@@ -254,6 +327,10 @@ impl<T: TextSystem + ?Sized> TextSystem for Box<T> {
 
     fn add_font_data(&mut self, data: Vec<u8>) -> Vec<FontId> {
         (**self).add_font_data(data)
+    }
+
+    fn instance(&mut self, font: FontId, variations: &[FontVariation], synthesis: FontSynthesis) -> Option<FontId> {
+        (**self).instance(font, variations, synthesis)
     }
 }
 
@@ -278,6 +355,18 @@ pub fn fingerprint(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthesis_follows_the_weight_and_slant_a_face_lacks() {
+        let s = FontSynthesis::for_request(700, FontStyle::Normal, 400, FontStyle::Normal);
+        assert!(s.bold && s.oblique_degrees == 0.0);
+        // a variable face reaching 900, or a bold face, needs no bold
+        assert!(FontSynthesis::for_request(700, FontStyle::Normal, 900, FontStyle::Normal).is_none());
+        assert!(!FontSynthesis::for_request(599, FontStyle::Normal, 400, FontStyle::Normal).bold);
+        let s = FontSynthesis::for_request(400, FontStyle::Italic, 400, FontStyle::Normal);
+        assert_eq!((s.bold, s.oblique_degrees), (false, FontSynthesis::OBLIQUE_DEGREES));
+        assert!(FontSynthesis::for_request(400, FontStyle::Oblique, 400, FontStyle::Italic).is_none());
+    }
 
     #[test]
     fn the_fingerprint_is_fnv1a_64() {

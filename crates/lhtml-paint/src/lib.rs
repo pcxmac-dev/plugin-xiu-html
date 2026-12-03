@@ -34,8 +34,8 @@ pub use lhtml_display_list as display_list;
 use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Visibility};
 use lhtml_css::{ComputedValues, Rgba};
 use lhtml_display_list::{
-    BorderStyle, Color, DisplayItem, DisplayList, FontDescriptor, FontIndex, FontSource, FontStyle, Glyph,
-    ImageDescriptor, ImageRendering, Point, Radii, Rect, Sides, Size, TextRun,
+    BorderStyle, Color, DisplayItem, DisplayList, FontDescriptor, FontIndex, FontSource, FontStyle, FontSynthesis,
+    FontVariation, Glyph, ImageDescriptor, ImageRendering, Point, Radii, Rect, Sides, Size, TextRun,
 };
 use lhtml_dom::NodeId;
 use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment, TextFragment};
@@ -298,7 +298,8 @@ impl Painter<'_> {
         });
     }
 
-    /// A face's entry in the font table.
+    /// A face instance's entry in the font table: the face, and the variations and synthesis
+    /// its glyphs were shaped with.
     fn font(&mut self, font: FontId) -> Option<FontIndex> {
         if let Some(index) = self.fonts.get(&font) {
             return *index;
@@ -307,19 +308,46 @@ impl Painter<'_> {
             self.list.add_font(FontDescriptor {
                 family: face.family.clone(),
                 postscript_name: face.postscript_name.clone(),
-                weight: face.weight,
+                // a font's own numbers can be anything: the list takes them in range
+                weight: face.weight.clamp(1, 1000),
                 style: match face.style {
                     lhtml_text::FontStyle::Normal => FontStyle::Normal,
                     lhtml_text::FontStyle::Italic => FontStyle::Italic,
                     lhtml_text::FontStyle::Oblique => FontStyle::Oblique,
                 },
-                stretch: face.stretch,
+                stretch: if face.stretch.is_finite() && face.stretch > 0.0 {
+                    face.stretch
+                } else {
+                    100.0
+                },
                 face_index: face.face_index,
                 fingerprint: face.fingerprint,
                 source: match &face.source {
                     FaceSource::System => FontSource::Local,
                     FaceSource::Data => FontSource::Data,
                     FaceSource::Builtin(name) => FontSource::Builtin(name.clone()),
+                },
+                variations: face
+                    .variations
+                    .iter()
+                    .filter(|v| v.value.is_finite())
+                    .take(lhtml_display_list::MAX_VARIATIONS)
+                    .map(|v| FontVariation {
+                        tag: v
+                            .tag
+                            .iter()
+                            .map(|&b| if (0x20..=0x7e).contains(&b) { b as char } else { ' ' })
+                            .collect(),
+                        value: v.value,
+                    })
+                    .collect(),
+                synthesis: FontSynthesis {
+                    bold: face.synthesis.bold,
+                    oblique_degrees: if face.synthesis.oblique_degrees.is_finite() {
+                        face.synthesis.oblique_degrees.clamp(-89.0, 89.0)
+                    } else {
+                        0.0
+                    },
                 },
             })
         });
