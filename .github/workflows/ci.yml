@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   # the workspace on Linux and Windows: formatted, no clippy warnings, built and tested (no test starts a process,
-  # opens a window or reaches the network; the one with the machine's fonts checks only what holds for any font)
+  # opens a window or reaches the network; the ones with the machine's fonts check only what holds for any font and
+  # skip what a machine lacks)
   rust:
     strategy:
       matrix:
