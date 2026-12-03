@@ -11,7 +11,8 @@ what is still a proposal, is in [DESIGN.md](DESIGN.md); where a crate from outsi
 for, it goes in [GAPS.md](GAPS.md).
 
 This is pcxmac-dev/plugin-xiu-html ([D19](#plan)), a Terminal XIU plug-in: `plugin-xiu-*` is the login app's
-plug-in family. The engine's crates are named `lhtml-*`, and its command-line tool is `xiu-html`.
+plug-in family. The engine's crates are named `lhtml-*`, and its command-line tool is `xiu-html`. It has no plug-in
+surface yet (a node interface, declared needs, API tabs, residency): [T31](#plan) defines it.
 
 ## Scope
 
@@ -25,8 +26,10 @@ In, for 0.1.0 ([T32](#plan): "document + base URL + viewport + resource resolver
   the box model, borders and their radii, colours, fonts, `text-align`, `white-space`, `visibility`, `opacity`.
 - Layout: normal flow, block and inline formatting contexts, margin collapsing, line breaking, `inline-block`, images'
   sizes.
-- Paint: a versioned display list in CSS 2.1 Appendix E's painting order, as JSON or a compact binary form.
-- Text over cosmic-text 0.19, Xiu's text stack, so the engine and Xiu use one set of fonts.
+- Paint: a versioned display list in CSS 2.1 Appendix E's painting order, as JSON or a compact binary form; format
+  0.1 is frozen (it only grows by appending), with fixtures every later reader must read.
+- Text over cosmic-text 0.19, Xiu's text stack, so natively the engine and Xiu use one set of fonts (Xiu's browser
+  build ships none yet: see DESIGN.md).
 - Resources only through a resolver: local files inside one folder, `data:` URLs, and no network by default.
 - `xiu-html`, a command-line tool that dumps every stage and rasterizes a display list to PNG (a test tool).
 
@@ -72,13 +75,18 @@ draws every glyph as a 1em box, as WPT's Ahem font does, for results that do not
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p lhtml-text -p lhtml-layout -p lhtml-paint -p lhtml-engine --no-default-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo clippy --target wasm32-unknown-unknown --locked --workspace --exclude lhtml-cli -- -D warnings
+cargo build --target wasm32-unknown-unknown --locked --workspace --exclude lhtml-cli
 ```
 
 The oldest Rust is 1.89 (`rust-version` in Cargo.toml: cosmic-text 0.19's floor, the same as Xiu's). CI runs the
-first three on Linux and Windows, checks every crate but the CLI for `wasm32-unknown-unknown`, and checks the
-workspace with the Rust that `rust-version` names. The tests start no process, open no window and reach no network;
-the one that uses the machine's fonts checks only what holds for any font.
+first five on Linux and Windows (and clippy without default features), checks and builds every crate but the CLI for
+`wasm32-unknown-unknown`, and checks the workspace with the Rust that `rust-version` names; that job is the only check
+of 1.89, since no 1.89 toolchain is installed where the scaffold was written. The tests start no process, open no
+window and reach no network; the ones that use the machine's fonts check only what holds for any font, and skip what
+a machine lacks (Bahnschrift, a static regular sans-serif face).
 
 ## Plan
 
@@ -90,7 +98,7 @@ The decisions and tasks named here are the project plan's (`liminal-project-plan
   choosing the mode; the HTML standard's Rendering section for the UA sheet and presentational hints; CSS added as the
   tests call for it; no script engine; every crate from outside behind an interface of ours; a GAPS list kept.
 - **D19** (2026-12-03): Xiu renders the apps' HTML with O14's renderer, and the move off JavaScript goes through it.
-  The renderer sends a display list; Xiu draws it with wgpu, natively and in WASM, later over Liminal Net. The apps'
+  The renderer sends a display list; Xiu draws it with wgpu, natively and in WASM, and over Liminal Net. The apps'
   pages are its first inputs. It is a Terminal XIU plug-in (repository pcxmac-dev/plugin-xiu-html).
 - **O14**: documents in Xiu's 3D workspace, the HTML renderer plug-in. **T31**: map Xiu's plug-in and graphics
   interfaces. **T32**: the direct rendering path, local files first (this scaffold). **T33**: the demonstration page.

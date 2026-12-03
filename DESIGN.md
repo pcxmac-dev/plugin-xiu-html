@@ -10,15 +10,20 @@ Decided by the plan:
   presentational hints, CSS added as the tests ask, no script engine, outside crates behind our interfaces, a GAPS
   list.
 - A display list between the renderer and Xiu (D19): Xiu draws it with its own wgpu renderer, natively and in WASM,
-  later over Liminal Net. The apps' pages are the first inputs.
+  and over Liminal Net. The apps' pages are the first inputs.
 - Retrieval, layout, drawing and placement stay apart (the baseline's §2.2).
 
 Proposed here, until T31 settles the Xiu side:
 - The display list's items and encodings (below), and its font and image identity.
 - How Xiu gets the bytes of fonts and images the list names.
-- The renderer's operations as a Liminal Net node.
+- The renderer's operations as a Liminal Net node, and loading in two phases.
+- Scroll frames and fixed and sticky boxes in the display list.
 - The resource policy for untrusted documents (the baseline's §6 leaves it open): the scaffold denies the network.
 - The crate split.
+
+Not here yet: the plug-in surface. The repository is a Terminal XIU plug-in by name, but it has no node interface,
+declared needs, API tabs or residency yet; T31 defines them, and the engine's interfaces below are what they will
+wrap.
 
 Still open: how an app's HTML reaches Xiu (Liminal Net or HTTP: T31's note proposes it), image formats beyond PNG,
 and the rest of the baseline's §6.
@@ -134,9 +139,11 @@ surfaces.
   font database by its names and confirmed by its fingerprint; glyph ids then go straight into glyphon's atlas through
   cosmic-text's `CacheKey`, with the entry's `wght` as its `font_weight` and `FAKE_ITALIC` for a 14° oblique. That
   key takes no other axis and no emboldening, so synthetic bold (and, later, other axes) needs a glyph path of Xiu's
-  own over swash, as the CLI's rasterizer has: T31 decides. In WASM there are no system fonts: the browser build
-  ships its fonts and hands them to both sides (`Data`). A face Xiu cannot find is drawn with a fallback, and Xiu
-  says so.
+  own over swash, as the CLI's rasterizer has: T31 decides. One set of fonts holds natively only: Xiu's browser build
+  ships no fonts today and draws its own text with the browser's canvas fonts, which know nothing of glyph ids. For
+  the display list in WASM both sides need the same font files (`Data`), shipped with the browser build or sent by
+  the renderer node by fingerprint: T31 decides which. A face Xiu cannot find is drawn with a fallback, and Xiu says
+  so.
 - **Items.** Rectangles and borders as instanced quads (rounded corners by a signed distance in the fragment shader);
   text through glyphon; images as textures keyed by fingerprint; clips as scissor rectangles when axis-aligned, a
   stencil otherwise; transforms as a matrix stack; a stacking context with an opacity below 1 rendered to an offscreen
@@ -146,7 +153,7 @@ surfaces.
 - **Pixels and bytes.** The list carries no pixels. In one process Xiu asks the engine's `DocumentSession::image(url)`;
   across Liminal Net it asks the renderer node for an image or font by fingerprint.
 
-## Over Liminal Net later (proposal)
+## Over Liminal Net (proposal)
 
 The renderer becomes a node whose interface is the engine's: `load(document input, viewport) -> session`,
 `set_viewport(session, viewport) -> display list` and `render(..)`, the display list sent in its binary form. Its
@@ -154,6 +161,64 @@ resource resolver becomes a call back to the node that asked, so the caller's po
 reach, and the renderer itself reaches nothing. The node is resident only while a client is attached, and declares its
 needs. The plan's O14 names a GPU among them; with a display list the GPU work is Xiu's, so T31 should say which side
 declares it.
+
+## Loading in two phases (proposal, for T31)
+
+`Engine::load` fetches each resource in turn, synchronously, through the resolver. An engine in a browser's WASM
+cannot fetch that way, and over Liminal Net every fetch would be a round trip in series. Before the interface is
+accepted, T31's note should take a two-phase load instead, with the synchronous `load` kept as a loop over it:
+
+- `Engine::begin(&DocumentInput, Viewport) -> Loading` parses the document and returns what it found to fetch
+  (`Loading::requests() -> Vec<ResourceRequest>`: style sheets, images, each with its destination);
+- the host fetches them however it can (in parallel, asynchronously, from the browser's `fetch` or the asking node)
+  and hands each in (`Loading::supply(url, Result<Resource, ResourceError>)`), the policy still deciding first;
+- `Loading::step(&mut Engine) -> Step` continues: `Step::More(requests)` for what the supplied resources named
+  (`@import`s, a sheet's images), or `Step::Done(DocumentSession)`, and a render can be made at any step for a first
+  paint before everything has arrived.
+
+## Scrolling, fixed and sticky boxes (proposal)
+
+"Scrolling is the drawer's: it translates the list" cannot place `position: fixed` or `sticky` boxes or nested scrolling
+panes, and D19's first inputs use all three (sticky in `platform.css` and `liminal.css`, fixed in `liminal.css`, and
+52 `overflow` uses). Before Xiu's drawer hard-codes one translation, the list should carry a spatial tree, as
+WebRender's does, in a later minor version's appended items:
+
+- `PushScrollFrame { id, clip: Rect, content: Size }`/`PopScrollFrame`: what follows scrolls inside `clip` by the
+  frame's offset, which the drawer applies (and changes on input) without asking the engine;
+- `PushFixed { frame }`/`PushSticky { frame, insets, bounds }`: what follows is placed against a frame's viewport, or
+  sticks within `bounds` by `insets` as the frame scrolls, resolved by the drawer each frame;
+- the scroll offsets per frame as an engine input beside the viewport (restored after a relayout, read by scroll
+  anchoring later).
+
+## Paint commands still to come
+
+What the apps' CSS needs that 0.1 lacks, each a new item appended in a later minor version: shadows (`box-shadow`,
+outer and inset, with blur); gradients (linear, radial, conic) and masks; `filter`; paths, filled and stroked, for
+SVG; text decorations with their styles; an embedded sub-document (for `signin.html`'s `<iframe>`); and the 3D
+transform above.
+
+## Known, before more is built on it
+
+What the review found that is cheaper to change now than later, kept here until each is done:
+
+- **Inline layout shapes each line-break segment of each text node on its own,** left to right, and drops the script
+  and the language. Bidi over a paragraph (UAX #9), Arabic letters joining across inline elements and CJK line breaks
+  across element boundaries need the whole inline formatting context's text in one piece: `lhtml-layout`'s inline
+  layout is to be rewritten around it (the public `layout()` stays).
+- **Layout geometry is physical** (widths and heights, left and right margins). Vertical writing modes (CSS Writing
+  Modes 3, for CJK) would mean rewriting block and inline layout; logical (inline and block) geometry is cheap to adopt
+  now, with about 1,200 lines of layout.
+- **`calc()`** changes `ComputedLength`, which layout and paint use; the apps' CSS has it 20 times. `ex` and `ch` are
+  0.5em until font metrics reach the cascade, and the `font` shorthand is not in the registry.
+- **Selector matching is not indexed:** every rule is matched against every element.
+- **The DOM arena never frees detached nodes,** and element and attribute names are plain strings: fine while a
+  document is parsed once, to revisit when the WASM framework changes documents.
+- **The apps' pages build their content with script.** The platform page renders to three rectangles and three
+  borders, and its diagnostics list about 65 properties not supported yet (flex, grid, position, overflow,
+  box-shadow, transform among them). T33's demonstration needs a static page written for it; the apps' real pages
+  wait for D19's WASM framework, which needs DOM changes and incremental restyling.
+- **Two copies of the font crates** (read-fonts, skrifa, font-types) and of miniz_oxide come with cosmic-text 0.19's
+  own dependencies; they cost only WASM size.
 
 ## Limits: what keeps a page from aborting its host
 
@@ -222,6 +287,9 @@ a page's, since such a list is as untrusted as a page.
 
 ## The CLI's rasterizer
 
-`xiu-html render` and `raster` draw a display list with tiny-skia on the CPU, for looking at pages and for T34's
-reftests. It is not Xiu's renderer: every border style is drawn solid, a rounded border only when its four sides
-match, and glyphs are not rotated by a transform. Its tests call the library and start no process.
+`xiu-html render` and `raster` draw a display list with tiny-skia on the CPU, for looking at pages and for the
+engine's own reftests (layout and paint, the same on every machine with the fixed font). It is not Xiu's renderer:
+every border style is drawn solid, a rounded border only when its four sides match, and glyphs are not rotated by a
+transform. Results per operating system and graphics backend (Vulkan, OpenGL), which the baseline's §4 and T33 ask
+for, come only from Xiu's wgpu drawer (an offscreen snapshot, for example), so T34 runs reftests through both. Its
+tests call the library and start no process.

@@ -51,3 +51,11 @@ workspace checked with Rust 1.89.
   read. Fonts and images are identified by SHA-256 (`Fingerprint`); `sha2` 0.10.9 is a new dependency, since an
   FNV-1a fingerprint could be collided on purpose. The canvas colour is the computed one, transparent or not. Paint
   keeps within the limits and the engine reports which a page reached.
+- CI: the workflow reads the repository only (`permissions: contents: read`); clippy and tests without default
+  features (the fixed-font code the CLI's `cosmic` hid); `cargo doc` with warnings as errors; the wasm32 crates built,
+  not only checked.
+- DESIGN.md: loading in two phases, a spatial tree for scrolling and fixed and sticky boxes, and the paint commands
+  still to come, as proposals for T31; what is known before more is built (inline layout per segment, physical
+  geometry, `calc()`, unindexed selectors, the DOM arena, the apps' scripted pages); the plug-in surface is T31's;
+  Xiu's browser build ships no fonts yet; the display list goes over Liminal Net now (D19); reftests per graphics
+  backend need Xiu's drawer.

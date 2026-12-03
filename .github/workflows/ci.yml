@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# the jobs read the repository and nothing else
+permissions:
+  contents: read
+
 jobs:
   # the workspace on Linux and Windows: formatted, no clippy warnings, built and tested (no test starts a process,
   # opens a window or reaches the network; the one with the machine's fonts checks only what holds for any font)
@@ -26,6 +30,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
+      # the CLI turns `cosmic` on for the whole workspace, so the code without it (the fixed font alone, the
+      # engine's fixed-font render) is built and tested on its own
+      - run: cargo clippy -p lhtml-text -p lhtml-layout -p lhtml-paint -p lhtml-engine --no-default-features --all-targets --locked -- -D warnings
+      - run: cargo test -p lhtml-text -p lhtml-layout -p lhtml-paint -p lhtml-engine --no-default-features --locked
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # the engine for a browser (D19: Xiu draws the display list in WASM too): every crate but the CLI, checked for
   # wasm32-unknown-unknown with cosmic-text's default features, as Xiu's browser build has them
@@ -44,6 +55,8 @@ jobs:
             target
           key: wasm-${{ hashFiles('Cargo.lock') }}
       - run: cargo clippy --workspace --exclude lhtml-cli --target wasm32-unknown-unknown --locked -- -D warnings
+      # built too, not only checked: code generation and linking for the browser
+      - run: cargo build --workspace --exclude lhtml-cli --target wasm32-unknown-unknown --locked
 
   # the oldest Rust the workspace names (rust-version in Cargo.toml: the newest floor of its locked graph, 1.89 for
   # cosmic-text 0.19, as in Xiu's workspace) builds it: read from Cargo.toml, so the two never disagree
