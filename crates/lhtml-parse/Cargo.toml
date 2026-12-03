@@ -4,7 +4,9 @@ description = "plugin-xiu-html's parser: the WHATWG HTML Living Standard's encod
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# our code is 0BSD; src/quirks.rs and src/entities.rs hold the WHATWG HTML Standard's tables, which are BSD-3-Clause
+# (LICENSE.md)
+license = "0BSD AND BSD-3-Clause"
 repository.workspace = true
 
 [dependencies]

@@ -3,7 +3,7 @@
 ## This repository's code
 
 This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the eleven `lhtml-*`
-crates (their Rust, tests and examples), the CLI's and the display list's test fixtures, the manifests, the CI workflow
+crates (their Rust and their tests), the CLI's and the display list's test fixtures, the manifests, the CI workflow
 and the documents. The full text is in [LICENSE](LICENSE). You may use, copy, modify and distribute it for any purpose,
 with or without a fee, and nothing is asked of you in return: no notice to keep, no credit to give, no conditions. It
 comes with no warranty. The only exceptions are the WHATWG portions named in the next section.
@@ -61,13 +61,17 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
+Because they hold these portions, `lhtml-css` and `lhtml-parse` declare `0BSD AND BSD-3-Clause` in their manifests (as
+encoding_rs, below, does for the Encoding Standard's data), so a tool that reads `cargo metadata` finds the notice's
+duty; the other nine crates declare `0BSD`.
+
 **Written by us from the standards, no text copied.** The rest of the parser, the CSS engine, the encoding sniffing and
 the image sniffing implement the WHATWG HTML, Encoding and MIME Sniffing Standards and the W3C's CSS specifications in
 our own code. What they carry from those documents are names and values that every implementation must use alike to
-interoperate: element and attribute names, the parse errors' names, the image formats' signature bytes
-(`crates/lhtml-image/src/lib.rs`) and CSS Color 4's named colours and their values
-(`crates/lhtml-css/src/values.rs`). We treat these as facts of the standards, not copied text; should any of the WHATWG
-ones be held otherwise, the notice above covers them too.
+interoperate: element and attribute names (the tree builder's element lists in `crates/lhtml-parse/src/tree_builder.rs`
+among them), the parse errors' names, the image formats' signature bytes (`crates/lhtml-image/src/lib.rs`) and CSS
+Color 4's named colours and their values (`crates/lhtml-css/src/values.rs`). We treat these as facts of the standards,
+not copied text; should any of the WHATWG ones be held otherwise, the notice above covers them too.
 
 **Test data: none from elsewhere.** No html5lib-tests (MIT) or web-platform-tests (BSD-3-Clause) file is in this
 repository. The tests write their own cases, some in html5lib-tests' tree-dump format; `FixedTextSystem` draws the em
@@ -78,40 +82,47 @@ are fetched outside the repository or, if any file is ever vendored, listed here
 ## Dependencies (compiled in)
 
 None of these is in this repository: cargo fetches them (`Cargo.lock`). The lock file holds 122 entries: 11 are ours
-(the `lhtml-*` crates) and 111 third-party crates; the engine (`lhtml-engine`) reaches 104 of them, the CLI five more
-(tiny-skia, tiny-skia-path, arrayref, arrayvec, strict-num: its CPU rasterizer for reftests), and two are build-time
-only (rustversion, version_check). Their licence families, as each crate declares them (`cargo metadata --offline
---locked`, counted on 2026-12-03):
+(the `lhtml-*` crates) and 111 third-party crates. 96 of the 111 are compiled into a binary: the engine
+(`lhtml-engine`) links 91 of them (counted over every platform it builds for), and the CLI five more (tiny-skia,
+tiny-skia-path, arrayref, arrayvec, strict-num: its CPU rasterizer for reftests). The other 15 only run on the machine
+that builds, and none of their code is in a binary: eight procedural macros (bytemuck_derive, displaydoc,
+multiversion_no_op, serde_derive, thiserror-impl, yoke-derive, zerofrom-derive, zerovec-derive), what they use
+(proc-macro2, quote, syn, synstructure, unicode-ident), and the build scripts' rustversion and version_check. Their
+licence families, as each crate declares them (`cargo metadata --offline --locked`, counted on 2026-12-03):
 
-| Licence | Crates |
-| --- | --- |
-| MIT OR Apache-2.0, in either order | 67 |
-| Unicode-3.0 | 18: the ICU4X crates `url`'s IDNA support uses (icu_collections, icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive) |
-| MIT | 10: core_maths, fontconfig-parser, fontdb, generic-array, harfrust, libm, simd-adler32, strict-num, synstructure, zmij |
-| Zlib OR Apache-2.0 OR MIT | 5: bytemuck, bytemuck_derive, tinyvec, miniz_oxide 0.8 and 0.9 |
-| Zlib | 2: slotmap, zlib-rs |
-| BSD-3-Clause | 2: tiny-skia, tiny-skia-path (the CLI only) |
-| (Apache-2.0 OR MIT) AND BSD-3-Clause | 1: encoding_rs (its BSD-3-Clause part is the WHATWG Encoding Standard's data) |
-| (MIT OR Apache-2.0) AND Unicode-3.0 | 1: unicode-ident (Unicode data) |
-| Apache-2.0 | 1: unicode-linebreak |
-| 0BSD OR MIT OR Apache-2.0 | 1: adler2 |
-| BSD-2-Clause | 1: arrayref (the CLI only) |
-| Unlicense OR MIT | 1: memchr |
-| Apache-2.0 OR GPL-2.0-only | 1: self_cell, taken under Apache-2.0 |
+| Licence | In the lock | Compiled in | Crates |
+| --- | --- | --- | --- |
+| MIT OR Apache-2.0, in either order or spelling | 67 | 58 | build time only: displaydoc, multiversion_no_op, proc-macro2, quote, rustversion, serde_derive, syn, thiserror-impl, version_check |
+| Unicode-3.0 | 18 | 15 | the ICU4X crates `url`'s IDNA support uses: icu_collections, icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, litemap, potential_utf, tinystr, writeable, yoke, zerofrom, zerotrie, zerovec; build time only: their derive macros yoke-derive, zerofrom-derive, zerovec-derive |
+| MIT | 10 | 9 | core_maths, fontconfig-parser, fontdb, generic-array, harfrust, libm, simd-adler32, strict-num (the CLI only), zmij; build time only: synstructure |
+| Zlib OR Apache-2.0 OR MIT, in any order | 5 | 4 | bytemuck, tinyvec, miniz_oxide 0.8 and 0.9; build time only: bytemuck_derive |
+| Zlib | 2 | 2 | slotmap, zlib-rs |
+| BSD-3-Clause | 2 | 2 | tiny-skia, tiny-skia-path (the CLI only) |
+| (Apache-2.0 OR MIT) AND BSD-3-Clause | 1 | 1 | encoding_rs (its BSD-3-Clause part is the WHATWG Encoding Standard's data) |
+| (MIT OR Apache-2.0) AND Unicode-3.0 | 1 | 0 | unicode-ident (Unicode data), build time only (under syn) |
+| Apache-2.0 | 1 | 1 | unicode-linebreak |
+| 0BSD OR MIT OR Apache-2.0 | 1 | 1 | adler2 |
+| BSD-2-Clause | 1 | 1 | arrayref (the CLI only) |
+| Unlicense OR MIT | 1 | 1 | memchr |
+| Apache-2.0 OR GPL-2.0-only | 1 | 1 | self_cell, taken under Apache-2.0 |
+| All | 111 | 96 | |
 
-Unusual among them: **Unicode-3.0** (the Unicode License v3, notice-only, for the ICU4X crates and unicode-ident's
-data), **BSD-3-Clause** (tiny-skia; encoding_rs's WHATWG data), **BSD-2-Clause** (arrayref), memchr's **Unlicense**
-choice and self_cell's **GPL-2.0-only** choice, which is never taken: self_cell is used under Apache-2.0, so no copyleft
-licence applies to anything here.
+Unusual among them: **Unicode-3.0** (the Unicode License v3, notice-only: the ICU4X crates, compiled in, and
+unicode-ident's data, used only while building), **BSD-3-Clause** (tiny-skia; encoding_rs's WHATWG data),
+**BSD-2-Clause** (arrayref), memchr's **Unlicense** choice and self_cell's **GPL-2.0-only** choice, which is never
+taken: self_cell is used under Apache-2.0, so no copyleft licence applies to anything here.
 
 All of these are notice-only: building and using them asks nothing of you, and whoever distributes a binary built with
-them (the engine inside Xiu's executable or `.wasm`, or the CLI's `xiu-html`) carries each compiled-in crate's copyright
-notice and licence text (Apache-2.0 also asks for any NOTICE file), and the WHATWG notice above. Xiu's release builds
-carry those notices for everything compiled into them (liminal-xiu's LICENSE.md).
+them (the engine inside Xiu's executable or `.wasm`, or the CLI's `xiu-html`) carries the copyright notice and licence
+text of each crate compiled into it, and the WHATWG notice above. None of the compiled-in crates has a NOTICE file
+(Apache-2.0 would ask for it to be kept); one, harfrust (MIT), ships no licence text, so a notices file takes it from
+upstream (https://github.com/harfbuzz/harfrust). Xiu's release builds carry those notices for everything compiled into
+them (liminal-xiu's LICENSE.md).
 
-Build tools, not shipped: the Rust toolchain (MIT OR Apache-2.0). At run time the text system reads the fonts installed
-on the user's machine (none is shipped; each is under its maker's terms there). CI only: `.github/workflows/ci.yml`
-runs GitHub's `actions/checkout`, `actions/cache` and the Rust toolchain on GitHub's runners.
+Build tools, not shipped: the Rust toolchain (MIT OR Apache-2.0) and the 15 crates above that only run while building.
+At run time the text system reads the fonts installed on the user's machine (none is shipped; each is under its maker's
+terms there). CI only: `.github/workflows/ci.yml` runs GitHub's `actions/checkout`, `actions/cache` (both MIT) and the
+Rust toolchain on GitHub's runners.
 
 ## Data terms
 

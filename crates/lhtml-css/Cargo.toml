@@ -4,7 +4,8 @@ description = "plugin-xiu-html's CSS: syntax, selectors, the cascade, the UA sty
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# our code is 0BSD; src/ua.rs holds the WHATWG HTML Standard's style sheet text, which is BSD-3-Clause (LICENSE.md)
+license = "0BSD AND BSD-3-Clause"
 repository.workspace = true
 
 [dependencies]
