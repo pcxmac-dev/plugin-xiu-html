@@ -16,10 +16,14 @@
 //! - The stack the tree walks run on ([`on_engine_stack`], [`ENGINE_STACK_SIZE`]): styling
 //!   is iterative, but the box tree builder, layout and paint recurse once per level of the
 //!   box tree. The parser nests no deeper than `lhtml_parse::MAX_TREE_DEPTH` and the box
-//!   tree builder flattens past `lhtml_layout::MAX_BOX_DEPTH`; [`Engine::load`] and
-//!   [`Engine::set_viewport`] run those stages on a thread of their own with a stack sized
-//!   for that depth, so a deep page cannot overflow the embedder's thread (Xiu's, or the
-//!   CLI's), which would abort the whole process.
+//!   tree builder flattens past `lhtml_layout::MAX_BOX_DEPTH`; every call that styles, lays
+//!   out or paints ([`Engine::load`], [`Engine::set_viewport`], [`Loading::paint`] and
+//!   [`Loading::step`], [`Engine::set_element_data`], [`Engine::input`],
+//!   [`Engine::navigate`], [`Engine::close_menus`]) runs those stages on a thread of its own
+//!   with a stack sized for that depth, so a deep page cannot overflow the embedder's thread
+//!   (Xiu's, or the CLI's), which would abort the whole process.
+//! - The two-phase load ([`Engine::begin`], [`Loading`]) and the elements that replace
+//!   scripts ([`elements`]: lm-theme, lm-tabs, lm-api-cards, lm-icon, lm-side, lm-menu).
 //!
 //! # What it must not do
 //!

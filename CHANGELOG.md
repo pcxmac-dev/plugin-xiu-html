@@ -55,6 +55,22 @@ has a test that fails with the fix undone.
   and a 0.2 writer test. `validate` refuses a region whose role is not in `ROLES` (new, eleven roles), a name over
   `MAX_NAME_BYTES` (4 KiB) or names over `MAX_NAMES_BYTES` (16 MiB) together, as `ValidationError::BadRegion` (new);
   regions in a 0.1 list and region bounds out of range have tests now. The engine cuts names an author makes too long.
+- M8, M6 · ELEMENTS.md no longer overstates: each page-L row and the menu row says what is still missing, with
+  JS-SURFACE's references, and every implemented element is marked partial (lm-side is two strings, not side.js's
+  pick model; lm-icon's marks are stand-ins; lm-api-cards lacks most of a card's parts). The rows that claimed what no
+  code did ("Scrolling cancels the hold", focus on images) now describe what the code does.
+- m15 · What 0.2.0 changed for a caller that the lines above did not say: `RenderError::DocumentTooLarge` (a document
+  over 64 MiB); new public fields `StyleSheet::import_references`, `StyleSheet::image_references` and
+  `DisplayList::accessibility`; `LocalFileProvider::with_max_bytes` cannot raise the limit above 64 MiB;
+  `LocalFileProvider::new` refuses a root that is not a folder; an `@import` inside `@media` is ignored, as CSS says;
+  one sheet linked twice cascades twice (0.1 dropped the second); a file page refuses `..`, absolute and `file:`
+  references and such a `<base href>`, even when the result would stay inside the folder (Q5, proposed); the CLI takes
+  `std::path::absolute` of the page instead of canonicalizing it. 0.2.0 was built as one commit; this fix round is
+  in several.
+- m16, m17 · Stale text corrected (lhtml-layout's state, the engine's crate docs, DESIGN.md's open questions and its
+  two-phase heading, a test comment on the wrong test); LICENSE.md says which of the five new crates go into which
+  binary. The review's questions are answered with their recommended options, marked proposed in DESIGN.md ("T32
+  review: the answers taken").
 
 ## 0.1.0 (2026-12-03)
 

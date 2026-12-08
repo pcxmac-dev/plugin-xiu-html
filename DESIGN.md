@@ -25,8 +25,8 @@ Not here yet: the plug-in surface. The repository is a Terminal XIU plug-in by n
 declared needs, API tabs or residency yet; T31 defines them, and the engine's interfaces below are what they will
 wrap.
 
-Still open: how an app's HTML reaches Xiu (Liminal Net or HTTP: T31's note proposes it), image formats beyond PNG,
-and the rest of the baseline's §6.
+Still open: image formats beyond PNG and the rest of the baseline's §6. How an app's HTML reaches Xiu is taken as
+Liminal Net (below, "T31 choices taken by T32" and Q9 of the T32 review), *proposed, for the user's review*.
 
 ## The data flow
 
@@ -187,7 +187,26 @@ declares it.
   belong in appended spatial items in a subsequent format revision. Xiu resolves those
   offsets when drawing. This is the contract for the future scrolling implementation.
 
-## Loading in two phases
+## T32 review: the answers taken
+
+*Proposed, for the user's review.* The T32 review (planning `logs/2026-12-07/T32/review.md`, section 5) asked nine
+questions, each with a recommended option; the fix round took each recommended option, as listed in its `fix.md`:
+
+- Q1 · Windows confinement: each name opened below its parent's handle (`NtCreateFile` with a `RootDirectory`), in
+  one small unsafe module; `lhtml-resource` is `deny(unsafe_code)` with that module allowed ("Resources" below).
+- Q2 · lm-icon: named icons first (icons.js's names, `plug` for any other), then icons.js's data states with their
+  words; letters stay the logo's fallback. The marks are text stand-ins until the icon atlas (T25-E2).
+- Q3 · Fonts in WASM: the renderer node sends font bytes by fingerprint, as images (the choice above).
+- Q4 · A menu without `for` is not the page's context menu unless it says `global`.
+- Q5 · `..` in a file page's references stays refused even when the result would stay inside (said in the CHANGELOG).
+- Q6 · A budget of 256 MiB per load beside the 64 MiB per file ("Limits" below).
+- Q7 · Landing order: this fix round, a re-review, then landing; the parity gaps of lm-icon, lm-side, lm-api-cards and
+  the Internal API content go to T25-E2, and ELEMENTS.md marks those elements partial.
+- Q8 · The address grammar is the platform's: `#name` for the first tab, `#name/key` for the others, decoded before it
+  is split, no event for the tab already shown (`Engine::navigate` reads it back).
+- Q9 · An app's HTML reaches Xiu over Liminal Net.
+
+## Loading in two phases (proposal, for T31; built in 0.2.0)
 
 `Engine::begin` parses once. It applies the local-only policy before it returns any
 requests. A host with another policy uses `begin_with_policy`. Supply each outstanding
@@ -197,7 +216,9 @@ Sheet positions follow document and import order, independent of reply order.
 
 `Loading::requests` and `Step::More` are snapshots of outstanding requests, including
 ones already in flight. Supplying a stylesheet discovers its imports and image references
-relative to its own URL. Call `Loading::paint` at any point. On completion, `step` hands
+relative to its own URL. Call `Loading::paint` at any point; before `Loading::styles_ready` is true the page draws
+without the style sheets still to come (a browser waits for the head's sheets), so a host that does not want an
+unstyled flash paints after it (images may come later). `data:` URLs are decoded inside the load and never requested. On completion, `step` hands
 the session to the caller exactly once. The synchronous `load` drives this protocol
 with the caller's resolver, retaining the resolver's policy. The CLI decodes the image
 bytes held by that session when drawing the local document.

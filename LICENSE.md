@@ -86,8 +86,14 @@ rustix 1.1.6 for descriptor-relative opens. Cargo also locks linux-raw-sys 0.12.
 windows-sys 0.61.2 and windows-link 0.2.1 for the dependency graph across targets. Rustix and linux-raw-sys
 offer MIT, Apache-2.0 or Apache-2.0 WITH LLVM-exception. Errno, windows-sys and windows-link offer MIT or
 Apache-2.0. We select MIT for these five crates. Rustix also uses bitflags and, on applicable Unix targets,
-libc, already in the 0.1 graph. The Windows provider uses the Rust standard library. The demo HTML and its
-golden PNGs are original 0BSD fixtures.
+libc, already in the 0.1 graph. The Windows provider uses the Rust standard library and our own bindings to two
+system functions (ntdll's `NtCreateFile` and `RtlNtStatusToDosError`, kernel32's `DeviceIoControl`), no crate. The
+demo HTML and its golden PNGs are original 0BSD fixtures.
+
+Which of the five a binary compiles in, so Xiu's notices file takes the right ones: on Linux, rustix and
+linux-raw-sys (rustix's raw-syscall backend); on other Unix targets (libc-backed), rustix, errno and libc; on Windows
+and in the browser (WASM) build, none of them (windows-sys and windows-link are locked only as errno's dependencies on
+Windows, where nothing pulls errno in).
 
 ### 0.1.0 dependency inventory
 

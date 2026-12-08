@@ -25,9 +25,10 @@
 //!   `lhtml-text`'s [`TextSystem`](lhtml_text::TextSystem).
 //! - Paint: `lhtml-paint` turns fragments into the display list.
 //!
-//! # State of this crate (0.1.0)
+//! # State of this crate (0.2.0)
 //!
-//! Normal flow only, left to right. Tables, flex and grid containers are laid out as
+//! Normal flow only, left to right. 0.2.0 added the incremental relayout of a changed
+//! subtree (`layout_changed`, with the block measurements it reuses). Tables, flex and grid containers are laid out as
 //! blocks until their layouts come; there are no floats or positioning (their properties
 //! are not in the registry yet); an inline box holding a block becomes a block instead of
 //! being split around it; an `inline-block`'s baseline is its bottom margin edge; bidi
