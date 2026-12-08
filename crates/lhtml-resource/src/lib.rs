@@ -610,6 +610,12 @@ impl ResourceResolver for LocalFileProvider {
             });
         }
         // the file may have grown since its size was read
+        #[cfg(test)]
+        AFTER_SIZE_CHECK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(&path)
+            }
+        });
         let bytes = read_at_most(file, self.max_bytes)
             .map_err(|e| unavailable(e.to_string()))?
             .ok_or_else(|| ResourceError::TooLarge {
@@ -627,6 +633,16 @@ impl ResourceResolver for LocalFileProvider {
             bytes,
         })
     }
+}
+
+/// The tests' hook: called by [`LocalFileProvider`]'s fetch after the file's size was checked,
+/// before it is read, so a test can grow the file in between.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+type AfterSizeCheck = Box<dyn FnMut(&std::path::Path)>;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static AFTER_SIZE_CHECK: std::cell::RefCell<Option<AfterSizeCheck>> = std::cell::RefCell::new(None);
 }
 
 /// Reads at most `max` bytes: `None` when there are more.
@@ -1318,6 +1334,35 @@ mod tests {
             Some(b"0123456789".to_vec())
         );
         assert_eq!(read_at_most(&b"0123456789x"[..], 10).unwrap(), None);
+    }
+
+    /// T32 verification V3: the read itself stops at the limit. The file grows by twenty bytes
+    /// after fetch checked its size and before it reads: fetch reading without its limit
+    /// passed every other test.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_that_grows_after_its_size_was_checked_is_too_large() {
+        let scratch = Scratch::new("grow");
+        let (root, _) = scratch.root_and_outside();
+        std::fs::write(root.join("grow.css"), "p{x:1}").unwrap();
+        let files = LocalFileProvider::new(&root).unwrap().with_max_bytes(10);
+        let url = file_url(&root, "grow.css");
+        assert_eq!(fetch_file(&files, &url).unwrap().bytes, b"p{x:1}");
+        AFTER_SIZE_CHECK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|path: &std::path::Path| {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                file.write_all(b"q{y:2}q{y:2}q{y:2}xx").unwrap();
+            }))
+        });
+        let grown = fetch_file(&files, &url);
+        AFTER_SIZE_CHECK.with(|h| *h.borrow_mut() = None);
+        assert!(
+            matches!(grown, Err(ResourceError::TooLarge { limit: 10, .. })),
+            "{grown:?}"
+        );
+        // it did grow: the next fetch refuses it by its size
+        assert_eq!(std::fs::metadata(root.join("grow.css")).unwrap().len(), 26);
     }
 
     /// Outside the folder is denied by the path's text, before the disk is asked: a file that

@@ -125,7 +125,9 @@ fn typed_data_and_theme_change_paint_and_only_controls_are_focus_stops() {
     let theme = named(&s, "lm-theme");
     let mut properties = BTreeMap::new();
     properties.insert("--lm-surface".into(), ThemeValue::Color([11, 22, 33, 255]));
-    properties.insert("--zcaption".into(), ThemeValue::Text("a\"; color: red".into()));
+    // balanced: written unescaped, its quotes close and reopen a string, and `color: red`
+    // between them is a declaration of its own (T32 verification V3)
+    properties.insert("--zcaption".into(), ThemeValue::Text("a\"; color: red; --y: \"".into()));
     properties.insert("--note".into(), ThemeValue::Text("b; color: red".into()));
     engine.set_element_data(
         &mut s,
@@ -147,8 +149,7 @@ fn typed_data_and_theme_change_paint_and_only_controls_are_focus_stops() {
     for name in ["--lm-theme", "--lm-base", "--zcaption", "--note"] {
         assert!(custom.contains_key(name), "{name}");
     }
-    // the hostile text stays one string (the quoted one sorts last, so it cannot swallow the
-    // others if it broke out): no `color: red` got out onto the root
+    // the hostile text stays one string: no `color: red` got out onto the root
     let root = s.document().document_element().unwrap();
     let color = s.styles().get(root).unwrap().color;
     assert_eq!((color.r, color.g, color.b), (0, 0, 0));
