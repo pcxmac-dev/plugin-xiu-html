@@ -382,6 +382,16 @@ fn open_menus_close_on_scroll_resize_blur_and_request() {
     send(&mut engine, &mut s, Input::Blur);
     assert_eq!(s.open_menu(), None);
 
+    // a scroll the host made (keyboard, scroll bar, a link) closes it too (V5); the same
+    // offset again is no scroll
+    open(&mut engine, &mut s);
+    assert!(!engine.set_scroll(&mut s, 0., 0.));
+    assert_eq!(s.open_menu(), Some(menu));
+    assert!(engine.set_scroll(&mut s, 0., 40.));
+    assert_eq!(s.open_menu(), None);
+    assert!(find(&s, "Alpha", "menuitem").is_none());
+    engine.set_scroll(&mut s, 0., 0.);
+
     open(&mut engine, &mut s);
     engine.set_viewport(&mut s, Viewport::new(280., 300.));
     assert_eq!(s.open_menu(), None);
@@ -396,6 +406,9 @@ fn open_menus_close_on_scroll_resize_blur_and_request() {
     // change (the on-screen keyboard)
     send(&mut engine, &mut s, Input::TouchStart { x: 10., y: 10., ms: 0 });
     send(&mut engine, &mut s, Input::Hold { ms: 600 });
+    assert_eq!(s.open_menu(), Some(menu));
+    assert!(!engine.set_scroll(&mut s, 0., 10.));
+    assert!(!engine.set_scroll(&mut s, 0., 0.));
     assert_eq!(s.open_menu(), Some(menu));
     send(
         &mut engine,

@@ -252,6 +252,13 @@ pub(crate) struct Elements {
     name_bytes: usize,
 }
 
+impl Elements {
+    /// Whether a finger is down (a touch press not yet ended or cancelled).
+    pub(super) fn finger_down(&self) -> bool {
+        self.touch.is_some()
+    }
+}
+
 /// A region's name within the display list's limits: at most
 /// [`lhtml_display_list::MAX_NAME_BYTES`], cut at a character's boundary.
 fn region_name(name: &str) -> &str {

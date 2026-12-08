@@ -486,10 +486,14 @@ impl<T: TextSystem + Send> Engine<T> {
     }
 
     /// The host's scroll offset of the document, in CSS px (Xiu owns scrolling): an element's
-    /// popup is kept inside the part of the document on screen. Call it before the input that
-    /// follows a scroll; it does not paint.
-    pub fn set_scroll(&mut self, session: &mut DocumentSession, x: f32, y: f32) {
+    /// popup is kept inside the part of the document on screen. Call it after every scroll,
+    /// by wheel, keyboard, scroll bar or link, before the input that follows. A new offset
+    /// closes an open menu unless a finger is still down (menu.js:90 closes on any scroll),
+    /// and only then does it lay out and paint; true when a menu closed.
+    pub fn set_scroll(&mut self, session: &mut DocumentSession, x: f32, y: f32) -> bool {
+        let moved = session.elements.scroll != (x, y);
         session.elements.scroll = (x, y);
+        moved && !session.elements.finger_down() && self.close_menus(session)
     }
 
     /// Closes an open menu (menu.js's `close()`); false when none was open.
