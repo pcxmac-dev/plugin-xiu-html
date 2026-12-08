@@ -1,5 +1,6 @@
 //! Style sheets: their origin, their rules and the declaration blocks the cascade reads.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use lhtml_dom::QuirksMode;
@@ -94,6 +95,10 @@ pub enum CssRule {
     Unsupported(String),
 }
 
+/// The most distinct image references one sheet keeps: a sheet naming more draws the rest
+/// without them (a 64 MiB sheet could name three million).
+pub const MAX_IMAGE_REFERENCES: usize = 1024;
+
 /// A parsed style sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleSheet {
@@ -104,7 +109,8 @@ pub struct StyleSheet {
     pub rules: Vec<CssRule>,
     /// Original spellings, before URL normalization, for the host's resource policy.
     pub import_references: Vec<String>,
-    /// Image references in background and list-style declarations.
+    /// Image references in background and list-style declarations, each once, in the order
+    /// first named, at most [`MAX_IMAGE_REFERENCES`].
     pub image_references: Vec<String>,
     /// Properties the sheet uses that the registry does not have yet: what the next
     /// properties to add are chosen from, beside the tests (D13).
@@ -125,11 +131,17 @@ impl StyleSheet {
             dropped_rules: 0,
         };
         let parsed = parse_stylesheet(css);
-        sheet.rules = sheet.interpret(&parsed, quirks_mode, true);
+        sheet.rules = sheet.interpret(&parsed, quirks_mode, true, &mut HashSet::new());
         sheet
     }
 
-    fn interpret(&mut self, parsed: &[Rule], quirks_mode: QuirksMode, top_level: bool) -> Vec<CssRule> {
+    fn interpret(
+        &mut self,
+        parsed: &[Rule],
+        quirks_mode: QuirksMode,
+        top_level: bool,
+        seen: &mut HashSet<String>,
+    ) -> Vec<CssRule> {
         let mut out = Vec::new();
         for rule in parsed {
             match rule {
@@ -141,7 +153,7 @@ impl StyleSheet {
                                 declaration.name.to_ascii_lowercase().as_str(),
                                 "background" | "background-image" | "list-style" | "list-style-image"
                             ) {
-                                collect_images(&declaration.value, &mut self.image_references);
+                                collect_images(&declaration.value, &mut self.image_references, seen);
                             }
                         }
                         let block =
@@ -158,7 +170,7 @@ impl StyleSheet {
                     match (name.as_str(), &at.block) {
                         ("media", Some(block)) => {
                             let inner = rules(block, false);
-                            let rules = self.interpret(&inner, quirks_mode, false);
+                            let rules = self.interpret(&inner, quirks_mode, false, seen);
                             out.push(CssRule::Media {
                                 query: at.prelude.clone(),
                                 rules,
@@ -223,16 +235,22 @@ impl StyleSheet {
     }
 }
 
-fn collect_images(values: &[ComponentValue], out: &mut Vec<String>) {
+fn collect_images(values: &[ComponentValue], out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    fn add(url: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+        if out.len() < MAX_IMAGE_REFERENCES && !seen.contains(url) {
+            seen.insert(url.to_owned());
+            out.push(url.to_owned())
+        }
+    }
     for value in values {
         match value {
-            ComponentValue::Token(Token::Url(url)) => out.push(url.clone()),
+            ComponentValue::Token(Token::Url(url)) => add(url, out, seen),
             ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
                 if let Some(ComponentValue::Token(Token::String(url))) = args.iter().find(|v| !v.is_whitespace()) {
-                    out.push(url.clone());
+                    add(url, out, seen);
                 }
             }
-            ComponentValue::Function { args, .. } => collect_images(args, out),
+            ComponentValue::Function { args, .. } => collect_images(args, out, seen),
             _ => {}
         }
     }
@@ -264,6 +282,20 @@ mod tests {
         let mut narrow = Vec::new();
         sheet.effective_rules(&MediaContext::screen(400.0, 600.0), &mut narrow);
         assert_eq!(narrow.len(), 2);
+    }
+
+    /// Each image reference once, at most MAX_IMAGE_REFERENCES (T32 review B2: a sheet of
+    /// twenty thousand `url(a.png)` kept twenty thousand, discovered again for every link).
+    #[test]
+    fn image_references_are_kept_once_and_capped() {
+        let mut css = "p { background: url(a.png) } ".repeat(500);
+        css.push_str("@media (min-width: 1px) { q { background-image: url('a.png'), url(b.png) } }");
+        for i in 0..2 * MAX_IMAGE_REFERENCES {
+            css.push_str(&format!("i{i} {{ list-style: url(n{i}.png) }}"));
+        }
+        let sheet = StyleSheet::parse(&css, Origin::Author, None, QuirksMode::NoQuirks);
+        assert_eq!(sheet.image_references.len(), MAX_IMAGE_REFERENCES);
+        assert_eq!(sheet.image_references[..3], ["a.png", "b.png", "n0.png"]);
     }
 
     #[test]

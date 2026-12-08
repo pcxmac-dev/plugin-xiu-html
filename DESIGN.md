@@ -264,7 +264,11 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 - **CSS:** blocks and functions nest no deeper than 64 in parsed values (`lhtml_css::syntax::MAX_NESTING`; deeper
   ones are read to their end and kept empty), and one `var()` substitution makes no more than 65,536 values
   (`MAX_SUBSTITUTED_VALUES`), so custom properties that double each other cannot grow without end.
-- **Loading:** 256 style sheets, `@import`s 8 deep, 1,024 images and 64 MiB a file.
+- **Loading:** 256 style sheets, `@import`s 8 deep, 1,024 images for `img`s and 256 more named by style sheets
+  (each sheet keeps at most 1,024 distinct image references, and a sheet linked many times names them once), 64 MiB a
+  file or reply, and 256 MiB per load, the document and every reply together (`MAX_LOAD_BYTES`; *proposed (Q6 of the
+  T32 review), for the user's review*). The diagnostics list the first 1,000 things not used and count the rest.
+  Before these, one 460 KB sheet linked 200 times made 0.2.0's first build peak at 436 MiB (T32 review, B2).
 
 Each limit has a test past it (ten thousand nested `div`s, a hundred thousand nested `(`, thirty doubling custom
 properties). Still open: the CPU a page can cost (selector matching walks ancestors without the usual shortcuts, and

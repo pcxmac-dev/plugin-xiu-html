@@ -41,5 +41,5 @@ pub use cascade::{StyleMap, Stylist};
 pub use hints::{HtmlPresentationalHints, NoHints, PresentationalHints};
 pub use media::{ColorScheme, MediaContext};
 pub use properties::{ComputedValues, LonghandId, PropertyDeclaration, ShorthandId};
-pub use stylesheet::{Origin, StyleSheet};
+pub use stylesheet::{MAX_IMAGE_REFERENCES, Origin, StyleSheet};
 pub use values::{Color, MAX_FONT_SIZE, MAX_LENGTH, Rgba, clamp_length};

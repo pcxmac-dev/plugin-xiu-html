@@ -57,8 +57,18 @@ pub use lhtml_resource as resource;
 pub const MAX_STYLE_SHEETS: usize = 256;
 /// How deep `@import`s nest.
 pub const MAX_IMPORT_DEPTH: usize = 8;
-/// The most images one document loads.
+/// The most images one document's `img` elements load.
 pub const MAX_IMAGES: usize = 1024;
+/// The most distinct images one document's style sheets name that are fetched (nothing draws
+/// `background-image` yet; they have their own budget so they cannot spend the `img`s').
+pub const MAX_STYLE_IMAGES: usize = 256;
+/// The most bytes one load brings in, the document and every reply together (Q6 of the T32
+/// review, proposed): beside the 64 MiB per file, so 256 sheets and 1,024 images of 64 MiB
+/// each cannot add up to tens of gigabytes.
+pub const MAX_LOAD_BYTES: u64 = 256 * 1024 * 1024;
+/// The most things not used that [`Diagnostics::missing`] lists; the rest are counted in
+/// [`Diagnostics::missing_dropped`].
+pub const MAX_MISSING: usize = 1000;
 
 /// The stack the box tree builder, layout and paint run on ([`on_engine_stack`]).
 ///
@@ -171,7 +181,10 @@ pub struct Diagnostics {
     pub quirks_mode: String,
     pub style_sheets: usize,
     pub images: usize,
+    /// The first [`MAX_MISSING`] things not used.
     pub missing: Vec<Missing>,
+    /// How many more were not listed.
+    pub missing_dropped: usize,
     /// Properties the author's style sheets use that the registry does not have yet.
     pub unknown_properties: Vec<String>,
     /// The display list limits the last render reached (`lhtml_paint::LimitReached`): what
@@ -365,7 +378,7 @@ impl<T: TextSystem + Send> Engine<T> {
         &self,
         input: &DocumentInput,
         viewport: Viewport,
-        policy: &'p dyn resource::ResourcePolicy,
+        policy: &'p (dyn resource::ResourcePolicy + Sync),
     ) -> Result<Loading<'p>, RenderError> {
         if input.bytes.len() as u64 > resource::MAX_FILE_BYTES {
             return Err(RenderError::DocumentTooLarge);
@@ -426,7 +439,7 @@ impl<T: TextSystem + Send> Engine<T> {
                 diagnostics,
             },
         };
-        Ok(Loading::new(session, policy))
+        Ok(Loading::new(session, policy, input.bytes.len() as u64))
     }
 
     /// The incremental relayout hook: renders a loaded document for a new viewport without
@@ -567,6 +580,10 @@ pub fn render(
 }
 
 fn missing(diagnostics: &mut Diagnostics, url: impl Into<String>, reason: impl Into<String>) {
+    if diagnostics.missing.len() >= MAX_MISSING {
+        diagnostics.missing_dropped += 1;
+        return;
+    }
     let (url, reason) = (url.into(), reason.into());
     log::debug!("not used: {url}: {reason}");
     diagnostics.missing.push(Missing { url, reason });

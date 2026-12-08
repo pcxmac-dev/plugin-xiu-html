@@ -24,6 +24,15 @@ has a test that fails with the fix undone.
   refused instead of panicking in `fetch_relative` (m5); tests use fresh scratch folders (m21) and make their own
   junctions, so the reparse checks run on every Windows machine, not only where `LHTML_JUNCTION_ROOT` is set (M10);
   `LocalFileProvider::max_bytes()` is new.
+- B2 · Loading is bounded whatever the page: `StyleSheet::image_references` keeps each reference once, at most
+  `MAX_IMAGE_REFERENCES` (1,024); a sheet's images are discovered once, not once per `<link>` that applies it; an image
+  only a style sheet names keeps no target; style sheet images have their own budget, `MAX_STYLE_IMAGES` (256), so they
+  no longer spend the `img`s' 1,024 (m6); every reply counts against `MAX_LOAD_BYTES`, 256 MiB per load (Q6, m7,
+  proposed); `Diagnostics::missing` keeps the first `MAX_MISSING` (1,000) and `missing_dropped` counts the rest. Also: a
+  reply whose URL differs only by its fragment is accepted (m8); `data:` URLs are decoded inside `Loading` and never
+  reach the host (m9); `Loading::styles_ready()` tells a host when a paint would no longer be unstyled (m19);
+  `begin_with_policy` takes `&(dyn ResourcePolicy + Sync)`, so a load can move to a fetching thread (m18); an image
+  that cannot be sized says whether its format was known (m20).
 
 ## 0.1.0 (2026-12-03)
 
