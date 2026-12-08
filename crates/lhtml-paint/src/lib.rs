@@ -69,6 +69,15 @@ pub enum LimitReached {
 
 /// [`paint`], and the limits the page reached, each once, in the order reached.
 pub fn paint_noting(tree: &FragmentTree, text: &dyn TextSystem) -> (DisplayList, Vec<LimitReached>) {
+    paint_with_overlay(tree, text, None)
+}
+
+/// Draw a detached popup last, in the same font and image tables as the page.
+pub fn paint_with_overlay(
+    tree: &FragmentTree,
+    text: &dyn TextSystem,
+    overlay: Option<&BoxFragment>,
+) -> (DisplayList, Vec<LimitReached>) {
     let mut list = DisplayList::new(Size {
         width: px(tree.viewport.width),
         height: px(tree.viewport.height),
@@ -93,6 +102,9 @@ pub fn paint_noting(tree: &FragmentTree, text: &dyn TextSystem) -> (DisplayList,
         limits: Vec::new(),
     };
     painter.group(root, 0.0, 0.0);
+    if let Some(popup) = overlay {
+        painter.group(popup, 0., 0.);
+    }
     (painter.list, painter.limits)
 }
 

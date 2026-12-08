@@ -5,10 +5,7 @@ document's size out. Terminal XIU (Liminal Xiu) draws the display list with its 
 WASM, and the apps' pages are the engine's first inputs, beside WPT's box-model reftests. It is the HTML renderer
 plug-in of [O14](#plan), written as our own engine ([D13](#plan)) and on the 1.0 path since [D19](#plan).
 
-This is the scaffold, 0.1.0: every stage exists behind its interface and renders a simple page end to end (below),
-but none is complete. What each crate owns and must not do is in its crate documentation; how the pieces meet, and
-what is still a proposal, is in [DESIGN.md](DESIGN.md); where a crate from outside cannot express something CSS asks
-for, it goes in [GAPS.md](GAPS.md).
+Version 0.2.0 supports host-driven resource loading, partial paints and six Rust-owned login elements. The CLI can render the login demo locally. The element contracts and the parity checks for all 44 authored scripts are in [ELEMENTS.md](ELEMENTS.md). Engine interfaces and known limitations are in [DESIGN.md](DESIGN.md) and [GAPS.md](GAPS.md).
 
 This is pcxmac-dev/plugin-xiu-html ([D19](#plan)), a Terminal XIU plug-in: `plugin-xiu-*` is the login app's
 plug-in family. The engine's crates are named `lhtml-*`, and its command-line tool is `xiu-html`. It has no plug-in
@@ -16,7 +13,7 @@ surface yet (a node interface, declared needs, API tabs, residency): [T31](#plan
 
 ## Scope
 
-In, for 0.1.0 ([T32](#plan): "document + base URL + viewport + resource resolver in"):
+In, for 0.2.0 ([T32](#plan): "document + base URL + viewport + resource resolver in"):
 
 - HTML from 2.0 to the Living Standard through one WHATWG parser; the DOCTYPE picks quirks, limited-quirks or
   no-quirks mode ([D13](#plan)). Encoding sniffing (BOM, transport, the `<meta>` prescan, and "change the encoding"

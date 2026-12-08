@@ -31,6 +31,34 @@ use std::fmt;
 
 use url::Url;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod folder;
+
+/// Maximum bytes of a document or supplied subresource.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Resolve an authored reference before URL normalization can erase a parent segment
+/// or turn an absolute filesystem path into an apparently valid in-root file URL.
+pub fn resolve_reference(base: &Url, reference: &str) -> Result<Url, String> {
+    let reference = reference.trim();
+    let url = base.join(reference).map_err(|e| e.to_string())?;
+    if is_local_file_url(&url) || (base.scheme() == "file" && (url.scheme().len() == 1 || reference.starts_with('\\')))
+    {
+        let path = reference.split(['?', '#']).next().unwrap_or("");
+        let decoded = percent_decode(path);
+        let path = String::from_utf8_lossy(&decoded);
+        if path.starts_with(['/', '\\'])
+            || path.contains(['\\', '\n', '\r', '\t'])
+            || path.split('/').any(|part| part == ".." || part.contains(':'))
+        {
+            return Err(format!(
+                "{url}: denied: local references must be relative and inside the folder"
+            ));
+        }
+    }
+    Ok(url)
+}
+
 /// What a resource is for (a subset of the Fetch standard's request destinations).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Destination {
@@ -42,7 +70,7 @@ pub enum Destination {
 }
 
 /// A request for a resource.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceRequest {
     pub url: Url,
     pub destination: Destination,
@@ -307,13 +335,15 @@ pub struct LocalFileProvider {
     /// The same folder as a `file:` URL's path spells it (on Windows a drive path, without
     /// the `\\?\`): a request's path must start with it before the disk is touched.
     root_text: std::path::PathBuf,
+    #[cfg(unix)]
+    directory: std::sync::Arc<std::fs::File>,
     max_bytes: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LocalFileProvider {
     /// The default size limit: 64 MiB per file.
-    pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+    pub const DEFAULT_MAX_BYTES: u64 = MAX_FILE_BYTES;
 
     /// A provider for the files inside `root`, which must exist on one of this machine's
     /// drives (a folder on a network share is refused: what it holds is another machine's).
@@ -325,7 +355,15 @@ impl LocalFileProvider {
                 format!("{}: not a folder on this machine's drives", root.display()),
             )
         })?;
+        if !root.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "root must be a folder",
+            ));
+        }
         Ok(LocalFileProvider {
+            #[cfg(unix)]
+            directory: std::sync::Arc::new(std::fs::File::open(&root)?),
             root,
             root_text,
             max_bytes: Self::DEFAULT_MAX_BYTES,
@@ -333,13 +371,24 @@ impl LocalFileProvider {
     }
 
     pub fn with_max_bytes(mut self, max_bytes: u64) -> LocalFileProvider {
-        self.max_bytes = max_bytes;
+        self.max_bytes = max_bytes.min(MAX_FILE_BYTES);
         self
     }
 
     /// The folder, as the file system names it.
     pub fn root(&self) -> &std::path::Path {
         &self.root
+    }
+
+    /// Open an authored path relative to the provider's root. The resolver trait takes
+    /// already-resolved URLs. Use this entry point when the caller has a path string.
+    pub fn fetch_relative(&self, reference: &str, destination: Destination) -> Result<Resource, ResourceError> {
+        let base = Url::from_directory_path(&self.root_text).expect("provider root is absolute");
+        let url = resolve_reference(&base, reference).map_err(|reason| ResourceError::Denied {
+            url: base.clone(),
+            reason,
+        })?;
+        self.fetch(&ResourceRequest::new(url, destination))
     }
 
     /// The path a request names, checked by its text alone: a `file:` URL for this machine,
@@ -527,18 +576,15 @@ impl ResourceResolver for LocalFileProvider {
             url: url.clone(),
             reason,
         })?;
-        // then the disk, inside the folder only: the path resolved, links followed
-        let path = path.canonicalize().map_err(|e| match e.kind() {
+        let file = self.open_file(&path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => ResourceError::NotFound { url: url.clone() },
+            std::io::ErrorKind::PermissionDenied => ResourceError::Denied {
+                url: url.clone(),
+                reason: e.to_string(),
+            },
             _ => unavailable(e.to_string()),
         })?;
-        if !path.starts_with(&self.root) {
-            return Err(ResourceError::Denied {
-                url: url.clone(),
-                reason: "a link out of the folder this document may read".to_string(),
-            });
-        }
-        let metadata = std::fs::metadata(&path).map_err(|e| unavailable(e.to_string()))?;
+        let metadata = file.metadata().map_err(|e| unavailable(e.to_string()))?;
         if !metadata.is_file() {
             return Err(ResourceError::NotFound { url: url.clone() });
         }
@@ -548,7 +594,17 @@ impl ResourceResolver for LocalFileProvider {
                 limit: self.max_bytes,
             });
         }
-        let bytes = std::fs::read(&path).map_err(|e| unavailable(e.to_string()))?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(self.max_bytes + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| unavailable(e.to_string()))?;
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(ResourceError::TooLarge {
+                url: url.clone(),
+                limit: self.max_bytes,
+            });
+        }
         let media_type = path
             .extension()
             .and_then(|e| e.to_str())
@@ -817,6 +873,26 @@ mod tests {
         let inside = Url::from_file_path(root.join("Cargo.toml")).unwrap();
         let resource = fetch_file(&files, &inside).unwrap();
         assert!(String::from_utf8_lossy(&resource.bytes).contains("lhtml-resource"));
+        assert_eq!(
+            files.fetch_relative("Cargo.toml", Destination::Other).unwrap(),
+            resource
+        );
+        for reference in [
+            inside.as_str(),
+            "/Cargo.toml",
+            "src/../Cargo.toml",
+            "..%2fCargo.toml",
+            r"C:\site\x",
+            r"\\server\share\x",
+        ] {
+            assert!(
+                matches!(
+                    files.fetch_relative(reference, Destination::Other),
+                    Err(ResourceError::Denied { .. })
+                ),
+                "{reference}"
+            );
+        }
         let missing = Url::from_file_path(root.join("nothing-here.css")).unwrap();
         assert!(matches!(
             fetch_file(&files, &missing),
@@ -828,6 +904,58 @@ mod tests {
             Err(ResourceError::TooLarge { .. })
         ));
         assert_eq!(media_type_for_extension("PNG"), Some("image/png"));
+    }
+
+    #[test]
+    fn local_references_are_checked_before_normalization_on_every_host() {
+        let base = Url::parse("file:///site/index.html").unwrap();
+        for value in [
+            "dir/../x",
+            "%2e%2e/x",
+            "a%2f..%2fx",
+            "/site/x",
+            r"C:\site\x",
+            "C:/site/x",
+            r"\\.\pipe\x",
+            r"..\x",
+            "file:///site/x",
+            "%2fsite/x",
+        ] {
+            assert!(resolve_reference(&base, value).is_err(), "{value}");
+        }
+        assert_eq!(
+            resolve_reference(&base, "assets/a.png").unwrap().path(),
+            "/site/assets/a.png"
+        );
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn a_directory_link_cannot_escape_the_root() {
+        let root = std::env::temp_dir().join(format!("lhtml-link-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let link = root.join("linked");
+        let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_dir(outside, &link) {
+            std::fs::remove_dir(&root).unwrap();
+            if e.raw_os_error() == Some(1314) {
+                return;
+            } // No symlink privilege on this account
+            panic!("{e}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside, &link).unwrap();
+        let files = LocalFileProvider::new(&root).unwrap();
+        assert!(matches!(
+            fetch_file(&files, &Url::from_file_path(link.join("Cargo.toml")).unwrap()),
+            Err(ResourceError::Denied { .. })
+        ));
+        #[cfg(unix)]
+        std::fs::remove_file(&link).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     /// Outside the folder is denied by the path's text, before the disk is asked: a file that
@@ -861,6 +989,23 @@ mod tests {
     }
 
     /// The path checks, one case each, on the text alone.
+    #[cfg(windows)]
+    #[test]
+    fn junction_out_of_the_folder_is_refused() {
+        // CI creates this fixture with PowerShell. Tests never launch a process.
+        let Some(root) = std::env::var_os("LHTML_JUNCTION_ROOT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let files = LocalFileProvider::new(&root).unwrap();
+        let target = root.join("linked").join("Cargo.toml");
+        assert!(target.is_file());
+        assert!(matches!(
+            fetch_file(&files, &Url::from_file_path(target).unwrap()),
+            Err(ResourceError::Denied { .. })
+        ));
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_paths_are_checked_by_their_text() {

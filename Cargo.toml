@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # the newest floor in the locked graph: cosmic-text 0.19 needs 1.89, the same floor as Xiu's workspace (login/xiu);
 # CI's msrv job reads it from this line
@@ -27,17 +27,17 @@ repository = "https://github.com/pcxmac-dev/plugin-xiu-html"
 # Every dependency the engine is expected to need is named here once (O14, D13), so a later builder uses these and
 # adds none without saying why in the CHANGELOG. Each crate from outside sits behind an interface of ours.
 [workspace.dependencies]
-lhtml-dom = { path = "crates/lhtml-dom", version = "0.1.0" }
-lhtml-parse = { path = "crates/lhtml-parse", version = "0.1.0" }
-lhtml-css = { path = "crates/lhtml-css", version = "0.1.0" }
+lhtml-dom = { path = "crates/lhtml-dom", version = "0.2.0" }
+lhtml-parse = { path = "crates/lhtml-parse", version = "0.2.0" }
+lhtml-css = { path = "crates/lhtml-css", version = "0.2.0" }
 # the interface alone by default; the engine and the CLI turn on `cosmic`, the implementation over cosmic-text
-lhtml-text = { path = "crates/lhtml-text", version = "0.1.0", default-features = false }
-lhtml-image = { path = "crates/lhtml-image", version = "0.1.0" }
-lhtml-layout = { path = "crates/lhtml-layout", version = "0.1.0" }
-lhtml-display-list = { path = "crates/lhtml-display-list", version = "0.1.0" }
-lhtml-paint = { path = "crates/lhtml-paint", version = "0.1.0" }
-lhtml-resource = { path = "crates/lhtml-resource", version = "0.1.0" }
-lhtml-engine = { path = "crates/lhtml-engine", version = "0.1.0" }
+lhtml-text = { path = "crates/lhtml-text", version = "0.2.0", default-features = false }
+lhtml-image = { path = "crates/lhtml-image", version = "0.2.0" }
+lhtml-layout = { path = "crates/lhtml-layout", version = "0.2.0" }
+lhtml-display-list = { path = "crates/lhtml-display-list", version = "0.2.0" }
+lhtml-paint = { path = "crates/lhtml-paint", version = "0.2.0" }
+lhtml-resource = { path = "crates/lhtml-resource", version = "0.2.0" }
+lhtml-engine = { path = "crates/lhtml-engine", version = "0.2.0" }
 
 # URLs: the document's address and base URL, and every reference resolved against it (the WHATWG URL Standard)
 url = "2.5.8"
@@ -68,6 +68,8 @@ sha2 = { version = "0.10.9", default-features = false }
 # workspace has one png (0.18, above)
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 log = "0.4.28"
+# Descriptor-relative filesystem operations for the Unix local provider.
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [profile.release]
 lto = "thin"

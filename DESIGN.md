@@ -162,19 +162,43 @@ reach, and the renderer itself reaches nothing. The node is resident only while 
 needs. The plan's O14 names a GPU among them; with a display list the GPU work is Xiu's, so T31 should say which side
 declares it.
 
-## Loading in two phases (proposal, for T31)
+## T31 choices taken by T32
 
-`Engine::load` fetches each resource in turn, synchronously, through the resolver. An engine in a browser's WASM
-cannot fetch that way, and over Liminal Net every fetch would be a round trip in series. Before the interface is
-accepted, T31's note should take a two-phase load instead, with the synchronous `load` kept as a loop over it:
+*Proposed, for the user's review.*
 
-- `Engine::begin(&DocumentInput, Viewport) -> Loading` parses the document and returns what it found to fetch
-  (`Loading::requests() -> Vec<ResourceRequest>`: style sheets, images, each with its destination);
-- the host fetches them however it can (in parallel, asynchronously, from the browser's `fetch` or the asking node)
-  and hands each in (`Loading::supply(url, Result<Resource, ResourceError>)`), the policy still deciding first;
-- `Loading::step(&mut Engine) -> Step` continues: `Step::More(requests)` for what the supplied resources named
-  (`@import`s, a sheet's images), or `Step::Done(DocumentSession)`, and a render can be made at any step for a first
-  paint before everything has arrived.
+- Xiu owns the window, viewport, GPU device, texture lifetime and scene placement. The
+  renderer returns a display list. Xiu declares the GPU need and draws the list into
+  a texture. Moving the console can then reuse the document texture.
+- Native text uses glyphon with a fingerprint-confirmed local face. Use swash for
+  synthesis or axes glyphon cannot represent. In WASM, request Data font bytes by
+  fingerprint from the renderer node. Report fallback when the face is unavailable.
+- In process, use session image bytes. Across Liminal Net, request images and fonts
+  by SHA-256 and send the validated LHDL encoding. JSON remains the inspection format.
+  Xiu draws fills, borders, glyphs and textures, applies the clip and transform stacks,
+  and composites opacity groups offscreen.
+- App nodes supply document bytes and base URLs over Liminal Net. The local CLI supplies
+  file bytes directly. The caller retrieves resources and answers policy-approved requests.
+  The engine supports a partial paint while replies are outstanding. The synchronous
+  entry point drives the same state machine. A remote session lives while attached.
+- Reserve an 8 MiB stack in the browser embedder. Xiu owns scroll offsets by frame ID
+  and restores them across layout. Nested clips, fixed frames and bounded sticky offsets
+  belong in appended spatial items in a subsequent format revision. Xiu resolves those
+  offsets when drawing. This is the contract for the future scrolling implementation.
+
+## Loading in two phases
+
+`Engine::begin` parses once. It applies the local-only policy before it returns any
+requests. A host with another policy uses `begin_with_policy`. Supply each outstanding
+request by URL, or by its complete request when initiator or destination differs.
+Unsolicited, ambiguous and stale replies return false. Failed replies become diagnostics.
+Sheet positions follow document and import order, independent of reply order.
+
+`Loading::requests` and `Step::More` are snapshots of outstanding requests, including
+ones already in flight. Supplying a stylesheet discovers its imports and image references
+relative to its own URL. Call `Loading::paint` at any point. On completion, `step` hands
+the session to the caller exactly once. The synchronous `load` drives this protocol
+with the caller's resolver, retaining the resolver's policy. The CLI decodes the image
+bytes held by that session when drawing the local document.
 
 ## Scrolling, fixed and sticky boxes (proposal)
 
@@ -248,6 +272,13 @@ the parser searches its open elements at each start tag), which a time budget pe
 
 ## Incremental relayout
 
+In 0.2.0 an element update restyles its branch. A block container or atomic inline rebuilds its child boxes.
+Normal-flow layout reuses unaffected block fragments with the same containing block, remeasures changed content
+and re-places siblings using saved collapsed margins. Mixed inline contexts can require rebreaking an enclosing
+line. A theme or viewport change restyles the document. Focus alone repaints. Display list 0.2 appends accessible
+regions after the items, including node ID, bounds, role, name, focus, selection and expansion. A 0.1 list reads
+with an empty region table.
+
 `Engine::set_viewport` is the hook. In 0.1.0 it restyles (media queries may change), rebuilds the box tree, relays out
 and repaints; parsing and fetching are never repeated. What is kept grows behind the same call: styles when no media
 query changes its answer, the box tree when the styles stand, shaped text (it does not depend on the width), and
@@ -280,7 +311,7 @@ it touches the disk: no host; on Windows a drive path, never a network (`\\serve
 (`\\.\`) path, a device name (`CON`, `NUL`, `COM1`) or a stream (`name:stream`); no `..` (an encoded separator can
 bring one back); and the folder's own path as its start. Only then does it resolve the path and follow links, and a
 link out of the folder is refused too. A path outside the folder is refused whether or not it exists, so a page cannot
-probe for files. A link the user made inside the folder is followed wherever it points (the folder is theirs). The
+probe for files. In-root links may resolve to regular files. On Unix the provider opens checked components relative to directory handles with no-follow flags. On Windows it pins components while opening their children and inspects junction targets before following them. The byte limit applies during the read as well as to metadata. The
 provider is not in the browser build. `MemoryResolver` holds resources in memory, for tests and for pages bundled with
 an app. There is no network provider. The CLI reads a display list's images from a file through the same resolver as
 a page's, since such a list is as untrusted as a page.

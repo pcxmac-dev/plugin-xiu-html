@@ -92,6 +92,67 @@ pub struct BoxTree {
 }
 
 impl BoxTree {
+    /// Replace the children of a block container or atomic inline. These start a new
+    /// inline formatting context, so whitespace on either side is independent. Return
+    /// false if an outer display change requires rebuilding the enclosing context.
+    pub fn rebuild_contents(
+        &mut self,
+        doc: &Document,
+        styles: &StyleMap,
+        images: &dyn IntrinsicSizes,
+        node: NodeId,
+    ) -> bool {
+        let Some(style) = styles.get(node).cloned() else {
+            return false;
+        };
+        let Some(index) = self.boxes.iter().position(|b| b.node == Some(node)) else {
+            return false;
+        };
+        let owner = &self.boxes[index];
+        if !matches!(owner.kind, BoxKind::Block | BoxKind::InlineBlock)
+            || owner.style.display != style.display
+            || style.display == Display::Inline
+        {
+            return false;
+        }
+        let mut builder = Builder {
+            doc,
+            styles,
+            images,
+            boxes: std::mem::take(&mut self.boxes),
+            after_space: true,
+            depth: doc.ancestors(node).filter(|n| doc.is_element(*n)).count(),
+        };
+        let children = builder.children_of(node, &style);
+        let children = builder.wrap_inline_runs(children, &style);
+        builder.boxes[index].children = children;
+        builder.boxes[index].style = style;
+
+        // Compact the arena after replacement, moving unaffected boxes intact. Keeping
+        // abandoned text and child vectors here would grow the session on every click.
+        let mut live = vec![false; builder.boxes.len()];
+        let mut pending: Vec<_> = self.root.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            live[id.index()] = true;
+            pending.extend(&builder.boxes[id.index()].children);
+        }
+        let mut ids = vec![BoxId(0); live.len()];
+        for (i, b) in builder.boxes.into_iter().enumerate() {
+            if live[i] {
+                ids[i] = BoxId(self.boxes.len() as u32);
+                self.boxes.push(b);
+            }
+        }
+        for b in &mut self.boxes {
+            for id in &mut b.children {
+                *id = ids[id.index()];
+            }
+        }
+        self.root = self.root.map(|id| ids[id.index()]);
+        self.body = self.body.filter(|id| live[id.index()]).map(|id| ids[id.index()]);
+        true
+    }
+
     /// The root element's box (`None` when the root is `display: none` or missing).
     pub fn root(&self) -> Option<BoxId> {
         self.root

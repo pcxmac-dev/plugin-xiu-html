@@ -81,7 +81,17 @@ are fetched outside the repository or, if any file is ever vendored, listed here
 
 ## Dependencies (compiled in)
 
-None of these is in this repository: cargo fetches them (`Cargo.lock`). The lock file holds 122 entries: 11 are ours
+The 0.2.0 lock contains 127 packages, including the eleven workspace crates. The new Unix file opener uses
+rustix 1.1.6 for descriptor-relative opens. Cargo also locks linux-raw-sys 0.12.1, errno 0.3.15,
+windows-sys 0.61.2 and windows-link 0.2.1 for the dependency graph across targets. Rustix and linux-raw-sys
+offer MIT, Apache-2.0 or Apache-2.0 WITH LLVM-exception. Errno, windows-sys and windows-link offer MIT or
+Apache-2.0. We select MIT for these five crates. Rustix also uses bitflags and, on applicable Unix targets,
+libc, already in the 0.1 graph. The Windows provider uses the Rust standard library. The demo HTML and its
+golden PNGs are original 0BSD fixtures.
+
+### 0.1.0 dependency inventory
+
+None of these crates is vendored. The 0.1.0 lock held 122 entries: 11 are ours
 (the `lhtml-*` crates) and 111 third-party crates. 96 of the 111 are compiled into a binary: the engine
 (`lhtml-engine`) links 91 of them (counted over every platform it builds for), and the CLI five more (tiny-skia,
 tiny-skia-path, arrayref, arrayvec, strict-num: its CPU rasterizer for reftests). The other 15 only run on the machine

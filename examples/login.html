@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Login tools</title>
+<style>
+  :root { --lm-accent: #265942; --lm-surface: #e5eee5; }
+  body { margin: 20px; font-family: sans-serif; font-size: 13px;
+         background-color: #f6f4ec; color: #193529; }
+  header { background-color: #193529; color: white; padding: 12px; }
+  lm-theme { display: inline-block; margin-left: 8px; }
+  lm-icon { padding: 3px; background-color: #387657; }
+  lm-tabs { margin-top: 12px; }
+  lm-tab { margin-top: 5px; padding: 10px; background-color: white; }
+  lm-card-button { border-bottom: 1px solid white; }
+  lm-side { padding: 8px; border-left: 3px solid #387657; margin: 10px 0; }
+</style>
+<header>
+  <lm-icon letters="L" state="ready" aria-label="Login ready"></lm-icon>
+  <lm-theme name="Paper" aria-label="Current theme"></lm-theme>
+</header>
+<lm-tabs title="Login" name="login" selected="api">
+  <lm-tab value="account" label="Account">Signed in locally</lm-tab>
+  <lm-tab value="api" label="API">
+    <lm-api-cards aria-label="External APIs">
+      <lm-card title="Identity" docs="/docs/identity">Account and session lookup</lm-card>
+      <lm-card title="Vault">Sealed entries for the selected user</lm-card>
+    </lm-api-cards>
+  </lm-tab>
+</lm-tabs>
+<lm-side tool="API explorer" pick="Identity" aria-label="Selection details"></lm-side>
+<lm-menu title="Actions">
+  <lm-item value="inspect">Inspect selection</lm-item>
+  <lm-item value="copy-name">Copy name</lm-item>
+</lm-menu>
+</html>

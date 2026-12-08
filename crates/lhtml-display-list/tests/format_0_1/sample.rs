@@ -262,5 +262,6 @@ pub fn every_item() -> DisplayList {
         fonts,
         images,
         items,
+        accessibility: Vec::new(),
     }
 }

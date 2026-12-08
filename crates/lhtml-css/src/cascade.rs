@@ -107,6 +107,13 @@ impl Stylist {
 
     /// Computes the style of every element, parents before children.
     pub fn style_document(&self, doc: &Document) -> StyleMap {
+        let mut map = StyleMap::default();
+        self.style_subtree(doc, NodeId::DOCUMENT, &mut map);
+        map
+    }
+
+    /// Recompute a branch against its already-styled parent, including new descendants.
+    pub fn style_subtree(&self, doc: &Document, root: NodeId, map: &mut StyleMap) {
         let quirks_mode = doc.quirks_mode();
         let mut sheets: Vec<(&StyleSheet, Origin)> = vec![(ua_stylesheet(), Origin::UserAgent)];
         if quirks_mode == QuirksMode::Quirks {
@@ -133,13 +140,14 @@ impl Stylist {
             media: self.media,
             matching: MatchingContext { quirks_mode },
         };
-        let mut map = StyleMap {
-            styles: vec![None; doc.len()],
-        };
+        map.styles.resize(doc.len(), None);
         let initial = Arc::new(ComputedValues::initial());
-        let mut root_font_size = MEDIUM_FONT_SIZE;
+        let mut root_font_size = doc
+            .document_element()
+            .and_then(|n| map.get(n))
+            .map_or(MEDIUM_FONT_SIZE, |s| s.font_size);
         // tree order from the document node: each element after its parent
-        for node in doc.descendants(NodeId::DOCUMENT) {
+        for node in std::iter::once(root).chain(doc.descendants(root)) {
             if !doc.is_element(node) {
                 continue;
             }
@@ -153,7 +161,6 @@ impl Stylist {
             }
             map.styles[node.index()] = Some(Arc::new(style));
         }
-        map
     }
 }
 

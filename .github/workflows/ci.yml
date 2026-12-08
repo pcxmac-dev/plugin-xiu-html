@@ -30,6 +30,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --locked
+      - name: Prepare an out-of-root Windows junction for the file provider test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'lhtml-junction-root')
+          New-Item -ItemType Junction -Path (Join-Path $fixture.FullName 'linked') -Target $env:GITHUB_WORKSPACE
+          "LHTML_JUNCTION_ROOT=$($fixture.FullName)" >> $env:GITHUB_ENV
       - run: cargo test --workspace --locked
       # the CLI turns `cosmic` on for the whole workspace, so the code without it (the fixed font alone, the
       # engine's fixed-font render) is built and tested on its own

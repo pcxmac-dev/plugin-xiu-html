@@ -31,7 +31,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+pub mod elements;
+mod loading;
+pub use loading::{Loading, Step};
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use lhtml_css::media::{ColorScheme, MediaContext};
@@ -189,11 +193,13 @@ pub struct Rendered {
 pub enum RenderError {
     /// Not HTML (XML documents and images as documents are not handled yet).
     UnsupportedMediaType(String),
+    DocumentTooLarge,
 }
 
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            RenderError::DocumentTooLarge => f.write_str("document exceeds 64 MiB"),
             RenderError::UnsupportedMediaType(t) => write!(f, "cannot render a {t} document"),
         }
     }
@@ -221,6 +227,8 @@ impl IntrinsicSizes for Images {
 /// A loaded document, kept between renders.
 #[derive(Clone, Debug)]
 pub struct DocumentSession {
+    elements: elements::Elements,
+    measurements: lhtml_layout::BlockMeasurements,
     document: Document,
     sheets: Vec<SheetEntry>,
     images: Images,
@@ -337,6 +345,31 @@ impl<T: TextSystem + Send> Engine<T> {
         viewport: Viewport,
         resolver: &dyn ResourceResolver,
     ) -> Result<DocumentSession, RenderError> {
+        let mut loading = self.begin_with_policy(input, viewport, &loading::ResolverPolicy)?;
+        loop {
+            for request in loading.requests() {
+                loading.supply_request(&request, resolver.fetch(&request));
+            }
+            if let Step::Done(session) = loading.step(self) {
+                return Ok(*session);
+            }
+        }
+    }
+
+    /// Starts a load with the default, local-only policy. No retrieval takes place here.
+    pub fn begin(&self, input: &DocumentInput, viewport: Viewport) -> Result<Loading<'static>, RenderError> {
+        self.begin_with_policy(input, viewport, &resource::LocalOnly)
+    }
+
+    pub fn begin_with_policy<'p>(
+        &self,
+        input: &DocumentInput,
+        viewport: Viewport,
+        policy: &'p dyn resource::ResourcePolicy,
+    ) -> Result<Loading<'p>, RenderError> {
+        if input.bytes.len() as u64 > resource::MAX_FILE_BYTES {
+            return Err(RenderError::DocumentTooLarge);
+        }
         let essence = input
             .media_type
             .split(';')
@@ -353,29 +386,30 @@ impl<T: TextSystem + Send> Engine<T> {
             input.base_url.clone(),
             &ParseOptions::default(),
         );
-        let document = parsed.document;
+        let mut document = parsed.document;
         let mut diagnostics = Diagnostics {
             parse_errors: parsed.errors.len() + parsed.errors_dropped,
             encoding: parsed.encoding.name().to_string(),
             quirks_mode: format!("{:?}", document.quirks_mode()),
             ..Diagnostics::default()
         };
-        let sheets = load_style_sheets(&document, resolver, &mut diagnostics);
-        let (images, image_resources) = load_images(&document, resolver, &mut diagnostics);
-        diagnostics.style_sheets = sheets.len();
-        diagnostics.images = images.0.len();
-        for entry in &sheets {
-            for property in &entry.sheet.unknown_properties {
-                if !diagnostics.unknown_properties.contains(property) {
-                    diagnostics.unknown_properties.push(property.clone());
-                }
-            }
+        if let Some(href) = document
+            .descendants(NodeId::DOCUMENT)
+            .filter(|&n| document.is_html_element(n, "base"))
+            .find_map(|n| document.attr(n, "href"))
+            && let Err(reason) = resource::resolve_reference(document.url(), href)
+        {
+            missing(&mut diagnostics, href, reason);
+            document.set_base_url(input.base_url.clone());
         }
-        let mut session = DocumentSession {
+        let elements = elements::Elements::discover(&mut document);
+        let session = DocumentSession {
+            elements,
+            measurements: Default::default(),
             document,
-            sheets,
-            images,
-            image_resources,
+            sheets: Vec::new(),
+            images: Images::default(),
+            image_resources: HashMap::new(),
             viewport,
             styles: StyleMap::default(),
             boxes: BoxTree::default(),
@@ -392,8 +426,7 @@ impl<T: TextSystem + Send> Engine<T> {
                 diagnostics,
             },
         };
-        on_engine_stack(|| self.restyle_and_render(&mut session));
-        Ok(session)
+        Ok(Loading::new(session, policy))
     }
 
     /// The incremental relayout hook: renders a loaded document for a new viewport without
@@ -409,19 +442,110 @@ impl<T: TextSystem + Send> Engine<T> {
     }
 
     fn restyle_and_render(&mut self, session: &mut DocumentSession) {
+        self.update_layout(session, &[]);
+    }
+
+    /// Apply a typed host update. Theme variables are document-wide. Other controls
+    /// invalidate their own branch and re-place subsequent blocks in normal flow.
+    pub fn set_element_data(
+        &mut self,
+        session: &mut DocumentSession,
+        node: NodeId,
+        data: elements::ElementData,
+    ) -> bool {
+        let theme = matches!(data, elements::ElementData::Theme(_));
+        if !session.elements.set(&mut session.document, node, data) {
+            return false;
+        }
+        on_engine_stack(|| self.update_layout(session, if theme { &[] } else { std::slice::from_ref(&node) }));
+        true
+    }
+
+    /// Route a document-space input event. Host actions run on the caller's thread.
+    pub fn input(
+        &mut self,
+        session: &mut DocumentSession,
+        event: elements::Input,
+        mut host: impl FnMut(elements::HostEvent),
+    ) {
+        let focus = session.elements.focus;
+        let change = session.elements.input(
+            &mut session.document,
+            &session.rendered.display_list.accessibility,
+            event,
+        );
+        if !change.dirty.is_empty() {
+            on_engine_stack(|| self.update_layout(session, &change.dirty));
+        } else if session.elements.focus != focus {
+            on_engine_stack(|| self.paint_session(session));
+        }
+        if let Some(event) = change.event {
+            host(event)
+        }
+    }
+
+    fn update_layout(&mut self, session: &mut DocumentSession, changed: &[NodeId]) {
         let media = session.viewport.media();
         let mut stylist = Stylist::new(media);
+        if !session.elements.is_empty() {
+            stylist.add_stylesheet(Arc::new(StyleSheet::parse(
+                elements::UA,
+                Origin::UserAgent,
+                None,
+                session.document.quirks_mode(),
+            )));
+        }
         for entry in session.sheets.iter().filter(|e| applies(e, &media)) {
             stylist.add_stylesheet(entry.sheet.clone());
         }
-        session.styles = stylist.style_document(&session.document);
-        session.boxes = build_box_tree(&session.document, &session.styles, &session.images);
+        if !session.elements.theme_css.is_empty() {
+            stylist.add_stylesheet(Arc::new(StyleSheet::parse(
+                &session.elements.theme_css,
+                Origin::Author,
+                None,
+                session.document.quirks_mode(),
+            )));
+        }
+        let mut dirty = std::collections::HashSet::new();
+        if changed.is_empty() {
+            session.styles = stylist.style_document(&session.document);
+        } else {
+            for &n in changed {
+                stylist.style_subtree(&session.document, n, &mut session.styles);
+                dirty.insert(n);
+                dirty.extend(session.document.ancestors(n));
+                dirty.extend(session.document.descendants(n));
+            }
+        }
+        if changed.is_empty()
+            || !changed.iter().all(|&node| {
+                session
+                    .boxes
+                    .rebuild_contents(&session.document, &session.styles, &session.images, node)
+            })
+        {
+            session.boxes = build_box_tree(&session.document, &session.styles, &session.images);
+        }
         let viewport = lhtml_layout::Viewport {
             width: session.viewport.width,
             height: session.viewport.height,
         };
-        session.fragments = layout(&session.boxes, viewport, &mut self.text);
-        let (display_list, limits) = lhtml_paint::paint_noting(&session.fragments, &self.text);
+        session.fragments = if session.elements.is_empty() {
+            layout(&session.boxes, viewport, &mut self.text)
+        } else {
+            lhtml_layout::layout_changed(
+                &session.boxes,
+                viewport,
+                &mut self.text,
+                &mut session.measurements,
+                (!changed.is_empty()).then_some((&mut session.fragments, &dirty)),
+            )
+        };
+        self.paint_session(session);
+    }
+
+    fn paint_session(&mut self, session: &mut DocumentSession) {
+        let (display_list, limits) = elements::paint(&mut session.elements, &mut session.fragments, &self.text);
         session.rendered.diagnostics.limits = limits.iter().map(|l| format!("{l:?}")).collect();
         session.rendered.document_size = display_list.size;
         session.rendered.display_list = display_list;
@@ -462,195 +586,6 @@ fn encoding_from_bom(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
     encoding_rs::Encoding::for_bom(bytes).map(|(encoding, _)| encoding)
 }
 
-/// The document's style sheets in tree order (`<style>`, `<link rel=stylesheet>`), each
-/// after the sheets it `@import`s.
-fn load_style_sheets(
-    doc: &Document,
-    resolver: &dyn ResourceResolver,
-    diagnostics: &mut Diagnostics,
-) -> Vec<SheetEntry> {
-    let mut sheets = Vec::new();
-    let mut seen = HashSet::new();
-    let quirks = doc.quirks_mode();
-    for node in doc.descendants(NodeId::DOCUMENT) {
-        let media = doc.attr(node, "media").map(parse_component_values);
-        if doc.is_html_element(node, "style") {
-            let kind = doc.attr(node, "type").unwrap_or("text/css").trim().to_ascii_lowercase();
-            if !(kind.is_empty() || kind == "text/css") {
-                continue;
-            }
-            let sheet = StyleSheet::parse(
-                &doc.text_content(node),
-                Origin::Author,
-                Some(doc.base_url().clone()),
-                quirks,
-            );
-            add_sheet(sheet, media, 0, doc, resolver, &mut seen, &mut sheets, diagnostics);
-        } else if doc.is_html_element(node, "link") {
-            let rel = doc.attr(node, "rel").unwrap_or("").to_ascii_lowercase();
-            let rel: Vec<&str> = rel.split_ascii_whitespace().collect();
-            if !rel.contains(&"stylesheet") || rel.contains(&"alternate") {
-                continue;
-            }
-            let Some(href) = doc.attr(node, "href") else {
-                continue;
-            };
-            let Ok(url) = doc.base_url().join(href.trim()) else {
-                missing(diagnostics, href, "not a URL");
-                continue;
-            };
-            if let Some(sheet) = fetch_sheet(&url, doc.url(), resolver, quirks, &mut seen, diagnostics) {
-                add_sheet(sheet, media, 0, doc, resolver, &mut seen, &mut sheets, diagnostics);
-            }
-        }
-    }
-    sheets
-}
-
-fn fetch_sheet(
-    url: &Url,
-    initiator: &Url,
-    resolver: &dyn ResourceResolver,
-    quirks: lhtml_dom::QuirksMode,
-    seen: &mut HashSet<String>,
-    diagnostics: &mut Diagnostics,
-) -> Option<StyleSheet> {
-    if !seen.insert(url.to_string()) {
-        // fetched already: an @import cycle, or the same sheet twice
-        return None;
-    }
-    let request = ResourceRequest {
-        url: url.clone(),
-        destination: Destination::Style,
-        initiator: Some(initiator.clone()),
-    };
-    match resolver.fetch(&request) {
-        Ok(resource) => Some(StyleSheet::parse(
-            &css_text(&resource.bytes),
-            Origin::Author,
-            Some(url.clone()),
-            quirks,
-        )),
-        Err(e) => {
-            missing(diagnostics, url.as_str(), e.to_string());
-            None
-        }
-    }
-}
-
-/// Adds a sheet after the sheets it imports.
-#[allow(clippy::too_many_arguments)]
-fn add_sheet(
-    sheet: StyleSheet,
-    media: Option<Vec<ComponentValue>>,
-    depth: usize,
-    doc: &Document,
-    resolver: &dyn ResourceResolver,
-    seen: &mut HashSet<String>,
-    sheets: &mut Vec<SheetEntry>,
-    diagnostics: &mut Diagnostics,
-) {
-    let base = sheet.base_url.clone().unwrap_or_else(|| doc.base_url().clone());
-    for import in sheet.imports() {
-        if sheets.len() >= MAX_STYLE_SHEETS || depth >= MAX_IMPORT_DEPTH {
-            missing(
-                diagnostics,
-                import,
-                "too many style sheets, or @imports nested too deep",
-            );
-            continue;
-        }
-        let Ok(url) = base.join(import) else {
-            missing(diagnostics, import, "not a URL");
-            continue;
-        };
-        if let Some(imported) = fetch_sheet(&url, &base, resolver, doc.quirks_mode(), seen, diagnostics) {
-            add_sheet(
-                imported,
-                media.clone(),
-                depth + 1,
-                doc,
-                resolver,
-                seen,
-                sheets,
-                diagnostics,
-            );
-        }
-    }
-    if sheets.len() < MAX_STYLE_SHEETS {
-        sheets.push(SheetEntry {
-            sheet: Arc::new(sheet),
-            media,
-        });
-    }
-}
-
-/// The `img` elements' images: fetched, sniffed and sized (decoding is the drawer's).
-fn load_images(
-    doc: &Document,
-    resolver: &dyn ResourceResolver,
-    diagnostics: &mut Diagnostics,
-) -> (Images, HashMap<String, Resource>) {
-    let mut images = Images::default();
-    let mut resources: HashMap<String, Resource> = HashMap::new();
-    for node in doc.descendants(NodeId::DOCUMENT) {
-        if !doc.is_html_element(node, "img") {
-            continue;
-        }
-        let Some(src) = doc.attr(node, "src").map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let Ok(url) = doc.base_url().join(src) else {
-            missing(diagnostics, src, "not a URL");
-            continue;
-        };
-        let key = url.to_string();
-        if !resources.contains_key(&key) {
-            if resources.len() >= MAX_IMAGES {
-                missing(diagnostics, key, "too many images");
-                continue;
-            }
-            let request = ResourceRequest {
-                url: url.clone(),
-                destination: Destination::Image,
-                initiator: Some(doc.url().clone()),
-            };
-            match resolver.fetch(&request) {
-                Ok(resource) => {
-                    resources.insert(key.clone(), resource);
-                }
-                Err(e) => {
-                    missing(diagnostics, key, e.to_string());
-                    continue;
-                }
-            }
-        }
-        let resource = &resources[&key];
-        let format = sniff(&resource.bytes);
-        let Some(size) = intrinsic_size(&resource.bytes) else {
-            let why = match format {
-                Some(f) => format!("{}: its size is not read yet", f.media_type()),
-                None => "not an image format recognised".to_string(),
-            };
-            missing(diagnostics, key, why);
-            continue;
-        };
-        images.0.insert(
-            node,
-            ImageInfo {
-                url: key,
-                media_type: format
-                    .map(|f: ImageFormat| f.media_type().to_string())
-                    .or_else(|| resource.media_type.clone()),
-                width: size.width as f32,
-                height: size.height as f32,
-                fingerprint: Some(lhtml_display_list::Fingerprint::of(&resource.bytes).0),
-            },
-        );
-    }
-    (images, resources)
-}
-
 #[cfg(test)]
 mod tests {
     use lhtml_display_list::DisplayItem;
@@ -688,6 +623,100 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn partial_paints_and_out_of_order_replies_preserve_the_cascade() {
+        let mut engine = Engine::with_fixed_font();
+        let input = DocumentInput::html(
+            "<!doctype html><link rel=stylesheet href=css/main.css>\
+            <link rel=stylesheet href=last.css><img src=missing.png><img src=https://invalid.example/a>\
+            <div style='height:12px'>first paint</div>",
+            url("index.html"),
+        );
+        let mut loading = engine.begin(&input, Viewport::new(200., 80.)).unwrap();
+        let mut site = site();
+        site.insert(
+            &url("css/main.css"),
+            None,
+            "@import 'theme.css'; div { background: red url('paper.gif') }",
+        );
+        site.insert(&url("last.css"), None, "div {background-color:blue}");
+        site.insert(&url("css/theme.css"), None, "div {background-color:green}");
+        site.insert(&url("css/paper.gif"), None, b"GIF89a\x03\x00\x02\x00");
+        let paint = loading.paint(&mut engine).unwrap();
+        assert!(
+            paint
+                .display_list
+                .items
+                .iter()
+                .any(|i| matches!(i, DisplayItem::Text(_)))
+        );
+        assert!(paint.diagnostics.missing[0].reason.contains("denied"));
+        let initial = loading.requests();
+        assert_eq!(initial.len(), 3);
+        for request in initial.iter().rev() {
+            assert!(loading.supply(&request.url, site.fetch(request)));
+        }
+        let Step::More(next) = loading.step(&mut engine) else {
+            panic!("missing sheet dependencies")
+        };
+        assert_eq!(
+            next.iter().map(|r| r.url.path()).collect::<Vec<_>>(),
+            ["/site/css/theme.css", "/site/css/paper.gif"]
+        );
+        assert_eq!(
+            colours(&loading.paint(&mut engine).unwrap().display_list),
+            [(0, 0, 255)]
+        );
+        for request in next {
+            assert!(loading.supply(&request.url, site.fetch(&request)));
+        }
+        let Step::Done(session) = loading.step(&mut engine) else {
+            panic!("still waiting")
+        };
+        assert_eq!(session.rendered().diagnostics.style_sheets, 3);
+        assert_eq!(session.rendered().diagnostics.missing.len(), 2);
+        assert!(session.image(url("css/paper.gif").as_str()).is_some());
+        assert_eq!(colours(&session.rendered().display_list), [(0, 0, 255)]);
+    }
+
+    #[test]
+    fn imported_resources_obey_the_host_policy_before_discovery() {
+        struct StylesOnly;
+        impl resource::ResourcePolicy for StylesOnly {
+            fn decide(&self, r: &ResourceRequest) -> resource::Decision {
+                if r.destination == Destination::Style {
+                    resource::Decision::Allow
+                } else {
+                    resource::Decision::Deny("images off".into())
+                }
+            }
+        }
+        let mut engine = Engine::with_fixed_font();
+        let mut site = MemoryResolver::new();
+        site.insert(
+            &url("main.css"),
+            None,
+            "@import 'main.css'; body{background-image:url(blocked.png)}",
+        );
+        let input = DocumentInput::html("<link rel=stylesheet href=main.css>", url("index.html"));
+        let mut load = engine
+            .begin_with_policy(&input, Viewport::new(20., 20.), &StylesOnly)
+            .unwrap();
+        let requests = load.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert!(load.supply(&request.url, site.fetch(request)));
+        assert!(!load.supply(&request.url, site.fetch(request)));
+        assert!(load.requests().is_empty());
+        let Step::Done(session) = load.step(&mut engine) else {
+            panic!("an import cycle or a denied image was requested")
+        };
+        assert_eq!(session.rendered().diagnostics.style_sheets, 1);
+        assert_eq!(session.rendered().diagnostics.missing.len(), 1);
+        assert!(session.rendered().diagnostics.missing[0].reason.contains("images off"));
+        assert!(matches!(load.step(&mut engine), Step::Finished));
     }
 
     #[test]

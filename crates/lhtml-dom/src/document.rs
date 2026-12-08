@@ -86,6 +86,10 @@ impl Document {
         self.nodes.len() == 1
     }
 
+    pub fn node_id(&self, index: usize) -> Option<NodeId> {
+        (index < self.nodes.len()).then(|| NodeId::from_index(index))
+    }
+
     // ---- reading nodes ----
 
     /// The node with this id. Ids come from this document, so a foreign id is a bug and
@@ -139,6 +143,13 @@ impl Document {
         match &self.nodes[id.index()].data {
             NodeData::Text(text) => Some(text),
             _ => None,
+        }
+    }
+
+    /// Update generated text in place so repeated UI changes keep the same node ID.
+    pub fn set_text(&mut self, id: NodeId, value: String) {
+        if let NodeData::Text(s) = &mut self.nodes[id.index()].data {
+            *s = value;
         }
     }
 

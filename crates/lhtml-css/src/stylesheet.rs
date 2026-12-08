@@ -102,6 +102,10 @@ pub struct StyleSheet {
     /// document's for a `<style>` element).
     pub base_url: Option<Url>,
     pub rules: Vec<CssRule>,
+    /// Original spellings, before URL normalization, for the host's resource policy.
+    pub import_references: Vec<String>,
+    /// Image references in background and list-style declarations.
+    pub image_references: Vec<String>,
     /// Properties the sheet uses that the registry does not have yet: what the next
     /// properties to add are chosen from, beside the tests (D13).
     pub unknown_properties: Vec<String>,
@@ -115,25 +119,33 @@ impl StyleSheet {
             origin,
             base_url,
             rules: Vec::new(),
+            import_references: Vec::new(),
+            image_references: Vec::new(),
             unknown_properties: Vec::new(),
             dropped_rules: 0,
         };
         let parsed = parse_stylesheet(css);
-        sheet.rules = sheet.interpret(&parsed, quirks_mode);
+        sheet.rules = sheet.interpret(&parsed, quirks_mode, true);
         sheet
     }
 
-    fn interpret(&mut self, parsed: &[Rule], quirks_mode: QuirksMode) -> Vec<CssRule> {
+    fn interpret(&mut self, parsed: &[Rule], quirks_mode: QuirksMode, top_level: bool) -> Vec<CssRule> {
         let mut out = Vec::new();
         for rule in parsed {
             match rule {
                 Rule::Qualified(rule) => match parse_selector_list(&rule.prelude) {
                     Ok(selectors) => {
-                        let block = DeclarationBlock::from_declarations(
-                            &declarations(&rule.block),
-                            quirks_mode,
-                            &mut self.unknown_properties,
-                        );
+                        let parsed = declarations(&rule.block);
+                        for declaration in &parsed {
+                            if matches!(
+                                declaration.name.to_ascii_lowercase().as_str(),
+                                "background" | "background-image" | "list-style" | "list-style-image"
+                            ) {
+                                collect_images(&declaration.value, &mut self.image_references);
+                            }
+                        }
+                        let block =
+                            DeclarationBlock::from_declarations(&parsed, quirks_mode, &mut self.unknown_properties);
                         out.push(CssRule::Style(StyleRule {
                             selectors,
                             block: Arc::new(block),
@@ -146,13 +158,13 @@ impl StyleSheet {
                     match (name.as_str(), &at.block) {
                         ("media", Some(block)) => {
                             let inner = rules(block, false);
-                            let rules = self.interpret(&inner, quirks_mode);
+                            let rules = self.interpret(&inner, quirks_mode, false);
                             out.push(CssRule::Media {
                                 query: at.prelude.clone(),
                                 rules,
                             });
                         }
-                        ("import", None) => {
+                        ("import", None) if top_level => {
                             let url = at.prelude.iter().find_map(|v| match v {
                                 ComponentValue::Token(Token::Url(u) | Token::String(u)) => Some(u.clone()),
                                 ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
@@ -164,6 +176,7 @@ impl StyleSheet {
                                 _ => None,
                             });
                             if let Some(url) = url {
+                                self.import_references.push(url.clone());
                                 let resolved = self
                                     .base_url
                                     .as_ref()
@@ -207,6 +220,21 @@ impl StyleSheet {
                 _ => None,
             })
             .collect()
+    }
+}
+
+fn collect_images(values: &[ComponentValue], out: &mut Vec<String>) {
+    for value in values {
+        match value {
+            ComponentValue::Token(Token::Url(url)) => out.push(url.clone()),
+            ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
+                if let Some(ComponentValue::Token(Token::String(url))) = args.iter().find(|v| !v.is_whitespace()) {
+                    out.push(url.clone());
+                }
+            }
+            ComponentValue::Function { args, .. } => collect_images(args, out),
+            _ => {}
+        }
     }
 }
 

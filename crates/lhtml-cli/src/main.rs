@@ -105,15 +105,19 @@ fn write_out(output: Option<&Path>, bytes: &[u8]) -> Result<(), CliError> {
 }
 
 /// Rasterizes a list, its images read inside `root`, and writes the PNG.
-fn raster_to_png(list: &DisplayList, args: &Args, root: &Path, text: &mut dyn Glyphs) -> Result<(), CliError> {
+fn raster_to_png(
+    list: &DisplayList,
+    args: &Args,
+    text: &mut dyn Glyphs,
+    images: &mut dyn FnMut(&lhtml_display_list::ImageDescriptor) -> Option<lhtml_image::DecodedImage>,
+) -> Result<(), CliError> {
     let output = args
         .output
         .as_deref()
         .ok_or_else(|| CliError::Io("render and raster need --output <file.png>".to_string()))?;
     // the list may come from a file: its image URLs go through the folder's resolver, as a
     // page's would (never another machine, never the network)
-    let mut images = folder_images(root)?;
-    let (image, notes) = rasterize(list, args.scale, text, &mut images)?;
+    let (image, notes) = rasterize(list, args.scale, text, images)?;
     for font in &notes.font_mismatches {
         eprintln!("note: {font} is drawn with another face than the list was made with");
     }
@@ -158,7 +162,7 @@ fn run(args: &Args) -> Result<(), CliError> {
             Some(root) => root.clone(),
             None => folder_of(&args.file)?,
         };
-        return raster_to_png(&list, args, &root, &mut *text);
+        return raster_to_png(&list, args, &mut *text, &mut folder_images(&root)?);
     }
     let mut engine = engine(args.fixed_font);
     let session = load_page(&mut engine, &args.file, args.root.as_deref(), viewport)?;
@@ -175,12 +179,14 @@ fn run(args: &Args) -> Result<(), CliError> {
         }
         "display-list" => write_out(output, display_list_json(&session).as_bytes()),
         "render" => {
-            let root = match &args.root {
-                Some(root) => root.clone(),
-                None => folder_of(&args.file)?,
-            };
-            let list = session.rendered().display_list.clone();
-            raster_to_png(&list, args, &root, &mut **engine.text_mut())
+            use lhtml_image::{BuiltinDecoder, ImageDecoder};
+            let decoder = BuiltinDecoder::default();
+            raster_to_png(
+                &session.rendered().display_list,
+                args,
+                &mut **engine.text_mut(),
+                &mut |image| decoder.decode(&session.image(&image.url)?.bytes).ok(),
+            )
         }
         other => Err(CliError::Io(format!("unknown command {other}\n\n{USAGE}"))),
     }
@@ -204,5 +210,55 @@ fn main() -> ExitCode {
             eprintln!("xiu-html: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lhtml_image::{BuiltinDecoder, ImageDecoder};
+
+    fn golden(page: &str, expected: &[u8], width: f32, height: f32) {
+        let output = std::env::temp_dir().join(format!(
+            "lhtml-{}-{}.png",
+            std::process::id(),
+            Path::new(page).file_stem().unwrap().to_string_lossy()
+        ));
+        let args = Args {
+            command: "render".into(),
+            file: Path::new(env!("CARGO_MANIFEST_DIR")).join(page),
+            fixed_font: true,
+            scale: 1.,
+            width,
+            height,
+            binary: false,
+            root: None,
+            output: Some(output.clone()),
+        };
+        run(&args).unwrap();
+        let actual = std::fs::read(&output).unwrap();
+        std::fs::remove_file(output).unwrap();
+        let decoder = BuiltinDecoder::default();
+        assert_eq!(decoder.decode(&actual).unwrap(), decoder.decode(expected).unwrap());
+    }
+
+    #[test]
+    fn direct_render_matches_the_local_page() {
+        golden(
+            "fixtures/hello.html",
+            include_bytes!("../fixtures/hello.png"),
+            320.,
+            240.,
+        );
+    }
+
+    #[test]
+    fn login_elements_match_the_demo() {
+        golden(
+            "../../examples/login.html",
+            include_bytes!("../../../examples/login.png"),
+            460.,
+            300.,
+        );
     }
 }

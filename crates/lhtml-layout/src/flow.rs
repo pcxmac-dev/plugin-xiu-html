@@ -2,7 +2,8 @@
 //! heights (10.3.3, 10.6.3, min and max sizes by 10.4 and 10.7, `box-sizing`), margin
 //! collapsing (8.3.1), replaced elements' used sizes (10.3.2, 10.6.2), and the entry point.
 
-use std::collections::HashMap;
+use lhtml_dom::NodeId;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -25,6 +26,46 @@ pub struct Viewport {
 
 /// Lays out a box tree in a viewport, measuring text with `text`.
 pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> FragmentTree {
+    layout_changed(tree, viewport, text, &mut BlockMeasurements::default(), None)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BlockMeasurements {
+    measured: HashMap<NodeId, (ContainingBlock, bool, CollapsedBlockMargins, f32)>,
+    /// Number of maximal unaffected blocks reused on the last update.
+    pub reused: usize,
+}
+
+/// Reflow a changed branch. Unchanged block fragments are moved intact, then placed
+/// using their saved collapsed margins. Ancestors still resolve heights and sibling positions.
+/// The dirty set includes the changed nodes, their descendants and their ancestors.
+pub fn layout_changed(
+    tree: &BoxTree,
+    viewport: Viewport,
+    text: &mut dyn TextSystem,
+    measurements: &mut BlockMeasurements,
+    previous: Option<(&mut FragmentTree, &HashSet<NodeId>)>,
+) -> FragmentTree {
+    let mut reusable = HashMap::new();
+    measurements.reused = 0;
+    if let Some((old, dirty)) = previous {
+        let mut stack: Vec<_> = old.root.take().into_iter().collect();
+        while let Some(fragment) = stack.pop() {
+            if let Some(node) = fragment.node
+                && !dirty.contains(&node)
+                && measurements.measured.contains_key(&node)
+            {
+                reusable.insert(node, fragment);
+            } else {
+                stack.extend(fragment.children.into_iter().filter_map(|child| match child {
+                    Fragment::Box(child) => Some(child),
+                    _ => None,
+                }));
+            }
+        }
+    } else {
+        measurements.measured.clear();
+    }
     // a viewport is a length like any other: finite, from 0 to lhtml_css::MAX_LENGTH
     let size = Size {
         width: lhtml_css::clamp_length(viewport.width).max(0.0),
@@ -41,6 +82,8 @@ pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> 
         return result;
     };
     let mut cx = Layout {
+        measurements,
+        reusable,
         tree,
         text,
         segments: HashMap::new(),
@@ -98,6 +141,8 @@ fn overflow(children: &[Fragment], x: f32, y: f32, extent: &mut Rect) {
 
 /// One layout run's state: the tree, the text system and what has been measured.
 pub(crate) struct Layout<'a> {
+    measurements: &'a mut BlockMeasurements,
+    reusable: HashMap<NodeId, BoxFragment>,
     pub(crate) tree: &'a BoxTree,
     pub(crate) text: &'a mut dyn TextSystem,
     /// Each text box's shaped segments (they do not depend on the available width).
@@ -315,6 +360,32 @@ impl Layout<'_> {
     /// Lays out a block-level box in its containing block. The fragment's border box top is
     /// at y = 0 (the caller places it); its x is final.
     pub(crate) fn block_level(
+        &mut self,
+        id: BoxId,
+        cb: ContainingBlock,
+        bfc_root: bool,
+    ) -> (BoxFragment, CollapsedBlockMargins) {
+        let node = self.tree.get(id).node;
+        if let Some(node) = node
+            && let Some(mut fragment) = self.reusable.remove(&node)
+            && let Some(&(old_cb, root, margins, y)) = self.measurements.measured.get(&node)
+            && old_cb == cb
+            && root == bfc_root
+        {
+            fragment.content.y = y;
+            self.measurements.reused += 1;
+            return (fragment, margins);
+        }
+        let (fragment, margins) = self.measure_block(id, cb, bfc_root);
+        if let Some(node) = node {
+            self.measurements
+                .measured
+                .insert(node, (cb, bfc_root, margins, fragment.content.y));
+        }
+        (fragment, margins)
+    }
+
+    fn measure_block(
         &mut self,
         id: BoxId,
         cb: ContainingBlock,

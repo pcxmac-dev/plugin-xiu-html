@@ -48,7 +48,7 @@ use lhtml_text::{Family, FontQuery, FontStyle};
 pub use box_tree::{
     BoxId, BoxKind, BoxTree, ImageInfo, IntrinsicSizes, LayoutBox, MAX_BOX_DEPTH, NoImages, build_box_tree,
 };
-pub use flow::{Viewport, layout};
+pub use flow::{BlockMeasurements, Viewport, layout, layout_changed};
 pub use fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment, TextFragment};
 
 /// A point in CSS px.

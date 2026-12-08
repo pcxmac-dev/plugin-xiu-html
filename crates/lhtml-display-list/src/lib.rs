@@ -99,7 +99,7 @@ pub struct FormatVersion {
 }
 
 impl FormatVersion {
-    pub const CURRENT: FormatVersion = FormatVersion { major: 0, minor: 1 };
+    pub const CURRENT: FormatVersion = FormatVersion { major: 0, minor: 2 };
 
     /// Whether a reader of this version reads lists of `other`.
     pub fn reads(self, other: FormatVersion) -> bool {
@@ -453,6 +453,18 @@ pub struct ImageDescriptor {
     pub fingerprint: Option<Fingerprint>,
 }
 
+/// Semantic regions in document coordinates. A wrapped control may have several regions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccessibleRegion {
+    pub node: u32,
+    pub role: String,
+    pub name: String,
+    pub bounds: Rect,
+    pub focused: bool,
+    pub selected: Option<bool>,
+    pub expanded: Option<bool>,
+}
+
 /// A page's paint commands, ready to draw.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DisplayList {
@@ -469,6 +481,8 @@ pub struct DisplayList {
     pub fonts: Vec<FontDescriptor>,
     pub images: Vec<ImageDescriptor>,
     pub items: Vec<DisplayItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accessibility: Vec<AccessibleRegion>,
 }
 
 /// Why a list could not be read.
@@ -647,6 +661,7 @@ impl DisplayList {
             fonts: Vec::new(),
             images: Vec::new(),
             items: Vec::new(),
+            accessibility: Vec::new(),
         }
     }
 
@@ -678,6 +693,12 @@ impl DisplayList {
     /// larger than [`MAX_TEXT_SIZE`]; one cluster per glyph, each inside its text; font table
     /// entries in range; no more items, glyphs, fonts or images than the limits.
     pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.accessibility.len() > MAX_ITEMS || (self.version.minor < 2 && !self.accessibility.is_empty()) {
+            return Err(ValidationError::TooLarge(None));
+        }
+        if self.accessibility.iter().any(|a| !rect_ok(&a.bounds)) {
+            return Err(ValidationError::BadNumber(None));
+        }
         if !size_ok(&self.viewport) || !size_ok(&self.size) {
             return Err(ValidationError::BadNumber(None));
         }
@@ -833,6 +854,9 @@ impl DisplayList {
         part(postcard::to_allocvec(&self.fonts));
         part(postcard::to_allocvec(&self.images));
         part(postcard::to_allocvec(&self.items));
+        if self.version.minor >= 2 {
+            part(postcard::to_allocvec(&self.accessibility));
+        }
         out
     }
 
@@ -861,8 +885,12 @@ impl DisplayList {
         for _ in 0..count {
             items.push(parts.take("an item")?);
         }
-        // a minor version after 0.1 reads its own parts here, each only when
-        // `version.minor` is at least the minor version that added it
+        let mut accessibility = Vec::new();
+        if version.minor >= 2 {
+            for _ in 0..parts.length("accessible regions", MAX_ITEMS)? {
+                accessibility.push(parts.take("an accessible region")?);
+            }
+        }
         parts.finish()?;
         DisplayList {
             version,
@@ -872,6 +900,7 @@ impl DisplayList {
             fonts,
             images,
             items,
+            accessibility,
         }
         .checked()
     }
@@ -979,7 +1008,7 @@ mod tests {
         assert_eq!(list.validate(), Ok(()));
         assert_eq!(DisplayList::from_json(&list.to_json()), Ok(list.clone()));
         let bytes = list.to_bytes();
-        assert_eq!(&bytes[..8], b"LHDL\x00\x00\x01\x00");
+        assert_eq!(&bytes[..8], b"LHDL\x00\x00\x02\x00");
         assert_eq!(DisplayList::from_bytes(&bytes), Ok(list));
     }
 
@@ -1016,7 +1045,7 @@ mod tests {
         bytes[4] = 1;
         assert_eq!(
             DisplayList::from_bytes(&bytes),
-            Err(FormatError::Version(FormatVersion { major: 1, minor: 1 }))
+            Err(FormatError::Version(FormatVersion { major: 1, minor: 2 }))
         );
         assert_eq!(DisplayList::from_bytes(b"PNG\0\0\0\0\0"), Err(FormatError::BadMagic));
         assert!(matches!(
@@ -1027,17 +1056,17 @@ mod tests {
         longer.push(0);
         assert!(matches!(DisplayList::from_bytes(&longer), Err(FormatError::Binary(_))));
         let mut newer = sample();
-        newer.version.minor = 2;
+        newer.version.minor = 3;
         assert_eq!(
             DisplayList::from_json(&newer.to_json()),
-            Err(FormatError::Version(FormatVersion { major: 0, minor: 2 }))
+            Err(FormatError::Version(FormatVersion { major: 0, minor: 3 }))
         );
         // a newer list with an item this reader does not know is refused for its version,
         // before the item is read
         let json = newer.to_json().replace("\"PopClip\"", "\"PopFilter\"");
         assert_eq!(
             DisplayList::from_json(&json),
-            Err(FormatError::Version(FormatVersion { major: 0, minor: 2 }))
+            Err(FormatError::Version(FormatVersion { major: 0, minor: 3 }))
         );
     }
 
@@ -1045,7 +1074,8 @@ mod tests {
     /// anything is allocated for them: each pop is one byte in the binary form.
     #[test]
     fn the_item_count_is_checked_before_reading() {
-        let list = DisplayList::new(Size::default());
+        let mut list = DisplayList::new(Size::default());
+        list.version.minor = 1;
         let mut bytes = list.to_bytes();
         // the empty item table is its last byte, a zero count
         assert_eq!(bytes.pop(), Some(0));

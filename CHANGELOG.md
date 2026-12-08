@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-07)
+
+- T32 adds a two-phase load with policy-filtered requests, out-of-order supply, partial paint and synchronous completion. Stylesheets discover nested imports and image URLs. The local CLI renders from session image bytes.
+- Local file references are checked before URL normalization. The provider enforces the 64 MiB limit during reads, opens files under a directory handle on Unix and checks Windows reparse points. The new Unix dependency is rustix. LICENSE.md records its terms and transitive dependencies.
+- T25-E1 adds Rust-owned theme, tabs, API cards, badges, side details and context menus. Typed host data drives the controls. Pointer, keyboard, wheel and touch events use layout geometry. Element updates restyle the affected branch and reuse unaffected normal-flow blocks.
+- Display list 0.2 appends accessibility metadata in JSON and LHDL and reads the frozen 0.1 fixtures. The local page and login demo have fixed-font PNG goldens. ELEMENTS.md catalogues the parity work for all 44 authored scripts.
+
 ## 0.1.0 (2026-12-03)
 
 The scaffold (O14·T32; D13, D19): every stage of the engine behind its interface, rendering a simple page end to end.

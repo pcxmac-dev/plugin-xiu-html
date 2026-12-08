@@ -107,9 +107,7 @@ pub fn load_page(
     root: Option<&Path>,
     viewport: Viewport,
 ) -> Result<DocumentSession, CliError> {
-    let page = page
-        .canonicalize()
-        .map_err(|e| CliError::Io(format!("{}: {e}", page.display())))?;
+    let page = std::path::absolute(page).map_err(|e| CliError::Io(format!("{}: {e}", page.display())))?;
     let root = match root {
         Some(root) => root.to_path_buf(),
         None => page
@@ -117,8 +115,15 @@ pub fn load_page(
             .map(Path::to_path_buf)
             .ok_or_else(|| CliError::Io(format!("{}: no folder", page.display())))?,
     };
-    let resolver = folder_resolver(&root)?;
-    let url = Url::from_file_path(&page).map_err(|_| CliError::Io(format!("{}: not a file URL", page.display())))?;
+    let files = LocalFileProvider::new(&root).map_err(|e| CliError::Io(format!("{}: {e}", root.display())))?;
+    // The host may select the root by an alias. Keep the document name relative to
+    // that folder so the provider itself checks links, including the document's link.
+    let absolute_root = std::path::absolute(&root).map_err(|e| CliError::Io(e.to_string()))?;
+    let address = page
+        .strip_prefix(absolute_root)
+        .map_or_else(|_| page.clone(), |tail| files.root().join(tail));
+    let resolver = PolicyResolver::local_only(files);
+    let url = Url::from_file_path(address).map_err(|_| CliError::Io(format!("{}: not a file URL", page.display())))?;
     let resource = resolver
         .fetch(&ResourceRequest::new(url.clone(), Destination::Document))
         .map_err(CliError::Resource)?;
