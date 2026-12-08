@@ -19,12 +19,14 @@
 //! # What it must not do
 //!
 //! - Open network connections: no provider here does. One would come behind the same
-//!   trait, allowed by a policy the embedder picks (Liminal Net or HTTP: an open decision,
-//!   DESIGN.md).
+//!   trait, allowed by a policy the embedder picks (Liminal Net, proposed in DESIGN.md's
+//!   "T31 choices taken by T32").
 //! - Parse, decode or cache what it fetches: the engine and `lhtml-image` do.
 //! - Start processes or listen on ports.
 
-#![forbid(unsafe_code)]
+// One module may hold unsafe code: the Windows walk below the provider's folder
+// (`folder::nt`, NtCreateFile relative to a handle), which no safe interface offers.
+#![deny(unsafe_code)]
 
 use std::collections::HashMap;
 use std::fmt;
@@ -323,9 +325,12 @@ impl ResourceResolver for MemoryResolver {
 /// or device (`\\.\`) path; a name Windows keeps for a device (`CON`, `NUL`, `COM1`, ...); an
 /// alternate data stream (`name:stream`); a `..` segment (from an encoded separator); or a
 /// path that does not start with the folder's own: each is denied without a file-system call.
-/// Only then is the path resolved, links followed, and a link that leads out of the folder is
-/// denied too. A path outside the folder is denied whether or not it exists, so a document
-/// cannot learn which files exist elsewhere.
+/// Only then is the disk touched: each name is opened below the handle of the folder before it,
+/// from the provider's folder down, never by a path from the top, so a folder renamed or made a
+/// link meanwhile cannot redirect the walk. A link met on the way is resolved as text inside the
+/// folder and the walk starts again from it (at most 32 links); a link that leads out is denied
+/// without touching its target. A path outside the folder is denied whether or not it exists,
+/// so a document cannot learn which files exist elsewhere.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct LocalFileProvider {
@@ -335,7 +340,8 @@ pub struct LocalFileProvider {
     /// The same folder as a `file:` URL's path spells it (on Windows a drive path, without
     /// the `\\?\`): a request's path must start with it before the disk is touched.
     root_text: std::path::PathBuf,
-    #[cfg(unix)]
+    /// The folder, held open from `new` on: every open starts at this handle, never at a
+    /// path.
     directory: std::sync::Arc<std::fs::File>,
     max_bytes: u64,
 }
@@ -362,17 +368,22 @@ impl LocalFileProvider {
             ));
         }
         Ok(LocalFileProvider {
-            #[cfg(unix)]
-            directory: std::sync::Arc::new(std::fs::File::open(&root)?),
+            directory: std::sync::Arc::new(folder::open_root(&root)?),
             root,
             root_text,
             max_bytes: Self::DEFAULT_MAX_BYTES,
         })
     }
 
+    /// A lower size limit per file; it cannot be raised above [`MAX_FILE_BYTES`].
     pub fn with_max_bytes(mut self, max_bytes: u64) -> LocalFileProvider {
         self.max_bytes = max_bytes.min(MAX_FILE_BYTES);
         self
+    }
+
+    /// The size limit per file.
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
     }
 
     /// The folder, as the file system names it.
@@ -383,7 +394,11 @@ impl LocalFileProvider {
     /// Open an authored path relative to the provider's root. The resolver trait takes
     /// already-resolved URLs. Use this entry point when the caller has a path string.
     pub fn fetch_relative(&self, reference: &str, destination: Destination) -> Result<Resource, ResourceError> {
-        let base = Url::from_directory_path(&self.root_text).expect("provider root is absolute");
+        // a folder whose name is not Unicode has no `file:` URL (it was a panic, m5)
+        let base = Url::from_directory_path(&self.root_text).map_err(|()| ResourceError::Denied {
+            url: Url::parse("file:///").expect("a constant URL"),
+            reason: "the folder's name has no file: URL".to_string(),
+        })?;
         let url = resolve_reference(&base, reference).map_err(|reason| ResourceError::Denied {
             url: base.clone(),
             reason,
@@ -490,7 +505,7 @@ mod local_paths {
         "LPT\u{b3}",
     ];
 
-    fn plain_name(name: &OsStr) -> Result<(), &'static str> {
+    pub(crate) fn plain_name(name: &OsStr) -> Result<(), &'static str> {
         let Some(name) = name.to_str() else {
             return Err("a name that is not Unicode");
         };
@@ -594,17 +609,13 @@ impl ResourceResolver for LocalFileProvider {
                 limit: self.max_bytes,
             });
         }
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        file.take(self.max_bytes + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| unavailable(e.to_string()))?;
-        if bytes.len() as u64 > self.max_bytes {
-            return Err(ResourceError::TooLarge {
+        // the file may have grown since its size was read
+        let bytes = read_at_most(file, self.max_bytes)
+            .map_err(|e| unavailable(e.to_string()))?
+            .ok_or_else(|| ResourceError::TooLarge {
                 url: url.clone(),
                 limit: self.max_bytes,
-            });
-        }
+            })?;
         let media_type = path
             .extension()
             .and_then(|e| e.to_str())
@@ -616,6 +627,15 @@ impl ResourceResolver for LocalFileProvider {
             bytes,
         })
     }
+}
+
+/// Reads at most `max` bytes: `None` when there are more.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_at_most(reader: impl std::io::Read, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
 /// The media type usually meant by a file extension (ASCII case-insensitive).
@@ -929,33 +949,375 @@ mod tests {
         );
     }
 
+    /// Symbolic links, out and in, absolute and relative (Windows needs the symlink privilege
+    /// or developer mode for them: without it the test says it skipped, and fails under CI).
     #[cfg(any(windows, unix))]
     #[test]
-    fn a_directory_link_cannot_escape_the_root() {
-        let root = std::env::temp_dir().join(format!("lhtml-link-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let link = root.join("linked");
-        let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    fn symbolic_links_out_are_refused_and_in_root_ones_followed() {
+        use std::path::Path;
+        type Link = fn(&Path, &Path) -> std::io::Result<()>;
+        let scratch = Scratch::new("symlink");
+        let (root, outside) = scratch.root_and_outside();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::fs::write(root.join("real").join("a.css"), "inside").unwrap();
         #[cfg(windows)]
-        if let Err(e) = std::os::windows::fs::symlink_dir(outside, &link) {
-            std::fs::remove_dir(&root).unwrap();
-            if e.raw_os_error() == Some(1314) {
+        let (dir_link, file_link): (Link, Link) = (
+            |t, l| std::os::windows::fs::symlink_dir(t, l),
+            |t, l| std::os::windows::fs::symlink_file(t, l),
+        );
+        #[cfg(unix)]
+        let (dir_link, file_link): (Link, Link) = (
+            |t, l| std::os::unix::fs::symlink(t, l),
+            |t, l| std::os::unix::fs::symlink(t, l),
+        );
+        if let Err(e) = dir_link(&outside, &root.join("out")) {
+            if cfg!(windows) && e.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none() {
+                eprintln!("skipped: no symlink privilege on this account");
                 return;
-            } // No symlink privilege on this account
+            }
             panic!("{e}");
         }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(outside, &link).unwrap();
+        dir_link(Path::new("real"), &root.join("in")).unwrap();
+        file_link(
+            &Path::new("..").join("real").join("a.css"),
+            &root.join("real").join("up.css"),
+        )
+        .unwrap();
+        file_link(&root.join("real").join("a.css"), &root.join("abs.css")).unwrap();
+        file_link(
+            &Path::new("..").join("outside").join("secret.txt"),
+            &root.join("rel-out.css"),
+        )
+        .unwrap();
+        file_link(&outside.join("missing.css"), &root.join("gone.css")).unwrap();
         let files = LocalFileProvider::new(&root).unwrap();
+        let plain = scratch.plain_root();
+        for refused in ["out/secret.txt", "rel-out.css", "gone.css"] {
+            assert!(
+                matches!(
+                    fetch_file(&files, &file_url(&plain, refused)),
+                    Err(ResourceError::Denied { .. })
+                ),
+                "{refused}"
+            );
+        }
+        for allowed in ["in/a.css", "real/up.css", "abs.css"] {
+            assert_eq!(
+                fetch_file(&files, &file_url(&plain, allowed)).map(|r| r.bytes),
+                Ok(b"inside".to_vec()),
+                "{allowed}"
+            );
+        }
+    }
+
+    /// A scratch folder of the temp folder for one test: a new name each time, so a run that
+    /// crashed leaves nothing in the next one's way; removed when dropped.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Scratch(std::path::PathBuf);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "lhtml-{name}-{}-{nanos}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        /// `root`, the provider's folder, and `outside` beside it with `secret.txt` in it.
+        fn root_and_outside(&self) -> (std::path::PathBuf, std::path::PathBuf) {
+            let (root, outside) = (self.0.join("root"), self.0.join("outside"));
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), "OUTSIDE").unwrap();
+            (root, outside)
+        }
+
+        /// The root as a `file:` URL spells it.
+        fn plain_root(&self) -> std::path::PathBuf {
+            local_paths::plain_root(&self.0.join("root").canonicalize().unwrap()).unwrap()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // links are removed, never followed
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn file_url(root: &std::path::Path, relative: &str) -> Url {
+        Url::from_file_path(relative.split('/').fold(root.to_path_buf(), |p, n| p.join(n))).unwrap()
+    }
+
+    /// Sets the walk's hook for this thread until dropped.
+    #[cfg(windows)]
+    struct Hook;
+
+    #[cfg(windows)]
+    impl Hook {
+        fn set(hook: impl FnMut(&[std::ffi::OsString]) + 'static) -> Hook {
+            folder::AFTER_COMPONENT.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+            Hook
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Hook {
+        fn drop(&mut self) {
+            folder::AFTER_COMPONENT.with(|h| *h.borrow_mut() = None);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn scratch_folders_never_collide() {
+        let (a, b) = (Scratch::new("same"), Scratch::new("same"));
+        assert_ne!(a.0, b.0);
+        assert!(a.0.is_dir() && b.0.is_dir());
+    }
+
+    /// B1, the rename swap: the folder `a` is renamed away and a junction out put in its place
+    /// after `a` was opened and checked, before `secret.txt` is opened. A walk that opens the
+    /// next name by its full path goes through the junction (0.2.0's first build did, within
+    /// a second of racing); this one opens it below `a`'s handle, the real folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_swapped_for_a_junction_mid_walk_is_not_followed() {
+        let scratch = Scratch::new("swap");
+        let (root, outside) = scratch.root_and_outside();
+        std::fs::create_dir(root.join("a")).unwrap();
+        std::fs::write(root.join("a").join("secret.txt"), "inside").unwrap();
+        let files = LocalFileProvider::new(&root).unwrap();
+        let swapped = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook = {
+            let (root, swapped) = (root.clone(), swapped.clone());
+            Hook::set(move |walked| {
+                if walked.len() == 1 && !swapped.get() {
+                    std::fs::rename(root.join("a"), root.join("a-real")).unwrap();
+                    folder::nt::junction(&root.join("a"), &outside).unwrap();
+                    swapped.set(true);
+                }
+            })
+        };
+        let got = fetch_file(&files, &file_url(&scratch.plain_root(), "a/secret.txt"));
+        drop(hook);
+        assert!(swapped.get());
+        assert_eq!(got.map(|r| r.bytes), Ok(b"inside".to_vec()));
+        // the junction itself, met at the start of a walk, is refused
         assert!(matches!(
-            fetch_file(&files, &Url::from_file_path(link.join("Cargo.toml")).unwrap()),
+            fetch_file(&files, &file_url(&scratch.plain_root(), "a/secret.txt")),
             Err(ResourceError::Denied { .. })
         ));
-        #[cfg(unix)]
-        std::fs::remove_file(&link).unwrap();
-        #[cfg(windows)]
-        std::fs::remove_dir(&link).unwrap();
-        std::fs::remove_dir(root).unwrap();
+    }
+
+    /// B1, the in-place conversion: the empty folder `a`, already opened and checked, is turned
+    /// into a junction out through a handle with FILE_WRITE_ATTRIBUTES only, which no sharing
+    /// refuses. Only an open below `a`'s handle keeps the walk inside.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_turned_into_a_junction_mid_walk_is_not_followed() {
+        let scratch = Scratch::new("convert");
+        let (root, outside) = scratch.root_and_outside();
+        std::fs::create_dir(root.join("a")).unwrap();
+        let files = LocalFileProvider::new(&root).unwrap();
+        let converted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook = {
+            let (root, converted) = (root.clone(), converted.clone());
+            Hook::set(move |walked| {
+                if walked.len() == 1 && !converted.get() {
+                    folder::nt::set_junction(&root.join("a"), &outside).unwrap();
+                    converted.set(true);
+                }
+            })
+        };
+        let got = fetch_file(&files, &file_url(&scratch.plain_root(), "a/secret.txt"));
+        drop(hook);
+        assert!(converted.get());
+        // the system will not resolve a link below a handle: refused
+        assert!(matches!(got, Err(ResourceError::Denied { .. })), "{got:?}");
+    }
+
+    /// Junctions need no privilege, so these run on every Windows machine: one out is refused
+    /// whether its target exists or not (a page cannot probe), one inside is followed, a chain
+    /// longer than 32 links is refused.
+    #[cfg(windows)]
+    #[test]
+    fn junctions_out_are_refused_and_in_root_ones_followed() {
+        let scratch = Scratch::new("junctions");
+        let (root, outside) = scratch.root_and_outside();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::fs::write(root.join("real").join("a.css"), "inside").unwrap();
+        let canonical = root.canonicalize().unwrap();
+        let real = canonical.join("real");
+        folder::nt::junction(&root.join("out"), &outside).unwrap();
+        folder::nt::junction(&root.join("nowhere"), &outside.join("missing")).unwrap();
+        folder::nt::junction(&root.join("in"), &real).unwrap();
+        // j0 -> j1 -> ... -> j33 -> real
+        let last = folder::MAX_LINKS + 1;
+        for i in (0..=last).rev() {
+            let next = if i == last {
+                real.clone()
+            } else {
+                canonical.join(format!("j{}", i + 1))
+            };
+            folder::nt::junction(&root.join(format!("j{i}")), &next).unwrap();
+        }
+        let files = LocalFileProvider::new(&root).unwrap();
+        let plain = scratch.plain_root();
+        // j0 is 34 links from the file, j1 33
+        for refused in ["out/secret.txt", "nowhere/secret.txt", "j0/a.css", "j1/a.css"] {
+            match fetch_file(&files, &file_url(&plain, refused)) {
+                Err(ResourceError::Denied { .. }) => {}
+                other => panic!("{refused}: {other:?}"),
+            }
+        }
+        for allowed in ["in/a.css", "j2/a.css", "j33/a.css"] {
+            assert_eq!(
+                fetch_file(&files, &file_url(&plain, allowed)).map(|r| r.bytes),
+                Ok(b"inside".to_vec()),
+                "{allowed}"
+            );
+        }
+    }
+
+    /// A link's target is resolved as text inside the folder: `..` from the link's folder
+    /// (refused on Windows before, m1), never above the folder, no other machine or drive.
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn link_targets_resolve_as_text_inside_the_folder() {
+        use std::ffi::OsString;
+        use std::path::Path;
+        let root = Path::new(if cfg!(windows) { r"C:\site" } else { "/site" });
+        let folder = [OsString::from("a"), OsString::from("b")];
+        let names = |target: &str| {
+            folder::resolve_link(root, &folder, Path::new(target))
+                .map(|n| n.iter().map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>())
+                .map_err(|e| e.kind())
+        };
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            names(&format!("..{sep}c{sep}x.css")),
+            Ok(vec!["a".into(), "c".into(), "x.css".into()])
+        );
+        assert_eq!(names(&format!(".{sep}..{sep}..{sep}x.css")), Ok(vec!["x.css".into()]));
+        assert_eq!(names("x.css"), Ok(vec!["a".into(), "b".into(), "x.css".into()]));
+        let inside = root.join("d").join("x.css");
+        assert_eq!(names(inside.to_str().unwrap()), Ok(vec!["d".into(), "x.css".into()]));
+        let mut refused = vec![format!("..{sep}..{sep}..{sep}x.css")];
+        if cfg!(windows) {
+            refused.extend(
+                [
+                    r"C:\other\x.css",
+                    r"\x.css",
+                    r"C:x.css",
+                    r"\\host\share\x",
+                    "CON",
+                    "x:y",
+                ]
+                .map(String::from),
+            );
+        } else {
+            refused.extend(["/other/x.css", "/site/../etc/x"].map(String::from));
+        }
+        for target in refused {
+            assert_eq!(names(&target), Err(std::io::ErrorKind::PermissionDenied), "{target}");
+        }
+    }
+
+    /// m2: no backup intent on any open (an elevated host holding the backup privilege would
+    /// read past a file's ACL with it).
+    #[cfg(windows)]
+    #[test]
+    fn no_open_asks_for_backup_intent() {
+        for folder in [true, false] {
+            assert_eq!(folder::nt::options(folder) & 0x4000, 0);
+            assert_eq!(folder::nt::options(folder) & 0x0020_0000, 0x0020_0000);
+        }
+        assert_eq!(folder::nt::access(false) & 0x01, 0x01);
+        assert_eq!(folder::nt::access(true) & 0x01, 0);
+    }
+
+    /// m5: a folder whose name is not Unicode has no `file:` URL: refused, not a panic.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_named_without_unicode_is_refused_not_a_panic() {
+        use std::os::windows::ffi::OsStringExt;
+        let scratch = Scratch::new("surrogate");
+        let root = scratch.0.join(std::ffi::OsString::from_wide(&[0xD800, b'x' as u16]));
+        std::fs::create_dir(&root).unwrap();
+        let files = LocalFileProvider::new(&root).unwrap();
+        assert!(matches!(
+            files.fetch_relative("a.css", Destination::Other),
+            Err(ResourceError::Denied { .. })
+        ));
+    }
+
+    /// m3: a FIFO inside the folder is never opened (an open for reading would release a
+    /// writer waiting on it).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_inside_the_folder_is_not_opened() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let scratch = Scratch::new("fifo");
+        let (root, _) = scratch.root_and_outside();
+        let fifo = root.join("pipe.css");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let writer = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || std::fs::File::options().write(true).open(&fifo).is_ok())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let files = LocalFileProvider::new(&root).unwrap();
+        assert!(matches!(
+            files.fetch_relative("pipe.css", Destination::Other),
+            Err(ResourceError::NotFound { .. })
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let released = writer.is_finished();
+        // release the writer
+        let _reader = std::fs::File::options()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(&fifo)
+            .unwrap();
+        assert!(writer.join().unwrap());
+        assert!(!released, "the fetch opened the FIFO");
+    }
+
+    /// The size limit: `with_max_bytes` lowers it and cannot raise it; the read stops past it
+    /// even when the file grew after its size was read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_size_limit_cannot_be_raised_and_holds_while_reading() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = LocalFileProvider::new(root).unwrap();
+        assert_eq!(files.max_bytes(), MAX_FILE_BYTES);
+        assert_eq!(files.clone().with_max_bytes(u64::MAX).max_bytes(), MAX_FILE_BYTES);
+        assert_eq!(files.with_max_bytes(10).max_bytes(), 10);
+        assert_eq!(
+            read_at_most(&b"0123456789"[..], 10).unwrap(),
+            Some(b"0123456789".to_vec())
+        );
+        assert_eq!(read_at_most(&b"0123456789x"[..], 10).unwrap(), None);
     }
 
     /// Outside the folder is denied by the path's text, before the disk is asked: a file that
@@ -988,12 +1350,16 @@ mod tests {
         assert!(files.path_for(&share).is_err());
     }
 
-    /// The path checks, one case each, on the text alone.
+    /// CI's fixture, a junction made by PowerShell (tests never start a process). The same
+    /// case runs everywhere in `junctions_out_are_refused_and_in_root_ones_followed`.
     #[cfg(windows)]
     #[test]
     fn junction_out_of_the_folder_is_refused() {
-        // CI creates this fixture with PowerShell. Tests never launch a process.
         let Some(root) = std::env::var_os("LHTML_JUNCTION_ROOT") else {
+            if std::env::var_os("CI").is_some() {
+                panic!("CI must set LHTML_JUNCTION_ROOT");
+            }
+            eprintln!("skipped: LHTML_JUNCTION_ROOT is not set (CI sets it)");
             return;
         };
         let root = std::path::PathBuf::from(root);
@@ -1006,6 +1372,7 @@ mod tests {
         ));
     }
 
+    /// The path checks, one case each, on the text alone.
     #[cfg(windows)]
     #[test]
     fn windows_paths_are_checked_by_their_text() {

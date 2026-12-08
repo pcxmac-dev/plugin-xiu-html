@@ -3,9 +3,27 @@
 ## 0.2.0 (2026-12-07)
 
 - T32 adds a two-phase load with policy-filtered requests, out-of-order supply, partial paint and synchronous completion. Stylesheets discover nested imports and image URLs. The local CLI renders from session image bytes.
-- Local file references are checked before URL normalization. The provider enforces the 64 MiB limit during reads, opens files under a directory handle on Unix and checks Windows reparse points. The new Unix dependency is rustix. LICENSE.md records its terms and transitive dependencies.
+- Local file references are checked before URL normalization. The provider enforces the 64 MiB limit during reads and opens every name below its folder's handle (see the review's B1 below). The new Unix dependency is rustix. LICENSE.md records its terms and transitive dependencies.
 - T25-E1 adds Rust-owned theme, tabs, API cards, badges, side details and context menus. Typed host data drives the controls. Pointer, keyboard, wheel and touch events use layout geometry. Element updates restyle the affected branch and reuse unaffected normal-flow blocks.
 - Display list 0.2 appends accessibility metadata in JSON and LHDL and reads the frozen 0.1 fixtures. The local page and login demo have fixed-font PNG goldens. ELEMENTS.md catalogues the parity work for all 44 authored scripts.
+
+### After the T32 review (2026-12-07, before landing)
+
+The review (planning `logs/2026-12-07/T32/review.md`) found two blocking and eleven must-fix findings; each fix below
+has a test that fails with the fix undone.
+
+- B1 · Windows: the provider no longer opens a name by its full path. 0.2.0's first build held each folder while it
+  opened the next name from the top, which a rename swap or a folder turned into a junction in place could escape (no
+  share mode refuses the second). Every name is now opened below its parent's handle (`NtCreateFile` with a
+  `RootDirectory` and `FILE_OPEN_REPARSE_POINT`), a link's target is read from its own handle and resolved as text
+  inside the folder, and the walk restarts from the folder (32 links at most); Unix walks the same way with
+  `readlinkat`, `statat` and `openat`. `lhtml-resource` goes from `forbid(unsafe_code)` to `deny` with one allowed
+  module, `folder::nt` (hand-written bindings, no new crate; Q1, proposed). Also: an in-root `..` in a link target is
+  followed on Windows as on Unix (m1); no backup intent on any open (m2); Unix never opens a FIFO or a device (m3); a
+  link out answers Denied whether or not its target exists, on Unix too (m4); a folder whose name is not Unicode is
+  refused instead of panicking in `fetch_relative` (m5); tests use fresh scratch folders (m21) and make their own
+  junctions, so the reparse checks run on every Windows machine, not only where `LHTML_JUNCTION_ROOT` is set (M10);
+  `LocalFileProvider::max_bytes()` is new.
 
 ## 0.1.0 (2026-12-03)
 

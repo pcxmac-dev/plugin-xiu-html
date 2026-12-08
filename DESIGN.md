@@ -309,10 +309,20 @@ denies every host but `localhost`.
 `LocalFileProvider` reads `file:` URLs inside one folder. It checks a request by its URL and its path's text before
 it touches the disk: no host; on Windows a drive path, never a network (`\\server\share`), verbatim (`\\?\`) or device
 (`\\.\`) path, a device name (`CON`, `NUL`, `COM1`) or a stream (`name:stream`); no `..` (an encoded separator can
-bring one back); and the folder's own path as its start. Only then does it resolve the path and follow links, and a
-link out of the folder is refused too. A path outside the folder is refused whether or not it exists, so a page cannot
-probe for files. In-root links may resolve to regular files. On Unix the provider opens checked components relative to directory handles with no-follow flags. On Windows it pins components while opening their children and inspects junction targets before following them. The byte limit applies during the read as well as to metadata. The
-provider is not in the browser build. `MemoryResolver` holds resources in memory, for tests and for pages bundled with
+bring one back); and the folder's own path as its start. Only then does it touch the disk, and never by a path from
+the top: it holds the folder open from the start and opens each name below the handle of the one before it (Unix:
+`openat` with `O_NOFOLLOW`; Windows: `NtCreateFile` with a `RootDirectory` and `FILE_OPEN_REPARSE_POINT`, the crate's
+one unsafe module, *proposed (Q1 of the T32 review), for the user's review*). A folder renamed, replaced or turned into
+a link after it was opened therefore cannot send a later open elsewhere: the 0.2.0 build that pinned folders while
+opening children by their full paths could be escaped on Windows by a rename swap and by turning a checked, empty
+folder into a junction in place, which no share mode refuses (T32 review, B1). A link met on the way (a symbolic
+link, or a junction) is read from its own handle, resolved as text inside the folder (`..` from the link's folder,
+never above it; an absolute target must start with the folder's spelling; a share, a volume or a device is refused),
+and the walk starts again from the folder; 32 links at most. A link out of the folder is refused without touching its
+target, so a page cannot learn whether it exists; a path outside the folder is refused by its text whether or not it
+exists. Unix never opens a FIFO or a device (its type is read first). Windows asks no backup intent, so a host holding
+the backup privilege still reads only what the file's ACL allows. The byte limit applies during the read as well as
+to metadata. The provider is not in the browser build. `MemoryResolver` holds resources in memory, for tests and for pages bundled with
 an app. There is no network provider. The CLI reads a display list's images from a file through the same resolver as
 a page's, since such a list is as untrusted as a page.
 
