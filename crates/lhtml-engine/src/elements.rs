@@ -248,6 +248,18 @@ pub(crate) struct Elements {
     pub(super) theme_css: String,
     /// The host's scroll offset of the document, in CSS px ([`crate::Engine::set_scroll`]).
     pub(super) scroll: (f32, f32),
+    /// The regions' names' bytes in the list being painted.
+    name_bytes: usize,
+}
+
+/// A region's name within the display list's limits: at most
+/// [`lhtml_display_list::MAX_NAME_BYTES`], cut at a character's boundary.
+fn region_name(name: &str) -> &str {
+    let mut end = name.len().min(lhtml_display_list::MAX_NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
 }
 
 fn attr(doc: &Document, n: NodeId, key: &str) -> String {
@@ -786,10 +798,15 @@ impl Elements {
             let r = b.border_box().translate(x, y);
             self.hits.push((n, r));
             if let Some(p) = self.parts.get(&n) {
+                let mut name = region_name(&p.name);
+                if self.name_bytes + name.len() > lhtml_display_list::MAX_NAMES_BYTES {
+                    name = "";
+                }
+                self.name_bytes += name.len();
                 out.push(AccessibleRegion {
                     node: n.index() as u32,
                     role: p.role.into(),
-                    name: p.name.clone(),
+                    name: name.to_owned(),
                     bounds: Rect::new(
                         lhtml_css::clamp_length(r.x),
                         lhtml_css::clamp_length(r.y),
@@ -892,6 +909,7 @@ pub(super) fn paint(
     let (mut list, limits) = lhtml_paint::paint_with_overlay(tree, text, popup.as_ref());
     if !ui.is_empty() {
         ui.hits.clear();
+        ui.name_bytes = 0;
         for b in tree.root.iter().chain(popup.iter()) {
             ui.regions(b, 0., 0., &mut list.accessibility);
         }

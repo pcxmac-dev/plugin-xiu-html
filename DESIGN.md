@@ -104,8 +104,10 @@ would make every older list decode into garbage, silently. A minor version there
 end of an enum (`DisplayItem` above all), and new top-level tables after the last part (in JSON with serde's default,
 in the binary form read only from lists of the minor version that added them). A new field is a new item variant, or
 a table beside the items keyed by item index; limits may grow, never shrink; anything else is a major version. The 0.1
-fixtures (`crates/lhtml-display-list/fixtures/0.1`: every item and every variant, in both forms) are what every later
-reader must read, and a test holds it to them; while the writer is at 0.1 it writes them byte for byte.
+fixtures (`crates/lhtml-display-list/fixtures/0.1`: every item and every variant, in both forms) and the 0.2 fixtures
+(`fixtures/0.2`: the same list with an accessible region of every role) are what every later reader must read, and
+tests hold it to them; while the writer is at 0.2 it writes the 0.2 ones byte for byte. 0.2 appended the accessible
+regions table: a region's role is one of `ROLES`, its name at most 4 KiB, all names at most 16 MiB.
 
 Validation is what a drawer may rely on, including what it allocates by: pushes and pops balanced, no more than 1,024
 open and no more than 32 layers (groups with an opacity below 1, each an offscreen target) open at once; table

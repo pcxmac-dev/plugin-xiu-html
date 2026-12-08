@@ -51,6 +51,10 @@ has a test that fails with the fix undone.
   nor `global` is no longer the whole page's context menu (m13, Q4). Tab panels have the tabpanel role and their tab's
   name, and each docs link is named for its API (m14). The demo uses `for`, an `https:` docs link and icons.js's
   `current` state; its golden is unchanged.
+- M9 · Display list 0.2 is frozen: `fixtures/0.2/every-item.{lhdl,json}` (the 0.1 sample with a region of every role)
+  and a 0.2 writer test. `validate` refuses a region whose role is not in `ROLES` (new, eleven roles), a name over
+  `MAX_NAME_BYTES` (4 KiB) or names over `MAX_NAMES_BYTES` (16 MiB) together, as `ValidationError::BadRegion` (new);
+  regions in a 0.1 list and region bounds out of range have tests now. The engine cuts names an author makes too long.
 
 ## 0.1.0 (2026-12-03)
 

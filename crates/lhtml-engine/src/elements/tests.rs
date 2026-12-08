@@ -742,3 +742,24 @@ fn icons_draw_named_icons_and_data_states() {
     assert_eq!(data_label("odd", None), "odd");
     assert_eq!(data_label("backfilling", Some(0.123)), "Backfilling history (12%)");
 }
+
+/// M9: names an author makes too long are cut to the display list's limit, so the list
+/// still validates; every role the engine gives is one the format knows.
+#[test]
+fn region_names_and_roles_stay_within_the_format() {
+    let long = "é".repeat(3000);
+    let (_, s) = load(
+        &format!(
+            "<lm-menu title='{long}' global><lm-item value=a>{long}</lm-item></lm-menu>             <lm-tabs name=t><lm-tab value=a label='{long}'>x</lm-tab></lm-tabs>             <lm-api-cards><lm-card title=A>a</lm-card></lm-api-cards><lm-icon letters=L state=current></lm-icon>             <lm-side></lm-side><lm-theme></lm-theme>"
+        ),
+        400.,
+        300.,
+    );
+    let list = &s.rendered().display_list;
+    assert_eq!(list.validate(), Ok(()));
+    let longest = list.accessibility.iter().map(|r| r.name.len()).max().unwrap();
+    assert!((lhtml_display_list::MAX_NAME_BYTES - 1..=lhtml_display_list::MAX_NAME_BYTES).contains(&longest));
+    for r in &list.accessibility {
+        assert!(lhtml_display_list::ROLES.contains(&r.role.as_str()), "{}", r.role);
+    }
+}

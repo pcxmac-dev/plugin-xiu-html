@@ -10,7 +10,8 @@
 //! - Its two encodings: JSON ([`DisplayList::to_json`], for people, tests and fixtures) and
 //!   binary ([`DisplayList::to_bytes`]: the magic `LHDL`, the version as two little-endian
 //!   `u16`s, then the list's parts in postcard), each read back version first, then
-//!   validated. The 0.1 fixtures in `fixtures/0.1` are what every later reader must read.
+//!   validated. The 0.1 and 0.2 fixtures in `fixtures/` are what every later reader must
+//!   read.
 //! - Identity ([`Fingerprint`]): fonts and images are named by the SHA-256 of their bytes.
 //! - Validation ([`DisplayList::validate`]): pushes and pops balanced and nested, indexes
 //!   inside their tables, numbers finite and bounded, and the limits a drawer allocates by
@@ -72,6 +73,27 @@ pub const MAX_IMAGES: usize = 1 << 16;
 
 /// The most variation axes a font table entry sets (OpenType fonts have a handful).
 pub const MAX_VARIATIONS: usize = 64;
+
+/// The roles an [`AccessibleRegion`] may have (0.2): the elements' and their parts'.
+pub const ROLES: &[&str] = &[
+    "button",
+    "complementary",
+    "img",
+    "link",
+    "list",
+    "menu",
+    "menuitem",
+    "status",
+    "tab",
+    "tablist",
+    "tabpanel",
+];
+
+/// The most bytes of one [`AccessibleRegion`]'s name.
+pub const MAX_NAME_BYTES: usize = 4096;
+
+/// The most bytes of all the regions' names together.
+pub const MAX_NAMES_BYTES: usize = 1 << 24;
 
 /// The format's version. A reader reads its own major version, at its own minor version or
 /// below.
@@ -454,6 +476,7 @@ pub struct ImageDescriptor {
 }
 
 /// Semantic regions in document coordinates. A wrapped control may have several regions.
+/// Its role is one of [`ROLES`]; its name at most [`MAX_NAME_BYTES`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccessibleRegion {
     pub node: u32,
@@ -543,6 +566,9 @@ pub enum ValidationError {
     /// [`MAX_IMAGES`] images (`None`), or a run past [`MAX_RUN_GLYPHS`] or the glyphs past
     /// [`MAX_GLYPHS`] (the item).
     TooLarge(Option<usize>),
+    /// An accessible region (the number is its index) whose role is not one of [`ROLES`],
+    /// whose name is longer than [`MAX_NAME_BYTES`], or past [`MAX_NAMES_BYTES`] of names.
+    BadRegion(usize),
 }
 
 impl fmt::Display for ValidationError {
@@ -559,6 +585,7 @@ impl fmt::Display for ValidationError {
             ValidationError::BadFont(i) => write!(f, "font table entry {i} is out of range"),
             ValidationError::TooLarge(Some(i)) => write!(f, "item {i} passes the glyph limits"),
             ValidationError::TooLarge(None) => f.write_str("too many items, fonts or images"),
+            ValidationError::BadRegion(i) => write!(f, "accessible region {i} has an unknown role or a name too long"),
         }
     }
 }
@@ -698,6 +725,13 @@ impl DisplayList {
         }
         if self.accessibility.iter().any(|a| !rect_ok(&a.bounds)) {
             return Err(ValidationError::BadNumber(None));
+        }
+        let mut names = 0;
+        for (i, region) in self.accessibility.iter().enumerate() {
+            names += region.name.len();
+            if !ROLES.contains(&region.role.as_str()) || region.name.len() > MAX_NAME_BYTES || names > MAX_NAMES_BYTES {
+                return Err(ValidationError::BadRegion(i));
+            }
         }
         if !size_ok(&self.viewport) || !size_ok(&self.size) {
             return Err(ValidationError::BadNumber(None));
@@ -917,6 +951,72 @@ impl DisplayList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn region(role: &str, name: &str) -> AccessibleRegion {
+        AccessibleRegion {
+            node: 1,
+            role: role.into(),
+            name: name.into(),
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+            focused: false,
+            selected: None,
+            expanded: None,
+        }
+    }
+
+    /// M9 of the T32 review: regions are checked as strictly as items.
+    #[test]
+    fn accessible_regions_are_validated() {
+        let mut list = DisplayList::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        list.accessibility = ROLES.iter().map(|r| region(r, "a name")).collect();
+        list.accessibility.push(region("button", &"n".repeat(MAX_NAME_BYTES)));
+        assert_eq!(list.validate(), Ok(()));
+        assert_eq!(DisplayList::from_bytes(&list.to_bytes()), Ok(list.clone()));
+        let refused = |change: &dyn Fn(&mut DisplayList)| {
+            let mut bad = list.clone();
+            change(&mut bad);
+            let error = bad.validate().unwrap_err();
+            assert_eq!(
+                DisplayList::from_bytes(&bad.to_bytes()),
+                Err(FormatError::Invalid(error))
+            );
+            error
+        };
+        assert_eq!(
+            refused(&|l| l.accessibility[2].role = "script".into()),
+            ValidationError::BadRegion(2)
+        );
+        assert_eq!(
+            refused(&|l| l.accessibility[0].role = "button ".repeat(10)),
+            ValidationError::BadRegion(0)
+        );
+        assert_eq!(
+            refused(&|l| l.accessibility[1].name = "n".repeat(MAX_NAME_BYTES + 1)),
+            ValidationError::BadRegion(1)
+        );
+        assert_eq!(
+            refused(&|l| l.accessibility[3].bounds.width = f32::NAN),
+            ValidationError::BadNumber(None)
+        );
+        assert_eq!(
+            refused(&|l| l.accessibility[3].bounds.x = MAX_COORDINATE * 2.0),
+            ValidationError::BadNumber(None)
+        );
+        // the names together
+        let mut many = list.clone();
+        let count = MAX_NAMES_BYTES / MAX_NAME_BYTES + 1;
+        many.accessibility = vec![region("link", &"n".repeat(MAX_NAME_BYTES)); count];
+        assert_eq!(many.validate(), Err(ValidationError::BadRegion(count - 1)));
+        // a 0.1 list has none
+        let mut old = list.clone();
+        old.version = FormatVersion { major: 0, minor: 1 };
+        assert_eq!(old.validate(), Err(ValidationError::TooLarge(None)));
+        old.accessibility.clear();
+        assert_eq!(old.validate(), Ok(()));
+    }
 
     fn sample() -> DisplayList {
         let mut list = DisplayList::new(Size {
