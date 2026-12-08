@@ -1,14 +1,26 @@
 //! Host-driven resource discovery. Sheet positions are assigned at discovery, before a
 //! reply can arrive. Sorting the positions places imports before their importing sheet.
 //!
-//! Bounded whatever the page: a sheet's image references are discovered once per sheet,
-//! not once per `<link>` that applies it; an image named only by a style sheet keeps no
-//! target; style sheet images have their own budget ([`MAX_STYLE_IMAGES`]), so they cannot
-//! spend the `<img>`s'; every reply counts against [`MAX_LOAD_BYTES`]; and the diagnostics
-//! keep the first [`MAX_MISSING`] things not used and count the rest.
+//! What a page can make a load keep, and ask for, is bounded:
+//! - requests: at most [`MAX_STYLE_SHEETS`] style sheets, one request per distinct `img`
+//!   URL (at most [`MAX_IMAGES`]) and one per distinct image URL the style sheets name,
+//!   whichever and however many sheets name it (at most [`MAX_STYLE_IMAGES`]); a sheet keeps
+//!   at most [`lhtml_css::MAX_IMPORT_REFERENCES`] `@import`s, and none is discovered once the
+//!   sheets are all placed;
+//! - bytes: every reply's bytes count against [`MAX_LOAD_BYTES`], kept or refused; once it
+//!   is spent every outstanding and later request is refused without being asked for, so a
+//!   load reads at most the budget and the one reply that crossed it;
+//! - memory: an image named only by a style sheet keeps no target, a sheet's image
+//!   references are discovered once per sheet, and the diagnostics keep the first
+//!   [`MAX_MISSING`] things not used and count the rest;
+//! - bookkeeping: supplying a reply costs the same however many requests are outstanding.
 use super::*;
 use resource::{Decision, ResourceError, ResourcePolicy};
 use std::collections::{BTreeMap, HashSet};
+
+fn over_budget() -> String {
+    format!("the page's resources exceed {} MiB", MAX_LOAD_BYTES / (1024 * 1024))
+}
 
 /// The synchronous caller's resolver makes its own policy decision inside fetch.
 pub(super) struct ResolverPolicy;
@@ -54,8 +66,18 @@ enum Asset {
 pub struct Loading<'p> {
     session: Option<DocumentSession>,
     policy: &'p (dyn ResourcePolicy + Sync),
-    pending: Vec<ResourceRequest>,
-    targets: HashMap<ResourceRequest, Vec<Target>>,
+    /// Outstanding requests in the order they were discovered, by sequence number.
+    pending: BTreeMap<u64, ResourceRequest>,
+    /// Each outstanding request's sequence number and what its reply goes to.
+    targets: HashMap<ResourceRequest, (u64, Vec<Target>)>,
+    /// The sequence numbers of the outstanding requests for each URL ([`Loading::supply`]).
+    pending_by_url: HashMap<Url, Vec<u64>>,
+    /// How many outstanding requests are for style sheets ([`Loading::styles_ready`]).
+    pending_styles: usize,
+    next_request: u64,
+    /// Whether a `data:` URL is decoded here; the synchronous load leaves it to its resolver,
+    /// whose policy decides (`PolicyResolver` decodes it after asking).
+    decode_data: bool,
     cache: HashMap<ResourceRequest, Result<Asset, String>>,
     sheets: BTreeMap<Vec<usize>, SheetEntry>,
     sheet_count: usize,
@@ -72,12 +94,21 @@ pub struct Loading<'p> {
 }
 
 impl<'p> Loading<'p> {
-    pub(super) fn new(session: DocumentSession, policy: &'p (dyn ResourcePolicy + Sync), document_bytes: u64) -> Self {
+    pub(super) fn new(
+        session: DocumentSession,
+        policy: &'p (dyn ResourcePolicy + Sync),
+        document_bytes: u64,
+        decode_data: bool,
+    ) -> Self {
         let mut load = Self {
             session: Some(session),
             policy,
-            pending: Vec::new(),
+            pending: BTreeMap::new(),
             targets: HashMap::new(),
+            pending_by_url: HashMap::new(),
+            pending_styles: 0,
+            next_request: 0,
+            decode_data,
             cache: HashMap::new(),
             sheets: BTreeMap::new(),
             sheet_count: 0,
@@ -188,6 +219,11 @@ impl<'p> Loading<'p> {
                 Destination::Style
             }
             Target::Image(node) => {
+                // one request per image URL the sheets name, whichever sheet named it first
+                // (its initiator): 256 sheets naming the same 256 images ask for 256
+                if node.is_none() && self.style_image_urls.contains(&url) {
+                    return;
+                }
                 let (urls, limit) = if node.is_some() {
                     (&mut self.image_urls, MAX_IMAGES)
                 } else {
@@ -215,19 +251,64 @@ impl<'p> Loading<'p> {
             self.missing(request.url.as_str(), &format!("denied: {reason}"));
         } else if let Some(asset) = self.cache.get(&request).cloned() {
             self.apply(&request, d.target, &asset);
-        } else {
-            let fresh = !self.targets.contains_key(&request);
-            let targets = self.targets.entry(request.clone()).or_default();
+        } else if let Some((_, targets)) = self.targets.get_mut(&request) {
             if !matches!(d.target, Target::Image(None)) {
                 targets.push(d.target);
             }
-            if fresh {
-                self.pending.push(request.clone());
-                // a `data:` URL is its own reply: decoded here, never sent to the host
-                if request.url.scheme() == "data" {
-                    let reply = resource::decode_data_url(&request.url);
-                    self.supply_request(&request, reply);
-                }
+        } else {
+            // (what is discovered once the budget is spent comes from the reply that spent
+            // it, and supply_request refuses it with the rest)
+            let targets = match d.target {
+                Target::Image(None) => Vec::new(),
+                target => vec![target],
+            };
+            let seq = self.next_request;
+            self.next_request += 1;
+            self.targets.insert(request.clone(), (seq, targets));
+            self.pending_by_url.entry(request.url.clone()).or_default().push(seq);
+            self.pending_styles += usize::from(request.destination == Destination::Style);
+            self.pending.insert(seq, request.clone());
+            // a `data:` URL is its own reply: decoded here, never sent to the host
+            if self.decode_data && request.url.scheme() == "data" {
+                let reply = resource::decode_data_url(&request.url);
+                self.supply_request(&request, reply);
+            }
+        }
+    }
+
+    /// Takes `request` off the outstanding ones: its sequence number and targets, or `None`
+    /// when it is not outstanding.
+    fn take_pending(&mut self, request: &ResourceRequest) -> Option<Vec<Target>> {
+        let (seq, targets) = self.targets.remove(request)?;
+        self.pending.remove(&seq);
+        self.pending_styles -= usize::from(request.destination == Destination::Style);
+        if let Some(seqs) = self.pending_by_url.get_mut(&request.url) {
+            seqs.retain(|&s| s != seq);
+            if seqs.is_empty() {
+                self.pending_by_url.remove(&request.url);
+            }
+        }
+        Some(targets)
+    }
+
+    /// Whether `request` still waits for its reply (false once the budget is spent: the
+    /// synchronous load asks its resolver only for these).
+    pub fn is_pending(&self, request: &ResourceRequest) -> bool {
+        self.targets.contains_key(request)
+    }
+
+    /// The budget is spent: every outstanding request is refused, in discovery order.
+    fn refuse_pending(&mut self) {
+        let refused: Result<Asset, String> = Err(over_budget());
+        let requests: Vec<_> = std::mem::take(&mut self.pending).into_values().collect();
+        for request in requests {
+            let targets = self.take_pending(&request).unwrap_or_default();
+            self.cache.insert(request.clone(), refused.clone());
+            if targets.is_empty() {
+                self.missing(request.url.as_str(), &over_budget());
+            }
+            for target in targets {
+                self.apply(&request, target, &refused);
             }
         }
     }
@@ -235,6 +316,15 @@ impl<'p> Loading<'p> {
     fn add_sheet(&mut self, mut slot: SheetSlot, sheet: Arc<StyleSheet>) {
         let base = sheet.base_url.as_ref().unwrap();
         for (index, reference) in sheet.import_references.iter().enumerate() {
+            if self.sheet_count >= MAX_STYLE_SHEETS {
+                // every slot is taken: the rest are counted once, not discovered
+                let rest = sheet.import_references.len() - index;
+                self.missing(
+                    base.as_str(),
+                    &format!("{rest} @imports not loaded: too many style sheets"),
+                );
+                break;
+            }
             let mut child = slot.clone();
             child.path.push(index);
             self.discover(
@@ -248,6 +338,16 @@ impl<'p> Loading<'p> {
         }
         // a sheet linked many times names its images once
         if self.sheets_with_images.insert(Arc::as_ptr(&sheet) as usize) {
+            if sheet.import_references_dropped > 0 {
+                self.missing(
+                    base.as_str(),
+                    &format!(
+                        "{} @imports past the first {} not loaded",
+                        sheet.import_references_dropped,
+                        lhtml_css::MAX_IMPORT_REFERENCES
+                    ),
+                );
+            }
             for reference in &sheet.image_references {
                 self.discover(
                     Discovery {
@@ -271,7 +371,7 @@ impl<'p> Loading<'p> {
 
     /// A snapshot of unfulfilled, policy-approved requests, stylesheets first.
     pub fn requests(&self) -> Vec<ResourceRequest> {
-        let mut requests = self.pending.clone();
+        let mut requests: Vec<_> = self.pending.values().cloned().collect();
         requests.sort_by_key(|request| request.destination != Destination::Style);
         requests
     }
@@ -280,46 +380,40 @@ impl<'p> Loading<'p> {
     /// this paints the page unstyled (a browser waits for the head's sheets); images may still
     /// be outstanding.
     pub fn styles_ready(&self) -> bool {
-        !self.pending.iter().any(|r| r.destination == Destination::Style)
+        self.pending_styles == 0
     }
 
     /// Supply by URL when it identifies a single request. Use supply_request when one
     /// URL has multiple destinations or initiators. Stale and unsolicited replies return false.
     pub fn supply(&mut self, url: &Url, reply: Result<Resource, ResourceError>) -> bool {
-        let mut matches = self.pending.iter().filter(|r| &r.url == url);
-        let Some(request) = matches.next().cloned() else {
-            return false;
+        let request = match self.pending_by_url.get(url).map(Vec::as_slice) {
+            Some(&[seq]) => self.pending[&seq].clone(),
+            _ => return false,
         };
-        if matches.next().is_some() {
-            return false;
-        }
         self.supply_request(&request, reply)
     }
 
     pub fn supply_request(&mut self, request: &ResourceRequest, reply: Result<Resource, ResourceError>) -> bool {
-        let Some(targets) = self.targets.remove(request) else {
+        let Some(targets) = self.take_pending(request) else {
             return false;
         };
-        self.pending.retain(|r| r != request);
         let (max_resource, budget) = (self.max_resource, self.budget);
         let session = self.session.as_mut().unwrap();
         let mut spent = 0;
         let asset = reply.map_err(|e| e.to_string()).and_then(|resource| {
+            let size = resource.bytes.len() as u64;
+            // the bytes were read whether they are kept or not
+            spent = size.min(budget);
             // a host may drop the fragment before it fetches
             if !same_resource(&resource.url, &request.url) {
                 return Err("unexpected resource URL".into());
             }
-            let size = resource.bytes.len() as u64;
             if size > max_resource {
                 return Err(format!("resource exceeds {} MiB", max_resource / (1024 * 1024)));
             }
             if size > budget {
-                return Err(format!(
-                    "the page's resources exceed {} MiB",
-                    MAX_LOAD_BYTES / (1024 * 1024)
-                ));
+                return Err(over_budget());
             }
-            spent = size;
             if request.destination == Destination::Style {
                 return Ok(Asset::Sheet(Arc::new(StyleSheet::parse(
                     &css_text(&resource.bytes),
@@ -361,6 +455,9 @@ impl<'p> Loading<'p> {
         }
         for target in targets {
             self.apply(request, target, &asset);
+        }
+        if self.budget == 0 {
+            self.refuse_pending();
         }
         self.dirty = true;
         true
@@ -462,7 +559,7 @@ mod tests {
         let requests = load.requests();
         assert_eq!(requests.len(), 1, "{requests:?}");
         assert_eq!(requests[0].url, url("a.png"));
-        let targets: usize = load.targets.values().map(Vec::len).sum();
+        let targets: usize = load.targets.values().map(|(_, t)| t.len()).sum();
         assert_eq!(targets, 0);
         // the refused one is reported once
         assert_eq!(missing_count(&load), 1);
@@ -497,8 +594,9 @@ mod tests {
         assert_eq!(requests.len(), MAX_STYLE_IMAGES + 1);
     }
 
-    /// Q6: every reply counts against the load's byte budget; one reply may bring at most
-    /// the per-resource limit (the limits are lowered here; their values are checked below).
+    /// Q6: every reply counts against the load's byte budget, kept or refused; one reply may
+    /// bring at most the per-resource limit; once the budget is spent the rest are refused
+    /// without being asked for (the limits are lowered here; their values are checked below).
     #[test]
     fn replies_count_against_the_resource_and_load_limits() {
         assert_eq!(resource::MAX_FILE_BYTES, 64 * 1024 * 1024);
@@ -506,10 +604,11 @@ mod tests {
         let mut engine = Engine::with_fixed_font();
         let mut load = begin(
             &engine,
-            "<link rel=stylesheet href=a.css><link rel=stylesheet href=b.css><link rel=stylesheet href=c.css>",
+            "<link rel=stylesheet href=a.css><link rel=stylesheet href=b.css>\
+             <link rel=stylesheet href=c.css><link rel=stylesheet href=d.css>",
         );
         load.max_resource = 10;
-        load.budget = 15;
+        load.budget = 25;
         let reply = |name: &str, bytes: &str| {
             Ok(Resource {
                 url: url(name),
@@ -517,9 +616,16 @@ mod tests {
                 bytes: bytes.as_bytes().to_vec(),
             })
         };
+        // kept: 16 left
         assert!(load.supply(&url("a.css"), reply("a.css", "p{x:1}   ")));
+        // over the per-resource limit, refused, and its 11 bytes were read all the same: 5 left
         assert!(load.supply(&url("b.css"), reply("b.css", "p{x:1}     ")));
+        // over what is left: refused, and the budget is spent
         assert!(load.supply(&url("c.css"), reply("c.css", "p{x:1}   ")));
+        // so d.css is no longer asked for
+        let d = load.requests().into_iter().find(|r| r.url == url("d.css"));
+        assert!(d.is_none(), "{d:?}");
+        assert!(!load.supply(&url("d.css"), reply("d.css", "p{x:1}")));
         let Step::Done(session) = load.step(&mut engine) else {
             panic!("still waiting")
         };
@@ -528,12 +634,187 @@ mod tests {
             .diagnostics
             .missing
             .iter()
-            .map(|m| m.reason.as_str())
+            .map(|m| (m.url.rsplit('/').next().unwrap().to_string(), m.reason.as_str()))
             .collect();
-        assert_eq!(reasons.len(), 2, "{reasons:?}");
-        assert!(reasons[0].contains("resource exceeds"), "{reasons:?}");
-        assert!(reasons[1].contains("the page's resources exceed"), "{reasons:?}");
+        assert_eq!(reasons.len(), 3, "{reasons:?}");
+        assert!(
+            reasons[0].0 == "b.css" && reasons[0].1.contains("resource exceeds"),
+            "{reasons:?}"
+        );
+        for (i, name) in [(1, "c.css"), (2, "d.css")] {
+            assert!(
+                reasons[i].0 == name && reasons[i].1.contains("the page's resources exceed"),
+                "{reasons:?}"
+            );
+        }
         assert_eq!(session.rendered().diagnostics.style_sheets, 1);
+    }
+
+    /// A resolver that counts what it is asked and the bytes it hands back: `s.css?k` names
+    /// `big.gif?0` to `big.gif?255`; each image is `image_bytes` long.
+    struct Counting {
+        sheet: String,
+        image_bytes: usize,
+        sheet_requests: std::sync::atomic::AtomicUsize,
+        image_requests: std::sync::atomic::AtomicUsize,
+        image_urls: std::sync::Mutex<HashSet<String>>,
+        bytes: std::sync::atomic::AtomicU64,
+    }
+
+    impl Counting {
+        fn new(image_bytes: usize) -> Counting {
+            Counting {
+                sheet: (0..256)
+                    .map(|i| format!("p{i}{{background:url(big.gif?{i})}}"))
+                    .collect(),
+                image_bytes,
+                sheet_requests: Default::default(),
+                image_requests: Default::default(),
+                image_urls: Default::default(),
+                bytes: Default::default(),
+            }
+        }
+    }
+
+    impl resource::ResourceResolver for Counting {
+        fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
+            use std::sync::atomic::Ordering::Relaxed;
+            let bytes = match request.url.path() {
+                "/site/s.css" => {
+                    self.sheet_requests.fetch_add(1, Relaxed);
+                    self.sheet.clone().into_bytes()
+                }
+                "/site/big.gif" => {
+                    self.image_requests.fetch_add(1, Relaxed);
+                    self.image_urls.lock().unwrap().insert(request.url.to_string());
+                    // a 1x1 GIF's header when small, nothing an engine can read when large
+                    let mut image = if self.image_bytes < 1024 {
+                        b"GIF89a\x01\x00\x01\x00".to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    image.resize(self.image_bytes, 0);
+                    image
+                }
+                _ => {
+                    return Err(ResourceError::NotFound {
+                        url: request.url.clone(),
+                    });
+                }
+            };
+            self.bytes.fetch_add(bytes.len() as u64, Relaxed);
+            Ok(Resource {
+                url: request.url.clone(),
+                media_type: None,
+                bytes,
+            })
+        }
+    }
+
+    /// The T32 verification's page (V1): 256 links to 256 sheet URLs (`s.css?k`), each the
+    /// same sheet naming the same 256 images. It used to ask for 65,536 images, each sheet's
+    /// own; an image the sheets name is asked for once, whichever sheets name it.
+    fn many_sheets_naming_the_same_images() -> DocumentInput {
+        let html: String = (0..MAX_STYLE_SHEETS)
+            .map(|k| format!("<link rel=stylesheet href='s.css?{k}'>"))
+            .collect();
+        DocumentInput::html(html, url("index.html"))
+    }
+
+    #[test]
+    fn an_image_the_sheets_name_is_requested_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut engine = Engine::with_fixed_font();
+        let site = Counting::new(64);
+        let session = engine
+            .load(&many_sheets_naming_the_same_images(), Viewport::new(100., 100.), &site)
+            .unwrap();
+        assert_eq!(site.sheet_requests.load(Relaxed), MAX_STYLE_SHEETS);
+        let distinct = site.image_urls.lock().unwrap().len();
+        assert_eq!(distinct, 256);
+        assert_eq!(site.image_requests.load(Relaxed), distinct);
+        assert_eq!(session.rendered().diagnostics.missing, []);
+    }
+
+    /// V1: once the budget is spent the resolver is not asked again. Each image here is 2 MiB
+    /// (and not one the engine can size, so nothing is kept): 512 MiB if every one were
+    /// read. At most the budget and the one reply that crossed it are read.
+    #[test]
+    fn a_spent_budget_stops_the_asking() {
+        use std::sync::atomic::Ordering::Relaxed;
+        const IMAGE: usize = 2 * 1024 * 1024;
+        let mut engine = Engine::with_fixed_font();
+        let site = Counting::new(IMAGE);
+        let session = engine
+            .load(&many_sheets_naming_the_same_images(), Viewport::new(100., 100.), &site)
+            .unwrap();
+        let read = site.bytes.load(Relaxed);
+        assert!(read <= MAX_LOAD_BYTES + IMAGE as u64, "{read} bytes read");
+        let asked = site.image_requests.load(Relaxed);
+        assert!(asked < 256 && asked > 100, "{asked} images asked for");
+        let diagnostics = &session.rendered().diagnostics;
+        let over = diagnostics
+            .missing
+            .iter()
+            .filter(|m| m.reason.contains("the page's resources exceed"))
+            .count();
+        // the image that crossed the budget and every one not asked for
+        assert_eq!(over, 256 - asked + 1, "{diagnostics:?}");
+    }
+
+    /// V2: once every style sheet slot is taken, a sheet's `@import`s are counted once each
+    /// time the sheet is placed, not discovered one by one (a sheet of 100,000 linked 255
+    /// times was 25 million refused discoveries); past 256 in one sheet they are not kept.
+    #[test]
+    fn imports_past_the_sheet_limit_are_counted_not_discovered() {
+        let mut engine = Engine::with_fixed_font();
+        let css: String = (0..300).map(|i| format!("@import 'i{i}.css';")).collect();
+        let mut site = MemoryResolver::new();
+        site.insert(&url("big.css"), Some("text/css"), css.as_str());
+        let html = "<link rel=stylesheet href=big.css>".repeat(MAX_STYLE_SHEETS);
+        let session = engine
+            .load(
+                &DocumentInput::html(html, url("index.html")),
+                Viewport::new(100., 100.),
+                &site,
+            )
+            .unwrap();
+        let diagnostics = &session.rendered().diagnostics;
+        let reported = diagnostics.missing.len() + diagnostics.missing_dropped;
+        // one for the 44 past 256 in the sheet, one for each of the 256 places it fills
+        assert_eq!(reported, 1 + MAX_STYLE_SHEETS, "{:?}", &diagnostics.missing[..3]);
+        let said = |text: &str| diagnostics.missing.iter().filter(|m| m.reason.contains(text)).count();
+        assert_eq!(said("44 @imports past the first 256"), 1);
+        assert_eq!(said("256 @imports not loaded"), MAX_STYLE_SHEETS);
+    }
+
+    /// V6: the synchronous load leaves `data:` URLs to its resolver, whose policy decides.
+    #[test]
+    fn the_synchronous_load_asks_its_resolver_for_data_urls() {
+        struct Refusing(std::sync::Mutex<Vec<String>>);
+        impl resource::ResourceResolver for Refusing {
+            fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
+                self.0.lock().unwrap().push(request.url.to_string());
+                Err(ResourceError::Denied {
+                    url: request.url.clone(),
+                    reason: "no data: here".into(),
+                })
+            }
+        }
+        let mut engine = Engine::with_fixed_font();
+        let site = Refusing(Default::default());
+        let session = engine
+            .load(
+                &DocumentInput::html(
+                    "<link rel=stylesheet href='data:text/css,div%7Bheight:5px%7D'>",
+                    url("index.html"),
+                ),
+                Viewport::new(100., 100.),
+                &site,
+            )
+            .unwrap();
+        assert_eq!(site.0.lock().unwrap().len(), 1);
+        assert_eq!(session.rendered().diagnostics.style_sheets, 0);
     }
 
     /// M10, m8: a reply for another URL is refused; one without the request's fragment is

@@ -360,17 +360,21 @@ impl<T: TextSystem> Engine<T> {
 impl<T: TextSystem + Send> Engine<T> {
     /// Loads a document: parses it, fetches what it names through `resolver` (on the
     /// caller's thread), and renders it for `viewport` (styled, laid out and painted on the
-    /// engine's own stack, [`on_engine_stack`]).
+    /// engine's own stack, [`on_engine_stack`]). `data:` URLs go to the resolver too, so its
+    /// policy decides them; once [`MAX_LOAD_BYTES`] is spent the resolver is not asked again.
     pub fn load(
         &mut self,
         input: &DocumentInput,
         viewport: Viewport,
         resolver: &dyn ResourceResolver,
     ) -> Result<DocumentSession, RenderError> {
-        let mut loading = self.begin_with_policy(input, viewport, &loading::ResolverPolicy)?;
+        let mut loading = self.begin_loading(input, viewport, &loading::ResolverPolicy, false)?;
         loop {
             for request in loading.requests() {
-                loading.supply_request(&request, resolver.fetch(&request));
+                // a reply that spends the budget refuses the rest unasked
+                if loading.is_pending(&request) {
+                    loading.supply_request(&request, resolver.fetch(&request));
+                }
             }
             if let Step::Done(session) = loading.step(self) {
                 return Ok(*session);
@@ -388,6 +392,18 @@ impl<T: TextSystem + Send> Engine<T> {
         input: &DocumentInput,
         viewport: Viewport,
         policy: &'p (dyn resource::ResourcePolicy + Sync),
+    ) -> Result<Loading<'p>, RenderError> {
+        self.begin_loading(input, viewport, policy, true)
+    }
+
+    /// `decode_data`: whether `data:` URLs are decoded inside the load (a host's load) or
+    /// asked of the resolver (the synchronous load, whose resolver holds the policy).
+    fn begin_loading<'p>(
+        &self,
+        input: &DocumentInput,
+        viewport: Viewport,
+        policy: &'p (dyn resource::ResourcePolicy + Sync),
+        decode_data: bool,
     ) -> Result<Loading<'p>, RenderError> {
         if input.bytes.len() as u64 > resource::MAX_FILE_BYTES {
             return Err(RenderError::DocumentTooLarge);
@@ -448,7 +464,7 @@ impl<T: TextSystem + Send> Engine<T> {
                 diagnostics,
             },
         };
-        Ok(Loading::new(session, policy, input.bytes.len() as u64))
+        Ok(Loading::new(session, policy, input.bytes.len() as u64, decode_data))
     }
 
     /// The incremental relayout hook: renders a loaded document for a new viewport without

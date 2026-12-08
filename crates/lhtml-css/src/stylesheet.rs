@@ -99,6 +99,11 @@ pub enum CssRule {
 /// without them (a 64 MiB sheet could name three million).
 pub const MAX_IMAGE_REFERENCES: usize = 1024;
 
+/// The most `@import`s one sheet keeps: no document places more style sheets than this
+/// (`lhtml_engine::MAX_STYLE_SHEETS`), so the rest could never load (a 64 MiB sheet could
+/// name three million).
+pub const MAX_IMPORT_REFERENCES: usize = 256;
+
 /// A parsed style sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleSheet {
@@ -107,8 +112,11 @@ pub struct StyleSheet {
     /// document's for a `<style>` element).
     pub base_url: Option<Url>,
     pub rules: Vec<CssRule>,
-    /// Original spellings, before URL normalization, for the host's resource policy.
+    /// Original spellings, before URL normalization, for the host's resource policy: the
+    /// first [`MAX_IMPORT_REFERENCES`] top-level `@import`s.
     pub import_references: Vec<String>,
+    /// How many `@import`s past the first [`MAX_IMPORT_REFERENCES`] were not kept.
+    pub import_references_dropped: usize,
     /// Image references in background and list-style declarations, each once, in the order
     /// first named, at most [`MAX_IMAGE_REFERENCES`].
     pub image_references: Vec<String>,
@@ -126,6 +134,7 @@ impl StyleSheet {
             base_url,
             rules: Vec::new(),
             import_references: Vec::new(),
+            import_references_dropped: 0,
             image_references: Vec::new(),
             unknown_properties: Vec::new(),
             dropped_rules: 0,
@@ -188,7 +197,11 @@ impl StyleSheet {
                                 _ => None,
                             });
                             if let Some(url) = url {
-                                self.import_references.push(url.clone());
+                                if self.import_references.len() < MAX_IMPORT_REFERENCES {
+                                    self.import_references.push(url.clone());
+                                } else {
+                                    self.import_references_dropped += 1;
+                                }
                                 let resolved = self
                                     .base_url
                                     .as_ref()
@@ -282,6 +295,20 @@ mod tests {
         let mut narrow = Vec::new();
         sheet.effective_rules(&MediaContext::screen(400.0, 600.0), &mut narrow);
         assert_eq!(narrow.len(), 2);
+    }
+
+    /// T32 verification V2: a sheet keeps at most MAX_IMPORT_REFERENCES `@import`s (no
+    /// document places more sheets) and counts the rest; a sheet of 100,000 was discovered
+    /// again, whole, for every slot it filled.
+    #[test]
+    fn import_references_are_capped_and_counted() {
+        let css: String = (0..MAX_IMPORT_REFERENCES + 100)
+            .map(|i| format!("@import 'i{i}.css';"))
+            .collect();
+        let sheet = StyleSheet::parse(&css, Origin::Author, None, QuirksMode::NoQuirks);
+        assert_eq!(sheet.import_references.len(), MAX_IMPORT_REFERENCES);
+        assert_eq!(sheet.import_references[..2], ["i0.css", "i1.css"]);
+        assert_eq!(sheet.import_references_dropped, 100);
     }
 
     /// Each image reference once, at most MAX_IMAGE_REFERENCES (T32 review B2: a sheet of
