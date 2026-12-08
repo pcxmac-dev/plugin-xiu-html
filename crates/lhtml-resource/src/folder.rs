@@ -450,4 +450,106 @@ pub(super) mod nt {
             let _ = std::fs::remove_dir(link);
         })
     }
+
+    /// T32 verification V4: `parse_link` on REPARSE_DATA_BUFFERs built here, so the symbolic
+    /// link branch runs on every Windows account (making a real symbolic link needs a
+    /// privilege or developer mode, and the file test skips without it).
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::path::Path;
+
+        fn wide(text: &str) -> Vec<u8> {
+            text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        }
+
+        /// A reparse buffer: `tag`, then `flags` for a symbolic link, then the two names in
+        /// the order given (`print_first`), with the offsets and lengths that say where.
+        fn buffer(tag: u32, flags: Option<u32>, substitute: &str, print: &str, print_first: bool) -> Vec<u8> {
+            let (substitute, print) = (wide(substitute), wide(print));
+            let (sub_at, print_at) = if print_first {
+                (print.len(), 0)
+            } else {
+                (0, substitute.len())
+            };
+            let mut data = tag.to_le_bytes().to_vec();
+            let length = 8 + flags.map_or(0, |_| 4) + substitute.len() + print.len();
+            data.extend((length as u16).to_le_bytes());
+            data.extend(0u16.to_le_bytes());
+            for n in [sub_at, substitute.len(), print_at, print.len()] {
+                data.extend((n as u16).to_le_bytes());
+            }
+            if let Some(flags) = flags {
+                data.extend(flags.to_le_bytes());
+            }
+            if print_first {
+                data.extend(print.iter().chain(&substitute));
+            } else {
+                data.extend(substitute.iter().chain(&print));
+            }
+            data
+        }
+
+        fn symlink(substitute: &str, print: &str, relative: bool, print_first: bool) -> Vec<u8> {
+            let flags = Some(u32::from(relative) * SYMLINK_FLAG_RELATIVE);
+            buffer(IO_REPARSE_TAG_SYMLINK, flags, substitute, print, print_first)
+        }
+
+        #[test]
+        fn symbolic_link_buffers_are_read_on_every_account() {
+            let absolute = Some(Path::new(r"C:\site\theme\a.css").to_path_buf());
+            for print_first in [false, true] {
+                let link = symlink(r"\??\C:\site\theme\a.css", r"C:\site\theme\a.css", false, print_first);
+                assert_eq!(parse_link(&link), absolute, "print first: {print_first}");
+            }
+            // a relative target is the text as written, for the walk to resolve inside
+            let relative = symlink(r"..\theme\a.css", r"..\theme\a.css", true, false);
+            assert_eq!(parse_link(&relative), Some(Path::new(r"..\theme\a.css").to_path_buf()));
+            // the same text without the relative flag is no drive's path
+            assert_eq!(parse_link(&symlink(r"..\theme\a.css", "", false, false)), None);
+            // another machine, a volume, a device, a drive without its root: refused
+            for target in [
+                r"\??\UNC\server\share\a.css",
+                r"\??\Volume{01234567-89ab-cdef-0123-456789abcdef}\a.css",
+                r"\??\GLOBALROOT\Device\HarddiskVolume1\a.css",
+                r"\??\C:",
+                r"\??\1:\a.css",
+                r"C:\site\a.css",
+            ] {
+                assert_eq!(parse_link(&symlink(target, "", false, false)), None, "{target}");
+            }
+            // a junction's names start four bytes sooner
+            let junction = buffer(IO_REPARSE_TAG_MOUNT_POINT, None, r"\??\D:\x", r"D:\x", false);
+            assert_eq!(parse_link(&junction), Some(Path::new(r"D:\x").to_path_buf()));
+            // another tag (here a deduplicated file's) is not a link
+            let other = buffer(0x8000_0013, Some(0), r"\??\C:\x", "", false);
+            assert_eq!(parse_link(&other), None);
+        }
+
+        /// A buffer cut anywhere before the end of its substitute name is refused, never read
+        /// past (and never a panic); once that name is whole, the print name is not needed.
+        #[test]
+        fn truncated_link_buffers_are_refused() {
+            for print_first in [false, true] {
+                let link = symlink(r"\??\C:\a\b.css", r"C:\a\b.css", false, print_first);
+                let substitute_end = if print_first {
+                    link.len()
+                } else {
+                    20 + wide(r"\??\C:\a\b.css").len()
+                };
+                for cut in 0..link.len() {
+                    let parsed = parse_link(&link[..cut]);
+                    if cut < substitute_end {
+                        assert_eq!(parsed, None, "cut at {cut}, print first: {print_first}");
+                    } else {
+                        assert_eq!(parsed, Some(Path::new(r"C:\a\b.css").to_path_buf()), "cut at {cut}");
+                    }
+                }
+            }
+            // an offset that points past the buffer
+            let mut link = symlink(r"\??\C:\x", "", false, false);
+            link[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
+            assert_eq!(parse_link(&link), None);
+        }
+    }
 }
