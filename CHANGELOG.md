@@ -33,6 +33,24 @@ has a test that fails with the fix undone.
   reach the host (m9); `Loading::styles_ready()` tells a host when a paint would no longer be unstyled (m19);
   `begin_with_policy` takes `&(dyn ResourcePolicy + Sync)`, so a load can move to a fetching thread (m18); an image
   that cannot be sized says whether its format was known (m20).
+- Elements (M1-M5, M7, M11, m10-m14), with API changes a host sees: `ElementData::ApiCards` takes `ApiCards { title,
+  empty, cards }`, `ApiCard` has `key` and `open`, and `ElementData::Icon` takes `Icon { name, letters, state,
+  progress }`; `HostEvent::Fold` and `Input::Blur` are new; `Engine::set_scroll`, `Engine::close_menus`,
+  `Engine::navigate` and `DocumentSession::open_menu` are new; `tab_address`, `parse_address` and `data_label` are
+  public. A context menu stays on the part of the page on screen at the host's scroll offset (M1). An open menu closes
+  on a scroll (unless the finger that held it is still down), a new width (a long-press menu keeps through a height
+  change), a blur and `close_menus` (M2). The lm-* colours fall back to liminal.css's `--panel`, `--accent` and `--text`
+  before the light defaults (M3). Tab stops are buttons, links, open menus' items and each tablist's selected tab only
+  (M4). lm-icon draws named icons (`name=`; stand-in marks until the atlas, Q2) and icons.js's ten data states with
+  `dataLabel`'s words as its name (M5). lm-api-cards has a title line, an empty line, the only card open at first,
+  `Fold` events for the host's fold memory, and docs links for `https:` URLs only (M7). lm-tabs speaks the platform's
+  address grammar: `#name` for the first tab, `#name/key` for the others, no event for the selected tab, no address
+  for an unnamed lm-tabs, read back by `navigate` (M11, Q8). Theme names match exactly, as theme.js, and lm-theme draws
+  nothing by default (m10). Non-finite input is dropped (m11). Up and Down no longer move along tabs, and Space no
+  longer follows a link (m12). The menu button closes its own menu and opens it under itself; a menu with neither `for`
+  nor `global` is no longer the whole page's context menu (m13, Q4). Tab panels have the tabpanel role and their tab's
+  name, and each docs link is named for its API (m14). The demo uses `for`, an `https:` docs link and icons.js's
+  `current` state; its golden is unchanged.
 
 ## 0.1.0 (2026-12-03)
 

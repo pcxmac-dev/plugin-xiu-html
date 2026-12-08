@@ -282,6 +282,11 @@ impl DocumentSession {
         self.viewport
     }
 
+    /// The lm-menu whose popup is open (menu.js's `shown`).
+    pub fn open_menu(&self) -> Option<NodeId> {
+        self.elements.open_menu()
+    }
+
     /// An image the document loaded, by the URL in the display list's image table.
     pub fn image(&self, url: &str) -> Option<&Resource> {
         self.image_resources.get(url)
@@ -448,10 +453,46 @@ impl<T: TextSystem + Send> Engine<T> {
     /// grow behind this call.
     pub fn set_viewport<'s>(&mut self, session: &'s mut DocumentSession, viewport: Viewport) -> &'s Rendered {
         if session.viewport != viewport {
+            // a new size closes an open menu (menu.js:89)
+            let _ = session.elements.resized(
+                &mut session.document,
+                session.viewport.width != viewport.width,
+                session.viewport.height != viewport.height,
+            );
             session.viewport = viewport;
             on_engine_stack(|| self.restyle_and_render(session));
         }
         &session.rendered
+    }
+
+    /// The host's scroll offset of the document, in CSS px (Xiu owns scrolling): an element's
+    /// popup is kept inside the part of the document on screen. Call it before the input that
+    /// follows a scroll; it does not paint.
+    pub fn set_scroll(&mut self, session: &mut DocumentSession, x: f32, y: f32) {
+        session.elements.scroll = (x, y);
+    }
+
+    /// Closes an open menu (menu.js's `close()`); false when none was open.
+    pub fn close_menus(&mut self, session: &mut DocumentSession) -> bool {
+        let mut change = elements::input::Change::default();
+        session.elements.close(&mut session.document, &mut change);
+        if change.dirty.is_empty() {
+            return false;
+        }
+        on_engine_stack(|| self.update_layout(session, &change.dirty));
+        true
+    }
+
+    /// Shows the tab an address names, in the platform's grammar (`#name` for a named
+    /// lm-tabs' first tab, `#name/key` for another; the whole address decoded before it is
+    /// split): what a host calls on load, Back and Forward. No [`elements::HostEvent`] is
+    /// sent; false when no lm-tabs has that name or its tab is shown already.
+    pub fn navigate(&mut self, session: &mut DocumentSession, address: &str) -> bool {
+        let Some(node) = session.elements.navigate(&mut session.document, address) else {
+            return false;
+        };
+        on_engine_stack(|| self.update_layout(session, &[node]));
+        true
     }
 
     fn restyle_and_render(&mut self, session: &mut DocumentSession) {

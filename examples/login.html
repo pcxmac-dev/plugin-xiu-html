@@ -15,20 +15,20 @@
   lm-side { padding: 8px; border-left: 3px solid #387657; margin: 10px 0; }
 </style>
 <header>
-  <lm-icon letters="L" state="ready" aria-label="Login ready"></lm-icon>
-  <lm-theme name="Paper" aria-label="Current theme"></lm-theme>
+  <lm-icon letters="L" state="current" aria-label="Login"></lm-icon>
+  <lm-theme name="paper" aria-label="Current theme"></lm-theme>
 </header>
 <lm-tabs title="Login" name="login" selected="api">
   <lm-tab value="account" label="Account">Signed in locally</lm-tab>
   <lm-tab value="api" label="API">
-    <lm-api-cards aria-label="External APIs">
-      <lm-card title="Identity" docs="/docs/identity">Account and session lookup</lm-card>
+    <lm-api-cards id="apis" aria-label="External APIs">
+      <lm-card title="Identity" docs="https://example.com/docs/identity">Account and session lookup</lm-card>
       <lm-card title="Vault">Sealed entries for the selected user</lm-card>
     </lm-api-cards>
   </lm-tab>
 </lm-tabs>
 <lm-side tool="API explorer" pick="Identity" aria-label="Selection details"></lm-side>
-<lm-menu title="Actions">
+<lm-menu title="Actions" for="apis">
   <lm-item value="inspect">Inspect selection</lm-item>
   <lm-item value="copy-name">Copy name</lm-item>
 </lm-menu>
