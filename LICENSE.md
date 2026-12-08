@@ -92,8 +92,9 @@ demo HTML and its golden PNGs are original 0BSD fixtures.
 
 Which of the five a binary compiles in, so Xiu's notices file takes the right ones: on Linux, rustix and
 linux-raw-sys (rustix's raw-syscall backend); on other Unix targets (libc-backed), rustix, errno and libc; on Windows
-and in the browser (WASM) build, none of them (windows-sys and windows-link are locked only as errno's dependencies on
-Windows, where nothing pulls errno in).
+and in the browser (WASM) build, none of them (windows-sys and windows-link are locked only as the Windows
+dependencies of rustix and errno, and `lhtml-resource` depends on rustix on Unix only, so nothing pulls either in on
+Windows).
 
 ### 0.1.0 dependency inventory
 

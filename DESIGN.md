@@ -218,9 +218,11 @@ Sheet positions follow document and import order, independent of reply order.
 ones already in flight. Supplying a stylesheet discovers its imports and image references
 relative to its own URL. Call `Loading::paint` at any point; before `Loading::styles_ready` is true the page draws
 without the style sheets still to come (a browser waits for the head's sheets), so a host that does not want an
-unstyled flash paints after it (images may come later). `data:` URLs are decoded inside the load and never requested. On completion, `step` hands
+unstyled flash paints after it (images may come later). In a host's load `data:` URLs are decoded inside the load and never requested. On completion, `step` hands
 the session to the caller exactly once. The synchronous `load` drives this protocol
-with the caller's resolver, retaining the resolver's policy. The CLI decodes the image
+with the caller's resolver, retaining the resolver's policy: it hands `data:` URLs to the resolver too
+(`PolicyResolver` decodes them once its policy allows), and asks only for requests still pending
+(`Loading::is_pending`), so a spent budget stops the asking. The CLI decodes the image
 bytes held by that session when drawing the local document.
 
 ## Scrolling, fixed and sticky boxes (proposal)
@@ -287,11 +289,21 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 - **CSS:** blocks and functions nest no deeper than 64 in parsed values (`lhtml_css::syntax::MAX_NESTING`; deeper
   ones are read to their end and kept empty), and one `var()` substitution makes no more than 65,536 values
   (`MAX_SUBSTITUTED_VALUES`), so custom properties that double each other cannot grow without end.
-- **Loading:** 256 style sheets, `@import`s 8 deep, 1,024 images for `img`s and 256 more named by style sheets
-  (each sheet keeps at most 1,024 distinct image references, and a sheet linked many times names them once), 64 MiB a
-  file or reply, and 256 MiB per load, the document and every reply together (`MAX_LOAD_BYTES`; *proposed (Q6 of the
-  T32 review), for the user's review*). The diagnostics list the first 1,000 things not used and count the rest.
-  Before these, one 460 KB sheet linked 200 times made 0.2.0's first build peak at 436 MiB (T32 review, B2).
+- **Loading:** what a page can make a load keep and ask for is bounded; the CPU it costs is not (below).
+  - Requests: 256 style sheets (`<style>`, `<link>` and `@import` together), `@import`s 8 deep, each sheet keeping
+    its first 256 `@import`s and counting the rest; one request per distinct `img` URL, 1,024 at most; and one
+    request per distinct image URL the style sheets name, whichever and however many sheets name it, 256 at most.
+    Once every sheet slot is taken a sheet's `@import`s are counted, not discovered.
+  - Bytes: 64 MiB a file or reply, and 256 MiB per load, the document and every reply together, kept or refused
+    (`MAX_LOAD_BYTES`; *proposed (Q6 of the T32 review), for the user's review*). Once it is spent every outstanding
+    and later request is refused without being asked for, so a load reads at most the budget and the one reply that
+    crossed it (a resolver is handed no budget, so it reads that reply whole, at most 64 MiB).
+  - Memory: each sheet keeps at most 1,024 distinct image references and a sheet linked many times names them once;
+    an image only a style sheet names keeps no target; the diagnostics list the first 1,000 things not used and count
+    the rest. Supplying a reply costs the same however many requests are outstanding.
+  - Before these, one 460 KB sheet linked 200 times made 0.2.0's first build peak at 436 MiB (T32 review, B2), and a
+    20 KB page of 256 sheet URLs naming the same 256 images asked for 65,536 images and read 4 GiB of 64 KiB replies
+    in 51 s (T32 verification, V1).
 
 Each limit has a test past it (ten thousand nested `div`s, a hundred thousand nested `(`, thirty doubling custom
 properties). Still open: the CPU a page can cost (selector matching walks ancestors without the usual shortcuts, and
@@ -349,7 +361,9 @@ and the walk starts again from the folder; 32 links at most. A link out of the f
 target, so a page cannot learn whether it exists; a path outside the folder is refused by its text whether or not it
 exists. Unix never opens a FIFO or a device (its type is read first). Windows asks no backup intent, so a host holding
 the backup privilege still reads only what the file's ACL allows. The byte limit applies during the read as well as
-to metadata. The provider is not in the browser build. `MemoryResolver` holds resources in memory, for tests and for pages bundled with
+to metadata. A hard link is not a link to the walk: a hard link inside the folder to a file outside it is that file,
+and is served (any walk does so; making one takes a writer inside the folder, on the same volume, with access to the
+file). The provider is not in the browser build. `MemoryResolver` holds resources in memory, for tests and for pages bundled with
 an app. There is no network provider. The CLI reads a display list's images from a file through the same resolver as
 a page's, since such a list is as untrusted as a page.
 

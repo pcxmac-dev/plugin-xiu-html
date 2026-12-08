@@ -24,7 +24,7 @@ has a test that fails with the fix undone.
   refused instead of panicking in `fetch_relative` (m5); tests use fresh scratch folders (m21) and make their own
   junctions, so the reparse checks run on every Windows machine, not only where `LHTML_JUNCTION_ROOT` is set (M10);
   `LocalFileProvider::max_bytes()` is new.
-- B2 · Loading is bounded whatever the page: `StyleSheet::image_references` keeps each reference once, at most
+- B2 · What a load keeps is bounded (what it asks for, after the verification below): `StyleSheet::image_references` keeps each reference once, at most
   `MAX_IMAGE_REFERENCES` (1,024); a sheet's images are discovered once, not once per `<link>` that applies it; an image
   only a style sheet names keeps no target; style sheet images have their own budget, `MAX_STYLE_IMAGES` (256), so they
   no longer spend the `img`s' 1,024 (m6); every reply counts against `MAX_LOAD_BYTES`, 256 MiB per load (Q6, m7,
@@ -51,6 +51,17 @@ has a test that fails with the fix undone.
   nor `global` is no longer the whole page's context menu (m13, Q4). Tab panels have the tabpanel role and their tab's
   name, and each docs link is named for its API (m14). The demo uses `for`, an `https:` docs link and icons.js's
   `current` state; its golden is unchanged.
+- After the verification (planning `logs/2026-12-07/T32/verify.md`), what a load asks for is bounded too (V1): an
+  image the style sheets name is requested once, whichever and however many sheets name it (256 sheet URLs naming the
+  same 256 images asked for 65,536); every reply's bytes count against `MAX_LOAD_BYTES`, kept or refused, and once it
+  is spent the outstanding requests are refused unasked and `Engine::load` no longer asks its resolver
+  (`Loading::is_pending` is new), so a load reads at most the budget and the reply that crossed it; supplying a reply
+  no longer walks every outstanding request. A sheet keeps at most `lhtml_css::MAX_IMPORT_REFERENCES` (256, new)
+  `@import`s and counts the rest in `StyleSheet::import_references_dropped` (new), and once every sheet slot is taken
+  a sheet's `@import`s are counted, not discovered (V2). The synchronous load hands `data:` URLs to its resolver, whose
+  policy decides (V6). `Engine::set_scroll` closes an open menu when the offset changes and no finger is down, as a
+  wheel does, and returns whether one closed (V5). New tests: fetch's read limit through fetch itself, theme escaping
+  with a balanced payload (V3), and `parse_link` on built reparse buffers on every Windows account (V4).
 - M9 · Display list 0.2 is frozen: `fixtures/0.2/every-item.{lhdl,json}` (the 0.1 sample with a region of every role)
   and a 0.2 writer test. `validate` refuses a region whose role is not in `ROLES` (new, eleven roles), a name over
   `MAX_NAME_BYTES` (4 KiB) or names over `MAX_NAMES_BYTES` (16 MiB) together, as `ValidationError::BadRegion` (new);
