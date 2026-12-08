@@ -8,12 +8,14 @@
 //!   at most [`lhtml_css::MAX_IMPORT_REFERENCES`] `@import`s, and none is discovered once the
 //!   sheets are all placed;
 //! - bytes: every reply's bytes count against [`MAX_LOAD_BYTES`], kept or refused; once it
-//!   is spent every outstanding and later request is refused without being asked for, so a
-//!   load reads at most the budget and the one reply that crossed it;
+//!   is spent every outstanding and later request is refused without being asked for.
+//!   [`Engine::load`], and a host that fetches one request at a time (or keeps a byte bound
+//!   on what is in flight) and checks [`Loading::is_pending`] before each fetch, reads at
+//!   most the budget and the one reply that crossed it;
 //! - memory: an image named only by a style sheet keeps no target, a sheet's image
 //!   references are discovered once per sheet, and the diagnostics keep the first
 //!   [`MAX_MISSING`] things not used and count the rest;
-//! - bookkeeping: supplying a reply costs the same however many requests are outstanding.
+//! - bookkeeping: supplying a reply is O(log n) in the requests outstanding.
 use super::*;
 use resource::{Decision, ResourceError, ResourcePolicy};
 use std::collections::{BTreeMap, HashSet};
@@ -31,7 +33,12 @@ impl ResourcePolicy for ResolverPolicy {
 }
 
 pub enum Step {
-    /// Outstanding requests (including any still in flight). Supply each exactly once.
+    /// Outstanding requests, including any still in flight. Supply each exactly once.
+    ///
+    /// Fetch one request at a time, or keep a byte bound on what is in flight, and check
+    /// [`Loading::is_pending`] before each fetch. A snapshot can name every outstanding image
+    /// at once. The claim that a load reads at most the budget and the one reply that crossed
+    /// it covers such a host and [`Engine::load`] only.
     More(Vec<ResourceRequest>),
     Done(Box<DocumentSession>),
     /// The caller already took the completed session.
@@ -907,6 +914,42 @@ mod tests {
             .collect();
         assert_eq!(colours, [(255, 0, 0)]);
         assert_eq!(session.rendered().diagnostics.style_sheets, 2);
+    }
+
+    /// N2: one URL that is both a style sheet and an image. `supply` by URL refuses while
+    /// both requests are outstanding; `supply_request` takes each, a second supply of the
+    /// same request is stale, and the one left is then supplied by URL.
+    #[test]
+    fn one_url_as_a_sheet_and_an_image_is_refused_by_url() {
+        let mut engine = Engine::with_fixed_font();
+        let mut load = begin(&engine, "<link rel=stylesheet href=two.gif><img src=two.gif>");
+        let requests = load.requests();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(requests[0].url, requests[1].url);
+        assert_eq!(requests[0].destination, Destination::Style);
+        assert_eq!(requests[1].destination, Destination::Image);
+        let shared = requests[0].url.clone();
+        let reply = |bytes: &[u8]| {
+            Ok(Resource {
+                url: shared.clone(),
+                media_type: None,
+                bytes: bytes.to_vec(),
+            })
+        };
+        assert!(!load.supply(&shared, reply(b"div{height:1px}")));
+        assert!(load.is_pending(&requests[0]));
+        assert!(load.is_pending(&requests[1]));
+        assert!(load.supply_request(&requests[0], reply(b"div{height:1px}")));
+        assert!(!load.supply_request(&requests[0], reply(b"div{height:1px}")));
+        assert!(!load.is_pending(&requests[0]));
+        assert!(load.is_pending(&requests[1]));
+        assert!(load.supply(&shared, reply(b"GIF89a\x01\x00\x01\x00")));
+        assert!(!load.is_pending(&requests[1]));
+        let Step::Done(session) = load.step(&mut engine) else {
+            panic!("still waiting")
+        };
+        assert_eq!(session.rendered().diagnostics.style_sheets, 1);
+        assert!(session.image(shared.as_str()).is_some());
     }
 
     /// m20: an image the engine cannot size says why.

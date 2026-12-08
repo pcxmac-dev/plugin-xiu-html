@@ -215,15 +215,18 @@ Unsolicited, ambiguous and stale replies return false. Failed replies become dia
 Sheet positions follow document and import order, independent of reply order.
 
 `Loading::requests` and `Step::More` are snapshots of outstanding requests, including
-ones already in flight. Supplying a stylesheet discovers its imports and image references
-relative to its own URL. Call `Loading::paint` at any point; before `Loading::styles_ready` is true the page draws
-without the style sheets still to come (a browser waits for the head's sheets), so a host that does not want an
-unstyled flash paints after it (images may come later). In a host's load `data:` URLs are decoded inside the load and never requested. On completion, `step` hands
-the session to the caller exactly once. The synchronous `load` drives this protocol
-with the caller's resolver, retaining the resolver's policy: it hands `data:` URLs to the resolver too
-(`PolicyResolver` decodes them once its policy allows), and asks only for requests still pending
-(`Loading::is_pending`), so a spent budget stops the asking. The CLI decodes the image
-bytes held by that session when drawing the local document.
+ones already in flight. A host fetches one request at a time, or keeps a byte bound on what it has in flight, and
+checks `Loading::is_pending` before each fetch. A snapshot can name every outstanding image at once; fetching that
+snapshot together would read all of it. The claim that a load reads at most the budget and the one reply that
+crossed it covers `Engine::load` and such a host only. Supplying a stylesheet discovers its imports and image
+references relative to its own URL. Call `Loading::paint` at any point; before `Loading::styles_ready` is true the
+page draws without the style sheets still to come (a browser waits for the head's sheets), so a host that does not
+want an unstyled flash paints after it (images may come later). In a host's load `data:` URLs are decoded inside
+the load and never requested. On completion, `step` hands the session to the caller exactly once. The synchronous
+`load` drives this protocol with the caller's resolver, retaining the resolver's policy: it hands `data:` URLs to
+the resolver too (`PolicyResolver` decodes them once its policy allows), and asks only for requests still pending
+(`Loading::is_pending`), so a spent budget stops the asking. The CLI decodes the image bytes held by that session
+when drawing the local document.
 
 ## Scrolling, fixed and sticky boxes (proposal)
 
@@ -296,11 +299,13 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
     Once every sheet slot is taken a sheet's `@import`s are counted, not discovered.
   - Bytes: 64 MiB a file or reply, and 256 MiB per load, the document and every reply together, kept or refused
     (`MAX_LOAD_BYTES`; *proposed (Q6 of the T32 review), for the user's review*). Once it is spent every outstanding
-    and later request is refused without being asked for, so a load reads at most the budget and the one reply that
-    crossed it (a resolver is handed no budget, so it reads that reply whole, at most 64 MiB).
+    and later request is refused without being asked for, so `Engine::load`, and a host that fetches one request at
+    a time and checks `is_pending` before each fetch, reads at most the budget and the one reply that crossed it.
+    That reply is at most 64 MiB for `LocalFileProvider` only. Another resolver's reply (`MemoryResolver`'s, a
+    host's) can be any size: it is refused after it was read.
   - Memory: each sheet keeps at most 1,024 distinct image references and a sheet linked many times names them once;
     an image only a style sheet names keeps no target; the diagnostics list the first 1,000 things not used and count
-    the rest. Supplying a reply costs the same however many requests are outstanding.
+    the rest. Supplying a reply is O(log n) in the requests outstanding.
   - Before these, one 460 KB sheet linked 200 times made 0.2.0's first build peak at 436 MiB (T32 review, B2), and a
     20 KB page of 256 sheet URLs naming the same 256 images asked for 65,536 images and read 4 GiB of 64 KiB replies
     in 51 s (T32 verification, V1).

@@ -402,13 +402,10 @@ fn open_menus_close_on_scroll_resize_blur_and_request() {
     assert!(!engine.close_menus(&mut s));
     assert!(find(&s, "Alpha", "menuitem").is_none());
 
-    // by a long press: the finger is still down, so a scroll keeps it, and so does a height
-    // change (the on-screen keyboard)
+    // by a long press: the finger is still down, so a wheel keeps the menu, and so does a
+    // height change (the on-screen keyboard)
     send(&mut engine, &mut s, Input::TouchStart { x: 10., y: 10., ms: 0 });
     send(&mut engine, &mut s, Input::Hold { ms: 600 });
-    assert_eq!(s.open_menu(), Some(menu));
-    assert!(!engine.set_scroll(&mut s, 0., 10.));
-    assert!(!engine.set_scroll(&mut s, 0., 0.));
     assert_eq!(s.open_menu(), Some(menu));
     send(
         &mut engine,
@@ -445,6 +442,80 @@ fn open_menus_close_on_scroll_resize_blur_and_request() {
         },
     );
     assert_eq!(s.open_menu(), None);
+}
+
+/// N5: a new scroll offset cancels a touch press. The menu a finger already opened stays
+/// for that change; a later hold does not open one at the old point, and the same offset
+/// again leaves the press alone.
+#[test]
+fn a_new_scroll_offset_cancels_a_touch_press() {
+    let (mut engine, mut s) = load(TALL, 300., 300.);
+    send(&mut engine, &mut s, Input::TouchStart { x: 10., y: 10., ms: 0 });
+    assert!(s.elements.finger_down());
+    assert!(!engine.set_scroll(&mut s, 0., 40.));
+    assert!(!s.elements.finger_down());
+    assert_eq!(s.elements.scroll, (0., 40.));
+    send(&mut engine, &mut s, Input::Hold { ms: 600 });
+    assert_eq!(s.open_menu(), None);
+
+    // the same offset again is no scroll, so a press started after it still holds
+    send(
+        &mut engine,
+        &mut s,
+        Input::TouchStart {
+            x: 10.,
+            y: 10.,
+            ms: 1000,
+        },
+    );
+    assert!(!engine.set_scroll(&mut s, 0., 40.));
+    assert!(s.elements.finger_down());
+    send(&mut engine, &mut s, Input::Hold { ms: 1600 });
+    let menu = named(&s, "lm-menu");
+    assert_eq!(s.open_menu(), Some(menu));
+    // the finger was down, so this change keeps the menu and cancels the press
+    assert!(!engine.set_scroll(&mut s, 0., 80.));
+    assert_eq!(s.open_menu(), Some(menu));
+    assert!(!s.elements.finger_down());
+    // the press is gone, so the next change closes the menu
+    assert!(engine.set_scroll(&mut s, 0., 0.));
+    assert_eq!(s.open_menu(), None);
+}
+
+/// N5: a non-finite scroll offset is ignored. It is not stored, it does not count as a new
+/// offset, and it does not cancel a press or close a menu.
+#[test]
+fn a_non_finite_scroll_offset_is_ignored() {
+    let (mut engine, mut s) = load(TALL, 300., 300.);
+    assert!(!engine.set_scroll(&mut s, 12., 34.));
+    assert_eq!(s.elements.scroll, (12., 34.));
+    send(&mut engine, &mut s, Input::TouchStart { x: 10., y: 10., ms: 0 });
+    send(
+        &mut engine,
+        &mut s,
+        Input::Pointer {
+            x: 10.,
+            y: 10.,
+            secondary: true,
+        },
+    );
+    let menu = named(&s, "lm-menu");
+    assert_eq!(s.open_menu(), Some(menu));
+    for (x, y) in [
+        (f32::NAN, 0.),
+        (0., f32::NAN),
+        (f32::INFINITY, 1.),
+        (1., f32::NEG_INFINITY),
+        (f32::NAN, f32::NAN),
+    ] {
+        assert!(!engine.set_scroll(&mut s, x, y));
+        assert_eq!(s.elements.scroll, (12., 34.));
+        assert!(s.elements.finger_down());
+        assert_eq!(s.open_menu(), Some(menu));
+    }
+    send(&mut engine, &mut s, Input::Hold { ms: 600 });
+    assert_eq!(s.open_menu(), Some(menu));
+    assert!(s.elements.finger_down());
 }
 
 /// M3: with no `--lm-*`, the controls take the apps' own theme variables: a dark page keeps

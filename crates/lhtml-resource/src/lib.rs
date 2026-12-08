@@ -1336,9 +1336,8 @@ mod tests {
         assert_eq!(read_at_most(&b"0123456789x"[..], 10).unwrap(), None);
     }
 
-    /// T32 verification V3: the read itself stops at the limit. The file grows by twenty bytes
-    /// after fetch checked its size and before it reads: fetch reading without its limit
-    /// passed every other test.
+    /// T32 verification V3: a file that grows after its size was checked is refused. The file
+    /// grows by twenty bytes after fetch checked its size and before it reads.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_file_that_grows_after_its_size_was_checked_is_too_large() {
@@ -1363,6 +1362,28 @@ mod tests {
         );
         // it did grow: the next fetch refuses it by its size
         assert_eq!(std::fs::metadata(root.join("grow.css")).unwrap().len(), 26);
+    }
+
+    /// The read stops at the limit. An endless reader never reports the end, so a read of the
+    /// whole stream would not return; `max + 1` bytes is the most this asks for.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_endless_reader_stops_at_the_limit() {
+        struct Endless {
+            given: u64,
+        }
+        impl std::io::Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!buf.is_empty());
+                self.given += buf.len() as u64;
+                assert!(self.given <= 9, "read {} bytes, past the limit", self.given);
+                buf.fill(b'x');
+                Ok(buf.len())
+            }
+        }
+        let mut reader = Endless { given: 0 };
+        assert_eq!(read_at_most(&mut reader, 8).unwrap(), None);
+        assert_eq!(reader.given, 9);
     }
 
     /// Outside the folder is denied by the path's text, before the disk is asked: a file that

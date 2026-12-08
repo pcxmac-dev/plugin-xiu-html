@@ -257,6 +257,11 @@ impl Elements {
     pub(super) fn finger_down(&self) -> bool {
         self.touch.is_some()
     }
+
+    /// Drops a touch press that has not finished (touch.js:320: a scroll cancels it).
+    pub(super) fn cancel_press(&mut self) {
+        self.touch = None;
+    }
 }
 
 /// A region's name within the display list's limits: at most
