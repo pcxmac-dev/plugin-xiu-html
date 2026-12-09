@@ -121,16 +121,44 @@ impl Document {
         }
     }
 
-    /// The node's children serialized as HTML (the HTML fragment serialization
+    /// HTML for browser consumption with comment and text delimiter checks. On refusal
+    /// returns the comment or the element whose text could close it. Element names,
+    /// attributes and the rest of the document retain their ordinary HTML semantics.
+    pub fn to_html_checked(&self, id: NodeId) -> Result<String, NodeId> {
+        self.serialize_html(id, true)
+    }
+
+    /// Trusted dump of the node's children as HTML (the HTML fragment serialization
     /// algorithm, for an element's or a fragment's contents; the document node's for a
     /// whole page).
     pub fn to_html(&self, id: NodeId) -> String {
+        self.serialize_html(id, false)
+            .expect("trusted dump has no delimiter checks")
+    }
+
+    fn serialize_html(&self, id: NodeId, checked: bool) -> Result<String, NodeId> {
         let mut out = String::new();
-        let mut stack = Vec::new();
-        self.push_html_children(id, &mut stack);
+        let mut stack = vec![HtmlStep::Children(id)];
         while let Some(step) = stack.pop() {
             match step {
-                HtmlStep::Node(node, raw_parent) => self.serialize_node(node, raw_parent, &mut out, &mut stack),
+                HtmlStep::Children(parent) => {
+                    if checked && self.text_closes_parent(parent) {
+                        return Err(parent);
+                    }
+                    self.push_html_children(parent, &mut stack);
+                }
+                HtmlStep::Node(node, raw_parent) => {
+                    if checked
+                        && let NodeData::Comment(text) = self.data(node)
+                        && (text.starts_with('>')
+                            || text.starts_with("->")
+                            || text.contains("-->")
+                            || text.contains("--!>"))
+                    {
+                        return Err(node);
+                    }
+                    self.serialize_node(node, raw_parent, &mut out, &mut stack);
+                }
                 HtmlStep::EndTag(node) => {
                     if let Some(element) = self.element(node) {
                         out.push_str("</");
@@ -140,7 +168,56 @@ impl Document {
                 }
             }
         }
-        out
+        Ok(out)
+    }
+
+    fn text_closes_parent(&self, parent: NodeId) -> bool {
+        let Some(element) = self.element(parent) else {
+            return false;
+        };
+        let name = &element.name.local;
+        if element.name.ns != Namespace::Html
+            || ![
+                "script",
+                "style",
+                "textarea",
+                "title",
+                "xmp",
+                "iframe",
+                "noembed",
+                "noframes",
+                "noscript",
+                "plaintext",
+            ]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+        {
+            return false;
+        }
+        // Match </name followed by an HTML tag delimiter across adjacent text nodes.
+        let mut matched = 0;
+        for child in self.children(parent) {
+            let Some(text) = self.text(child) else {
+                matched = 0;
+                continue;
+            };
+            for byte in text.bytes() {
+                if matched == name.len() + 2 && (byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>')) {
+                    return true;
+                }
+                let expected = match matched {
+                    0 => Some(&b'<'),
+                    1 => Some(&b'/'),
+                    n => name.as_bytes().get(n - 2),
+                };
+                if expected.is_some_and(|c| byte.eq_ignore_ascii_case(c)) {
+                    matched += 1;
+                } else {
+                    matched = usize::from(byte == b'<');
+                }
+            }
+        }
+        false
     }
 
     /// What `id` holds (a `template`'s contents for a template), to serialize next.
@@ -164,7 +241,7 @@ impl Document {
     /// pushed to come next.
     fn serialize_node(&self, id: NodeId, raw_parent: bool, out: &mut String, stack: &mut Vec<HtmlStep>) {
         match self.data(id) {
-            NodeData::Document | NodeData::DocumentFragment => self.push_html_children(id, stack),
+            NodeData::Document | NodeData::DocumentFragment => stack.push(HtmlStep::Children(id)),
             NodeData::Doctype(doctype) => {
                 out.push_str("<!DOCTYPE ");
                 out.push_str(&doctype.name);
@@ -198,7 +275,7 @@ impl Document {
                     return;
                 }
                 stack.push(HtmlStep::EndTag(id));
-                self.push_html_children(id, stack);
+                stack.push(HtmlStep::Children(id));
             }
         }
     }
@@ -206,6 +283,7 @@ impl Document {
 
 /// A step of [`Document::to_html`]'s walk.
 enum HtmlStep {
+    Children(NodeId),
     /// A node, and whether its parent's text is raw (`style`, `script`, ...).
     Node(NodeId, bool),
     /// An element's end tag, after everything it holds.
@@ -261,6 +339,47 @@ mod tests {
         let body = d.create_element(QualName::html("body"), Vec::new());
         d.append_child(html, body);
         (d, body)
+    }
+
+    #[test]
+    fn checked_export_refuses_comment_delimiters() {
+        for text in ["a-->b", "a--!>b", ">a", "->a"] {
+            let (mut doc, body) = page();
+            let comment = doc.create_comment(text);
+            doc.append_child(body, comment);
+            assert_eq!(doc.to_html_checked(body), Err(comment), "{text}");
+        }
+    }
+
+    #[test]
+    fn checked_export_refuses_own_end_tags() {
+        for name in [
+            "script",
+            "style",
+            "textarea",
+            "title",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+            "noscript",
+            "plaintext",
+        ] {
+            for ending in [">", " >", "/>", "\tdata-x>"] {
+                let (mut doc, body) = page();
+                let element = doc.create_element(QualName::html(name), Vec::new());
+                doc.append_child(body, element);
+                doc.append_text(element, &format!("</{name}x>"));
+                assert!(doc.to_html_checked(body).is_ok());
+                // Adjacent text children are serialized without a separator.
+                let first = doc.create_text("</");
+                doc.append_child(element, first);
+                let last = doc.create_text(format!("{}{ending}", name.to_ascii_uppercase()));
+                doc.append_child(element, last);
+                assert_eq!(doc.to_html_checked(body), Err(element), "{name}{ending}");
+                assert_eq!(doc.to_html_checked(element), Err(element));
+            }
+        }
     }
 
     #[test]

@@ -240,6 +240,18 @@ mod tests {
     }
 
     #[test]
+    fn checked_export_round_trips_an_ordinary_document() {
+        let html = "<!doctype html><title>A &amp; B</title><!--note--><p>x &lt; y<style>p{color:red}</style>";
+        let doc = parse_str(html, url(), &Default::default()).document;
+        let exported = doc.to_html_checked(NodeId::DOCUMENT).unwrap();
+        assert_eq!(exported, doc.to_html(NodeId::DOCUMENT));
+        assert_eq!(
+            parse_str(&exported, url(), &Default::default()).document.dump(),
+            doc.dump()
+        );
+    }
+
+    #[test]
     fn a_small_page_has_its_implied_elements() {
         let doc = parse_document(b"<!DOCTYPE html><title>T</title><p>Hello<p>World", "text/html", url());
         let expected = "\
