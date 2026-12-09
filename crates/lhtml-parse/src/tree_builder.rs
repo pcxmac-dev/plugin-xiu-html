@@ -18,7 +18,9 @@
 //! The fragment case starts in the mode its context resets to and otherwise runs the same
 //! stub.
 
+mod fragment;
 mod open_elements;
+pub use lhtml_dom::TreeBuilderOptions;
 use open_elements::{Boundary, OpenElements};
 
 use lhtml_dom::{Attribute, Doctype, Document, Element, Namespace, NodeId, QualName};
@@ -77,14 +79,6 @@ pub fn fragment_tokenizer_state(context: &QualName) -> TokenizerState {
 /// a tree this shallow fits the stack they run on (`lhtml-engine`'s `ENGINE_STACK_SIZE`); the
 /// box tree builder flattens deeper trees that do not come from the parser.
 pub const MAX_TREE_DEPTH: usize = 512;
-
-/// What the tree builder needs to know about the document being parsed.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TreeBuilderOptions {
-    /// An `iframe` `srcdoc` document is never in quirks mode.
-    pub iframe_srcdoc: bool,
-    pub limits: crate::TreeLimits,
-}
 
 /// What became of a token in one mode.
 enum Step {
@@ -351,10 +345,9 @@ pub struct TreeBuilder {
     original_mode: InsertionMode,
     open: OpenElements,
     head: Option<NodeId>,
-    form: Option<NodeId>,
-    /// The modes to return to when each open `template` ends (the standard's stack of
-    /// template insertion modes, simplified: the stub handles "in template" as "in body").
-    template_modes: Vec<InsertionMode>,
+    form_open: bool,
+    /// Each template's active insertion mode and the mode to resume when it closes.
+    template_modes: Vec<TemplateMode>,
     frameset_ok: bool,
     base_seen: bool,
     ignore_lf: bool,
@@ -366,13 +359,29 @@ pub struct TreeBuilder {
     encoding_request: Option<&'static encoding_rs::Encoding>,
 }
 
+#[derive(Debug)]
+struct TemplateMode {
+    active: InsertionMode,
+    resume: InsertionMode,
+}
+
+impl TemplateMode {
+    fn new(resume: InsertionMode) -> Self {
+        Self {
+            active: InsertionMode::InTemplate,
+            resume,
+        }
+    }
+}
+
 // An HTML template owns a second arena node for its contents.
 fn element_slots(name: &QualName) -> usize {
     1 + usize::from(name.ns == Namespace::Html && name.local == "template")
 }
 
 impl TreeBuilder {
-    pub fn new(doc: Document, options: TreeBuilderOptions) -> TreeBuilder {
+    pub fn new(mut doc: Document, options: TreeBuilderOptions) -> TreeBuilder {
+        doc.set_tree_builder_options(options);
         let text_bytes = (0..doc.len())
             .filter_map(|i| doc.node_id(i))
             .map(|id| match doc.data(id) {
@@ -389,7 +398,7 @@ impl TreeBuilder {
             original_mode: InsertionMode::Initial,
             open: OpenElements::default(),
             head: None,
-            form: None,
+            form_open: false,
             template_modes: Vec::new(),
             frameset_ok: true,
             base_seen: false,
@@ -409,27 +418,30 @@ impl TreeBuilder {
     /// ([`TreeBuilder::fragment_root`]). The tokenizer's first state is the caller's
     /// ([`fragment_tokenizer_state`]).
     pub fn new_fragment(doc: Document, options: TreeBuilderOptions, context: QualName) -> TreeBuilder {
-        let local = context.local.clone();
-        let html_context = context.ns == Namespace::Html;
+        Self::fragment_in_context(doc, options, context, Vec::new(), false)
+    }
+
+    pub(super) fn fragment_in_context(
+        doc: Document,
+        options: TreeBuilderOptions,
+        context: QualName,
+        attrs: Vec<Attribute>,
+        in_form: bool,
+    ) -> TreeBuilder {
         let mut builder = TreeBuilder::new(doc, options);
         if !builder.fits(element_slots(&context) + 1, 0) {
             return builder;
         }
-        let context = builder.doc.create_element(context, Vec::new());
+        builder.form_open = in_form || (context.ns == Namespace::Html && context.local == "form");
+        let context = builder.doc.create_element(context, attrs);
         let root = builder.doc.create_element(QualName::html("html"), Vec::new());
         builder.doc.append_child(NodeId::DOCUMENT, root);
         builder.open.push(root, &builder.doc);
         builder.context = Some(context);
-        if html_context && local == "template" {
-            builder.template_modes.push(InsertionMode::InTemplate);
+        if builder.doc.is_html_element(context, "template") {
+            builder.template_modes.push(TemplateMode::new(InsertionMode::InBody));
         }
-        // "reset the insertion mode appropriately" with the context as its last node
-        builder.mode = match (html_context, local.as_str()) {
-            (true, "template") => InsertionMode::InTemplate,
-            (true, "frameset") => InsertionMode::InFrameset,
-            (true, "html") => InsertionMode::BeforeHead,
-            _ => InsertionMode::InBody,
-        };
+        builder.reset_fragment_mode();
         builder
     }
 
@@ -527,6 +539,17 @@ impl TreeBuilder {
     /// The current insertion mode's rules.
     fn by_mode(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
         match self.mode {
+            InsertionMode::InTable
+            | InsertionMode::InColumnGroup
+            | InsertionMode::InTableBody
+            | InsertionMode::InRow
+            | InsertionMode::InCell
+            | InsertionMode::InCaption
+            | InsertionMode::InTemplate
+                if self.context.is_some() =>
+            {
+                self.fragment_table_mode(token, switch)
+            }
             InsertionMode::Initial => self.initial(token),
             InsertionMode::BeforeHtml => self.before_html(token),
             InsertionMode::BeforeHead => self.before_head(token),
@@ -904,7 +927,7 @@ impl TreeBuilder {
                 "template" => {
                     self.insert_html(tag);
                     self.frameset_ok = false;
-                    self.template_modes.push(self.mode);
+                    self.template_modes.push(TemplateMode::new(self.mode));
                     self.mode = InsertionMode::InTemplate;
                 }
                 "head" => self.error("a second head"),
@@ -919,7 +942,7 @@ impl TreeBuilder {
                     if self.template_on_stack() {
                         self.generate_implied_end_tags(None);
                         self.pop_until(&["template"]);
-                        self.mode = self.template_modes.pop().unwrap_or(InsertionMode::InBody);
+                        self.mode = self.template_modes.pop().map_or(InsertionMode::InBody, |t| t.resume);
                     } else {
                         self.error("template end tag without a template");
                     }
@@ -1157,13 +1180,13 @@ impl TreeBuilder {
             }
             "form" => {
                 let in_template = self.template_on_stack();
-                if self.form.is_some() && !in_template {
+                if self.form_open && !in_template {
                     self.error("nested form");
                 } else {
                     self.close_p();
                     let form = self.insert_html(tag);
                     if !in_template {
-                        self.form = form;
+                        self.form_open = form.is_some();
                     }
                 }
             }
@@ -1213,6 +1236,9 @@ impl TreeBuilder {
                     self.close_p();
                 }
                 self.insert_html(tag);
+                if self.context.is_some() {
+                    self.mode = InsertionMode::InTable;
+                }
                 self.frameset_ok = false;
             }
             "area" | "br" | "embed" | "img" | "keygen" | "wbr" => {
@@ -1358,8 +1384,8 @@ impl TreeBuilder {
                 self.pop_until(&[n]);
             }
             "form" => {
-                let form = self.form.take();
-                if form.is_none() || !self.in_scope(&["form"], Boundary::Default) {
+                let was_open = std::mem::take(&mut self.form_open);
+                if !was_open || !self.in_scope(&["form"], Boundary::Default) {
                     self.error("form end tag without a form");
                     return Step::Done;
                 }

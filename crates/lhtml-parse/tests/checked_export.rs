@@ -170,6 +170,111 @@ fn element_fragments_use_their_own_tokenizer_context() {
 }
 
 #[test]
+fn checked_table_fragments_use_their_context_element() {
+    let doc = parse_page(
+        "<table><caption>Title</caption><colgroup><col></colgroup>\
+        <thead><tr><th>H</th></tr></thead><tbody><tr><td>x</td></tr></tbody>\
+        <tfoot><tr><td>F</td></tr></tfoot></table>",
+    );
+    for name in [
+        "table", "caption", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th",
+    ] {
+        let id = find(&doc, name);
+        assert_eq!(doc.to_html_checked(id), Ok(doc.to_html(id)), "{name}");
+    }
+}
+
+#[test]
+fn checked_template_fragment_starts_in_template_mode() {
+    let mut doc = parse_page("<template></template><table><tr><td>x</td></tr></table>");
+    let template = find(&doc, "template");
+    let contents = doc.element(template).unwrap().template_contents.unwrap();
+    let row = find(&doc, "tr");
+    doc.append_child(contents, row);
+    assert_eq!(doc.to_html_checked(template).unwrap(), "<tr><td>x</td></tr>");
+}
+
+#[test]
+fn fragment_modes_insert_implied_parts_and_resume_after_nested_templates() {
+    for (context, input, expected) in [
+        ("table", "<td>x", "<tbody><tr><td>x</td></tr></tbody>"),
+        ("tbody", "<td>x", "<tr><td>x</td></tr>"),
+        ("tr", "</tr><th>a<td>b", "<th>a</th><td>b</td>"),
+        ("colgroup", "</colgroup><col>", "<col>"),
+        ("template", "<col>", "<col>"),
+        (
+            "template",
+            "<td><template><col></template>x</td><th>y",
+            "<td><template><col></template>x</td><th>y</th>",
+        ),
+        ("form", "<form>x</form>", "x"),
+    ] {
+        let parsed = parse_fragment(
+            QualName::html(context),
+            input,
+            Url::parse("about:blank").unwrap(),
+            &Default::default(),
+        );
+        assert_eq!(parsed.document.to_html(parsed.root), expected, "{context}");
+    }
+}
+
+#[test]
+fn checked_fragment_inherits_quirks_mode() {
+    let doc = parse_page("<div><p><table></table></p></div>");
+    assert_eq!(
+        doc.to_html_checked(find(&doc, "div")).unwrap(),
+        "<p><table></table></p>"
+    );
+}
+
+#[test]
+fn checked_document_inherits_srcdoc() {
+    let options = ParseOptions {
+        iframe_srcdoc: true,
+        ..Default::default()
+    };
+    let doc = parse_str("<p>x", Url::parse("about:srcdoc").unwrap(), &options).document;
+    assert_eq!(doc.quirks_mode(), QuirksMode::NoQuirks);
+    assert!(doc.to_html_checked(ROOT).is_ok());
+}
+
+#[test]
+fn checked_document_and_fragment_use_the_source_tree_limits() {
+    let options = ParseOptions {
+        tree_limits: TreeLimits {
+            max_text_bytes: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut doc = parse_str("<p>x", Url::parse("about:blank").unwrap(), &options).document;
+    let p = find(&doc, "p");
+    assert!(doc.to_html_checked(p).is_ok());
+    doc.append_text(p, "y");
+    assert_eq!(doc.to_html_checked(p), Err(p));
+    assert_eq!(doc.to_html_checked(ROOT), Err(ROOT));
+}
+
+#[test]
+fn checked_exports_can_exceed_the_default_node_budget() {
+    let count = TreeLimits::default().max_nodes;
+    let options = ParseOptions {
+        tree_limits: TreeLimits {
+            max_nodes: count + 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let html = "<br>".repeat(count);
+    let parsed = parse_str(&html, Url::parse("about:blank").unwrap(), &options);
+    assert_eq!(parsed.tree_limit, None);
+    let doc = parsed.document;
+    assert_eq!(doc.to_html_checked(doc.body().unwrap()).unwrap(), html);
+    assert!(doc.to_html_checked(ROOT).is_ok());
+}
+
+#[test]
 fn structural_comparison_checks_template_contents_and_node_boundaries() {
     let mut doc = parse_page("<template><b>a</b></template>");
     let template = find(&doc, "template");

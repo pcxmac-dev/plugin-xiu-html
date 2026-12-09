@@ -2,7 +2,7 @@
 
 use lhtml_dom::{Document, Element, Namespace, NodeData, NodeId};
 
-use crate::{ParseOptions, parse_fragment, parse_str};
+use crate::{ParseOptions, parse_fragment_in_context, parse_str};
 
 /// HTML export with delimiter checks and a structural reparse of the emitted text.
 /// Import this trait to call `document.to_html_checked(id)`.
@@ -18,7 +18,12 @@ impl CheckedHtml for Document {
         if html.contains('\0') {
             return Err(id);
         }
-        let options = ParseOptions::default();
+        let settings = self.tree_builder_options();
+        let options = ParseOptions {
+            tree_limits: settings.limits,
+            iframe_srcdoc: settings.iframe_srcdoc,
+            ..Default::default()
+        };
         let url = self.url().clone();
         let (other, other_root, source_root) = if id == NodeId::DOCUMENT {
             let parsed = parse_str(&html, url, &options);
@@ -31,7 +36,18 @@ impl CheckedHtml for Document {
             if !supported_element(context) {
                 return Err(id);
             }
-            let parsed = parse_fragment(context.name.clone(), &html, url, &options);
+            let mut document = Document::new(url);
+            document.set_quirks_mode(self.quirks_mode());
+            let in_form =
+                self.is_html_element(id, "form") || self.ancestors(id).any(|a| self.is_html_element(a, "form"));
+            let parsed = parse_fragment_in_context(
+                context.name.clone(),
+                context.attrs.clone(),
+                in_form,
+                &html,
+                document,
+                &options,
+            );
             if parsed.tree_limit.is_some() || (context.template_contents.is_some() && self.first_child(id).is_some()) {
                 return Err(id);
             }

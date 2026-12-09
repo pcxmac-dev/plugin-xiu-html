@@ -29,6 +29,6 @@ mod document;
 mod node;
 mod serialize;
 
-pub use document::{Ancestors, Children, Descendants, Document};
+pub use document::{Ancestors, Children, Descendants, Document, TreeBuilderOptions, TreeLimits};
 pub use node::{AttrName, Attribute, Doctype, Element, Namespace, Node, NodeData, NodeId, QualName, QuirksMode};
 pub use serialize::{is_raw_text_parent, is_void_element};

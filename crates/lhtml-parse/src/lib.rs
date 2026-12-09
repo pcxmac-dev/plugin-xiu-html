@@ -50,7 +50,7 @@ pub mod tree_builder;
 
 pub use encoding::{Confidence, EncodingDecision, EncodingSniffer, EncodingSource, WhatwgSniffer};
 pub use errors::{ParseError, ParseErrorCode, SourcePosition};
-pub use lhtml_dom::{Document, NodeId, QualName, QuirksMode};
+pub use lhtml_dom::{Document, NodeId, QualName, QuirksMode, TreeLimits};
 pub use tree_builder::MAX_TREE_DEPTH;
 
 use encoding_rs::Encoding;
@@ -82,29 +82,11 @@ pub struct ParseOptions {
     pub tree_limits: TreeLimits,
 }
 
-/// Parser arena limits. The document node occupies the first slot.
-#[derive(Clone, Copy, Debug)]
-pub struct TreeLimits {
-    /// All arena nodes, including the document (the minimum effective limit is one).
-    pub max_nodes: usize,
-    /// UTF-8 content bytes in text and comment nodes, including merged text.
-    pub max_text_bytes: usize,
-}
-
 /// The first insertion the parser could not fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeLimit {
     Nodes,
     TextBytes,
-}
-
-impl Default for TreeLimits {
-    fn default() -> Self {
-        Self {
-            max_nodes: 262_144,
-            max_text_bytes: 64 * 1024 * 1024,
-        }
-    }
 }
 
 impl Default for ParseOptions {
@@ -204,12 +186,23 @@ pub struct ParsedFragment {
 /// reset from it, and the result is the root element's children. The context is an element
 /// of no document, in no quirks mode, outside any `form`.
 pub fn parse_fragment(context: QualName, text: &str, base_url: Url, options: &ParseOptions) -> ParsedFragment {
+    parse_fragment_in_context(context, Vec::new(), false, text, Document::new(base_url), options)
+}
+
+fn parse_fragment_in_context(
+    context: QualName,
+    attrs: Vec<lhtml_dom::Attribute>,
+    in_form: bool,
+    text: &str,
+    document: Document,
+    options: &ParseOptions,
+) -> ParsedFragment {
     let state = fragment_tokenizer_state(&context);
     let builder_options = TreeBuilderOptions {
         iframe_srcdoc: options.iframe_srcdoc,
         limits: options.tree_limits,
     };
-    let builder = TreeBuilder::new_fragment(Document::new(base_url), builder_options, context);
+    let builder = TreeBuilder::fragment_in_context(document, builder_options, context, attrs, in_form);
     let root = builder.fragment_root().unwrap_or(NodeId::DOCUMENT);
     let (parsed, _) = run(builder, text, state, options);
     ParsedFragment {

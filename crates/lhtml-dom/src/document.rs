@@ -5,6 +5,32 @@ use url::Url;
 use crate::QuirksMode;
 use crate::node::{Attribute, Doctype, Element, Namespace, Node, NodeData, NodeId, QualName};
 
+/// Parser arena limits. The document node occupies the first slot.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeLimits {
+    /// All arena nodes, including the document (the minimum effective limit is one).
+    pub max_nodes: usize,
+    /// UTF-8 content bytes in text and comment nodes, including merged text.
+    pub max_text_bytes: usize,
+}
+
+impl Default for TreeLimits {
+    fn default() -> Self {
+        Self {
+            max_nodes: 262_144,
+            max_text_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// Settings retained for subsequent HTML fragment parsing and checked export.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TreeBuilderOptions {
+    /// An iframe srcdoc document is never in quirks mode.
+    pub iframe_srcdoc: bool,
+    pub limits: TreeLimits,
+}
+
 /// One document: every node in an arena, the document node first, with what the parser
 /// learned about the document as a whole.
 #[derive(Clone, Debug)]
@@ -13,6 +39,7 @@ pub struct Document {
     url: Url,
     base_url: Option<Url>,
     quirks_mode: QuirksMode,
+    tree_builder_options: TreeBuilderOptions,
     content_type: String,
     encoding: String,
 }
@@ -26,6 +53,7 @@ impl Document {
             url,
             base_url: None,
             quirks_mode: QuirksMode::NoQuirks,
+            tree_builder_options: TreeBuilderOptions::default(),
             content_type: "text/html".to_string(),
             encoding: "UTF-8".to_string(),
         }
@@ -47,6 +75,14 @@ impl Document {
     /// Sets the frozen base URL (the parser's `<base href>`, the first one only).
     pub fn set_base_url(&mut self, base: Url) {
         self.base_url = Some(base);
+    }
+
+    pub fn tree_builder_options(&self) -> TreeBuilderOptions {
+        self.tree_builder_options
+    }
+
+    pub fn set_tree_builder_options(&mut self, options: TreeBuilderOptions) {
+        self.tree_builder_options = options;
     }
 
     pub fn quirks_mode(&self) -> QuirksMode {
