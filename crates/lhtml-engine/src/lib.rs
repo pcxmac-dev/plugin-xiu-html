@@ -370,12 +370,7 @@ impl<T: TextSystem + Send> Engine<T> {
     ) -> Result<DocumentSession, RenderError> {
         let mut loading = self.begin_loading(input, viewport, &loading::ResolverPolicy, false)?;
         loop {
-            for request in loading.requests() {
-                // a reply that spends the budget refuses the rest unasked
-                if loading.is_pending(&request) {
-                    loading.supply_request(&request, resolver.fetch(&request));
-                }
-            }
+            loading.fetch_pending(resolver);
             if let Step::Done(session) = loading.step(self) {
                 return Ok(*session);
             }

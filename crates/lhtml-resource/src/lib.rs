@@ -47,7 +47,7 @@ pub fn resolve_reference(base: &Url, reference: &str) -> Result<Url, String> {
     if is_local_file_url(&url) || (base.scheme() == "file" && (url.scheme().len() == 1 || reference.starts_with('\\')))
     {
         let path = reference.split(['?', '#']).next().unwrap_or("");
-        let decoded = percent_decode(path);
+        let decoded: Vec<_> = percent_bytes(path).collect();
         let path = String::from_utf8_lossy(&decoded);
         if path.starts_with(['/', '\\'])
             || path.contains(['\\', '\n', '\r', '\t'])
@@ -166,17 +166,31 @@ impl std::error::Error for ResourceError {}
 /// What fetches resources.
 pub trait ResourceResolver {
     fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError>;
+
+    /// Remaining decoded bytes for this reply. Streaming providers can enforce the limit
+    /// during retrieval. The load also checks every returned resource.
+    fn fetch_with_limit(&self, request: &ResourceRequest, _limit: u64) -> Result<Resource, ResourceError> {
+        self.fetch(request)
+    }
 }
 
 impl<R: ResourceResolver + ?Sized> ResourceResolver for &R {
     fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
         (**self).fetch(request)
     }
+
+    fn fetch_with_limit(&self, request: &ResourceRequest, limit: u64) -> Result<Resource, ResourceError> {
+        (**self).fetch_with_limit(request, limit)
+    }
 }
 
 impl<R: ResourceResolver + ?Sized> ResourceResolver for Box<R> {
     fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
         (**self).fetch(request)
+    }
+
+    fn fetch_with_limit(&self, request: &ResourceRequest, limit: u64) -> Result<Resource, ResourceError> {
+        (**self).fetch_with_limit(request, limit)
     }
 }
 
@@ -257,6 +271,10 @@ impl<R: ResourceResolver, P: ResourcePolicy> PolicyResolver<R, P> {
 
 impl<R: ResourceResolver, P: ResourcePolicy> ResourceResolver for PolicyResolver<R, P> {
     fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
+        self.fetch_with_limit(request, MAX_FILE_BYTES)
+    }
+
+    fn fetch_with_limit(&self, request: &ResourceRequest, limit: u64) -> Result<Resource, ResourceError> {
         if let Decision::Deny(reason) = self.policy.decide(request) {
             return Err(ResourceError::Denied {
                 url: request.url.clone(),
@@ -264,9 +282,9 @@ impl<R: ResourceResolver, P: ResourcePolicy> ResourceResolver for PolicyResolver
             });
         }
         if request.url.scheme() == "data" {
-            return decode_data_url(&request.url);
+            return decode_data_url_limited(&request.url, limit);
         }
-        self.resolver.fetch(request)
+        self.resolver.fetch_with_limit(request, limit)
     }
 }
 
@@ -578,6 +596,23 @@ mod local_paths {
 #[cfg(not(target_arch = "wasm32"))]
 impl ResourceResolver for LocalFileProvider {
     fn fetch(&self, request: &ResourceRequest) -> Result<Resource, ResourceError> {
+        self.fetch_with_limit(request, self.max_bytes)
+    }
+
+    fn fetch_with_limit(&self, request: &ResourceRequest, limit: u64) -> Result<Resource, ResourceError> {
+        self.fetch_with_opener(request, limit, folder::open_component)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LocalFileProvider {
+    fn fetch_with_opener(
+        &self,
+        request: &ResourceRequest,
+        limit: u64,
+        open: impl FnMut(&std::fs::File, &std::ffi::OsStr, bool) -> std::io::Result<folder::Opened>,
+    ) -> Result<Resource, ResourceError> {
+        let limit = limit.min(self.max_bytes);
         let url = &request.url;
         if url.scheme() != "file" {
             return Err(ResourceError::Unsupported { url: url.clone() });
@@ -591,7 +626,7 @@ impl ResourceResolver for LocalFileProvider {
             url: url.clone(),
             reason,
         })?;
-        let file = self.open_file(&path).map_err(|e| match e.kind() {
+        let file = self.open_file(&path, open).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => ResourceError::NotFound { url: url.clone() },
             std::io::ErrorKind::PermissionDenied => ResourceError::Denied {
                 url: url.clone(),
@@ -603,10 +638,10 @@ impl ResourceResolver for LocalFileProvider {
         if !metadata.is_file() {
             return Err(ResourceError::NotFound { url: url.clone() });
         }
-        if metadata.len() > self.max_bytes {
+        if metadata.len() > limit {
             return Err(ResourceError::TooLarge {
                 url: url.clone(),
-                limit: self.max_bytes,
+                limit,
             });
         }
         // the file may have grown since its size was read
@@ -616,11 +651,11 @@ impl ResourceResolver for LocalFileProvider {
                 hook(&path)
             }
         });
-        let bytes = read_at_most(file, self.max_bytes)
+        let bytes = read_at_most(file, limit)
             .map_err(|e| unavailable(e.to_string()))?
             .ok_or_else(|| ResourceError::TooLarge {
                 url: url.clone(),
-                limit: self.max_bytes,
+                limit,
             })?;
         let media_type = path
             .extension()
@@ -682,6 +717,11 @@ pub fn media_type_for_extension(extension: &str) -> Option<&'static str> {
 /// (`text/plain;charset=US-ASCII` when none is given) and its bytes, percent-decoded or
 /// base64.
 pub fn decode_data_url(url: &Url) -> Result<Resource, ResourceError> {
+    decode_data_url_limited(url, MAX_FILE_BYTES)
+}
+
+/// Decodes at most the smaller of the remaining load budget and the per-file limit.
+pub fn decode_data_url_limited(url: &Url, limit: u64) -> Result<Resource, ResourceError> {
     let unavailable = |reason: &str| ResourceError::Unavailable {
         url: url.clone(),
         reason: reason.to_string(),
@@ -694,7 +734,19 @@ pub fn decode_data_url(url: &Url) -> Result<Resource, ResourceError> {
     let (header, body) = rest
         .split_once(',')
         .ok_or_else(|| unavailable("a data: URL needs a comma"))?;
-    let header = percent_decode(header);
+    // The media type is URL metadata, separate from the payload budget. Bound it by
+    // the maximum input file size even when this decoder is called outside a load.
+    if header.len() as u64 > MAX_FILE_BYTES {
+        return Err(ResourceError::TooLarge {
+            url: url.clone(),
+            limit: MAX_FILE_BYTES,
+        });
+    }
+    let header = if header.contains('%') {
+        std::borrow::Cow::Owned(percent_bytes(header).collect::<Vec<_>>())
+    } else {
+        std::borrow::Cow::Borrowed(header.as_bytes())
+    };
     let header = String::from_utf8_lossy(&header);
     let header = header.trim();
     let (media_type, base64) = match header
@@ -704,78 +756,99 @@ pub fn decode_data_url(url: &Url) -> Result<Resource, ResourceError> {
         Some(media_type) => (media_type.trim(), true),
         None => (header, false),
     };
-    let media_type = if media_type.is_empty() {
-        "text/plain;charset=US-ASCII".to_string()
-    } else {
-        media_type.to_string()
+    let limit = limit.min(MAX_FILE_BYTES) as usize;
+    let mut bytes = Vec::new();
+    let mut emit = |byte| {
+        if bytes.len() == limit {
+            return Err(ResourceError::TooLarge {
+                url: url.clone(),
+                limit: limit as u64,
+            });
+        }
+        if bytes.len() == bytes.capacity() {
+            bytes.reserve_exact(bytes.len().max(8).min(limit - bytes.len()));
+            #[cfg(test)]
+            DECODED_CAPACITY.set(bytes.capacity());
+        }
+        bytes.push(byte);
+        Ok(())
     };
-    let bytes = percent_decode(body);
-    let bytes = if base64 {
-        base64_decode(&bytes).ok_or_else(|| unavailable("bad base64 in a data: URL"))?
+    let decoded = percent_bytes(body);
+    #[cfg(test)]
+    let decoded = decoded.inspect(|_| BODY_BYTES_READ.set(BODY_BYTES_READ.get() + 1));
+    if base64 {
+        let mut buffer = 0u16;
+        let mut bits = 0;
+        let mut padding = 0usize;
+        let mut length = 0usize;
+        for c in decoded.filter(|c| !c.is_ascii_whitespace()) {
+            length += 1;
+            if c == b'=' {
+                padding += 1;
+                continue;
+            }
+            let value = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return Err(unavailable("bad base64 in a data: URL")),
+            };
+            if padding != 0 {
+                return Err(unavailable("bad base64 in a data: URL"));
+            }
+            buffer = (buffer << 6) | u16::from(value);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                emit((buffer >> bits) as u8)?;
+            }
+        }
+        if bits == 6 || (padding != 0 && !length.is_multiple_of(4)) {
+            return Err(unavailable("bad base64 in a data: URL"));
+        }
     } else {
-        bytes
-    };
+        for byte in decoded {
+            emit(byte)?;
+        }
+    }
     Ok(Resource {
         url: url.clone(),
-        media_type: Some(media_type),
+        media_type: Some(
+            if media_type.is_empty() {
+                "text/plain;charset=US-ASCII"
+            } else {
+                media_type
+            }
+            .to_owned(),
+        ),
         bytes,
     })
 }
 
-fn percent_decode(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = bytes.get(i + 1..i + 3)
-            && let Ok(hex) = std::str::from_utf8(hex)
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
+#[cfg(test)]
+thread_local! {
+    static BODY_BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DECODED_CAPACITY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Forgiving base64 (the Infra standard's): ASCII white space ignored, padding optional.
-fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
-    let value = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        } as u32)
-    };
-    let mut data: Vec<u8> = input.iter().copied().filter(|c| !c.is_ascii_whitespace()).collect();
-    if data.len().is_multiple_of(4) {
-        while data.last() == Some(&b'=') {
-            data.pop();
+fn percent_bytes(text: &str) -> impl Iterator<Item = u8> + '_ {
+    let mut bytes = text.as_bytes().iter().copied();
+    std::iter::from_fn(move || {
+        let c = bytes.next()?;
+        if c == b'%' {
+            let mut next = bytes.clone();
+            if let (Some(a), Some(b)) = (next.next(), next.next())
+                && let Some(high) = (a as char).to_digit(16)
+                && let Some(low) = (b as char).to_digit(16)
+            {
+                bytes = next;
+                return Some((high * 16 + low) as u8);
+            }
         }
-    }
-    if data.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(data.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0;
-    for c in data {
-        buffer = (buffer << 6) | value(c)?;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-            buffer &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
+        Some(c)
+    })
 }
 
 #[cfg(test)]
@@ -878,6 +951,42 @@ mod tests {
         let plain = decode_data_url(&Url::parse("data:,hi").unwrap()).unwrap();
         assert_eq!(plain.media_type.as_deref(), Some("text/plain;charset=US-ASCII"));
         assert!(decode_data_url(&Url::parse("data:;base64,a").unwrap()).is_err());
+    }
+
+    #[test]
+    fn inline_byte_limit_bounds_percent_decoding() {
+        check_inline_limit("%61%62%63", "%61%62%63%64", &"%61".repeat(4096));
+    }
+
+    #[test]
+    fn inline_byte_limit_bounds_base64_decoding() {
+        check_inline_limit(
+            ";base64,YW%4A%6A",
+            ";base64,YWJjZA==",
+            &format!(";base64,{}", "YWJj".repeat(4096)),
+        );
+    }
+
+    fn check_inline_limit(exact: &str, over: &str, long: &str) {
+        for (body, fits) in [(exact, true), (over, false), (long, false)] {
+            let separator = if body.starts_with(';') { "" } else { "," };
+            let url = Url::parse(&format!("data:{separator}{body}")).unwrap();
+            DECODED_CAPACITY.set(0);
+            BODY_BYTES_READ.set(0);
+            let result = decode_data_url_limited(&url, 3);
+            if fits {
+                assert_eq!(result.unwrap().bytes, b"abc");
+            } else {
+                assert!(matches!(result, Err(ResourceError::TooLarge { limit: 3, .. })));
+            }
+            assert_eq!(DECODED_CAPACITY.get(), 3, "decoder output capacity");
+            let expected_read = match (body.starts_with(';'), fits) {
+                (false, true) => 3,
+                (false, false) | (true, true) => 4,
+                (true, false) => 6,
+            };
+            assert_eq!(BODY_BYTES_READ.get(), expected_read, "percent-decoded bytes consumed");
+        }
     }
 
     #[test]
@@ -1348,13 +1457,20 @@ mod tests {
         let url = file_url(&root, "grow.css");
         assert_eq!(fetch_file(&files, &url).unwrap().bytes, b"p{x:1}");
         AFTER_SIZE_CHECK.with(|h| {
-            *h.borrow_mut() = Some(Box::new(|path: &std::path::Path| {
+            let opened_path = root.join("grow.css");
+            *h.borrow_mut() = Some(Box::new(move |_| {
                 use std::io::Write;
-                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                let mut file = std::fs::OpenOptions::new().append(true).open(&opened_path).unwrap();
                 file.write_all(b"q{y:2}q{y:2}q{y:2}xx").unwrap();
             }))
         });
-        let grown = fetch_file(&files, &url);
+        // The fake opener gives fetch one handle. The hook above changes its size between
+        // metadata and read. A second path-based open would read a different (absent) name.
+        let request = ResourceRequest::new(file_url(&root, "alias.css"), Destination::Style);
+        let grown = files.fetch_with_opener(&request, 10, |parent, name, last| {
+            assert_eq!(name, "alias.css");
+            folder::open_component(parent, "grow.css".as_ref(), last)
+        });
         AFTER_SIZE_CHECK.with(|h| *h.borrow_mut() = None);
         assert!(
             matches!(grown, Err(ResourceError::TooLarge { limit: 10, .. })),
@@ -1362,6 +1478,38 @@ mod tests {
         );
         // it did grow: the next fetch refuses it by its size
         assert_eq!(std::fs::metadata(root.join("grow.css")).unwrap().len(), 26);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fake_open_substituting_an_external_link_is_refused() {
+        let scratch = Scratch::new("substituted");
+        let (root, outside) = scratch.root_and_outside();
+        let files = LocalFileProvider::new(&root).unwrap();
+        let request = ResourceRequest::new(file_url(&root, "file.css"), Destination::Style);
+        let mut opens = 0;
+        let result = files.fetch_with_opener(&request, 10, |_, name, _| {
+            opens += 1;
+            assert_eq!(name, "file.css", "attempted to open the external target");
+            Ok(folder::Opened::Link(outside.join("secret.txt")))
+        });
+        assert!(matches!(result, Err(ResourceError::Denied { .. })));
+        assert_eq!(opens, 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn file_reads_honor_the_remaining_reply_limit() {
+        let scratch = Scratch::new("reply-limit");
+        let (root, _) = scratch.root_and_outside();
+        std::fs::write(root.join("test.css"), b"1234").unwrap();
+        let request = ResourceRequest::new(file_url(&root, "test.css"), Destination::Style);
+        let files = LocalFileProvider::new(root).unwrap();
+        assert_eq!(files.fetch_with_limit(&request, 4).unwrap().bytes, b"1234");
+        assert!(matches!(
+            files.fetch_with_limit(&request, 3),
+            Err(ResourceError::TooLarge { limit: 3, .. })
+        ));
     }
 
     /// The read stops at the limit. An endless reader never reports the end, so a read of the

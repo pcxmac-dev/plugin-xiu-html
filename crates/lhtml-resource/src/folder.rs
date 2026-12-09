@@ -31,7 +31,7 @@ fn not_found() -> io::Error {
 }
 
 /// What opening one component found.
-enum Opened {
+pub(super) enum Opened {
     /// A folder or a file, held open.
     Plain(File),
     /// A link (a symbolic link or, on Windows, a junction): its target as written.
@@ -61,22 +61,22 @@ fn checked(_walked: &[OsString]) {
 impl LocalFileProvider {
     /// Opens a path that [`LocalFileProvider::path_for`] accepted (it starts with the folder's
     /// own spelling, every name checked) by walking its names below the folder's handle.
-    pub(super) fn open_file(&self, path: &Path) -> io::Result<File> {
-        let names = path
+    pub(super) fn open_file(
+        &self,
+        path: &Path,
+        mut open: impl FnMut(&File, &OsStr, bool) -> io::Result<Opened>,
+    ) -> io::Result<File> {
+        let mut names: Vec<_> = path
             .components()
             .skip(self.root_text.components().count())
             .map(|c| c.as_os_str().to_owned())
             .collect();
-        self.walk(names)
-    }
-
-    fn walk(&self, mut names: Vec<OsString>) -> io::Result<File> {
         let mut links = 0;
         'walk: loop {
             let mut current = self.directory.try_clone()?;
             for i in 0..names.len() {
                 let last = i + 1 == names.len();
-                match open_component(&current, &names[i], last)? {
+                match open(&current, &names[i], last)? {
                     Opened::Plain(file) => {
                         current = file;
                         checked(&names[..=i]);
@@ -136,7 +136,7 @@ pub(super) fn resolve_link(root_text: &Path, folder: &[OsString], target: &Path)
 }
 
 #[cfg(unix)]
-fn open_component(parent: &File, name: &OsStr, last: bool) -> io::Result<Opened> {
+pub(super) fn open_component(parent: &File, name: &OsStr, last: bool) -> io::Result<Opened> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, readlinkat, statat};
     use rustix::io::Errno;
     match readlinkat(parent, name, Vec::new()) {
@@ -169,7 +169,7 @@ fn open_component(parent: &File, name: &OsStr, last: bool) -> io::Result<Opened>
 }
 
 #[cfg(windows)]
-fn open_component(parent: &File, name: &OsStr, last: bool) -> io::Result<Opened> {
+pub(super) fn open_component(parent: &File, name: &OsStr, last: bool) -> io::Result<Opened> {
     use std::os::windows::fs::MetadataExt;
     let file = nt::open_below(parent, name, !last)?;
     if file.metadata()?.file_attributes() & nt::FILE_ATTRIBUTE_REPARSE_POINT != 0 {

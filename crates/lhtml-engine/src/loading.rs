@@ -262,9 +262,9 @@ impl<'p> Loading<'p> {
             if !matches!(d.target, Target::Image(None)) {
                 targets.push(d.target);
             }
+        } else if self.budget == 0 {
+            self.missing(request.url.as_str(), &over_budget());
         } else {
-            // (what is discovered once the budget is spent comes from the reply that spent
-            // it, and supply_request refuses it with the rest)
             let targets = match d.target {
                 Target::Image(None) => Vec::new(),
                 target => vec![target],
@@ -277,7 +277,7 @@ impl<'p> Loading<'p> {
             self.pending.insert(seq, request.clone());
             // a `data:` URL is its own reply: decoded here, never sent to the host
             if self.decode_data && request.url.scheme() == "data" {
-                let reply = resource::decode_data_url(&request.url);
+                let reply = resource::decode_data_url_limited(&request.url, self.reply_limit());
                 self.supply_request(&request, reply);
             }
         }
@@ -296,6 +296,19 @@ impl<'p> Loading<'p> {
             }
         }
         Some(targets)
+    }
+
+    pub(super) fn fetch_pending(&mut self, resolver: &dyn ResourceResolver) {
+        for request in self.requests() {
+            if self.is_pending(&request) {
+                let reply = resolver.fetch_with_limit(&request, self.reply_limit());
+                self.supply_request(&request, reply);
+            }
+        }
+    }
+
+    fn reply_limit(&self) -> u64 {
+        self.budget.min(self.max_resource)
     }
 
     /// Whether `request` still waits for its reply (false once the budget is spent: the
@@ -406,7 +419,12 @@ impl<'p> Loading<'p> {
         };
         let (max_resource, budget) = (self.max_resource, self.budget);
         let session = self.session.as_mut().unwrap();
-        let mut spent = 0;
+        // A bounded provider can reach its cap without returning a buffer (including a
+        // file that grew during the read). Charge the cap even on a metadata refusal.
+        let mut spent = match &reply {
+            Err(ResourceError::TooLarge { limit, .. }) => (*limit).min(max_resource).min(budget),
+            _ => 0,
+        };
         let asset = reply.map_err(|e| e.to_string()).and_then(|resource| {
             let size = resource.bytes.len() as u64;
             // the bytes were read whether they are kept or not
@@ -655,6 +673,37 @@ mod tests {
             );
         }
         assert_eq!(session.rendered().diagnostics.style_sheets, 1);
+    }
+
+    #[test]
+    fn inline_decoders_receive_the_remaining_budget_in_both_load_modes() {
+        let engine = Engine::with_fixed_font();
+        let input = DocumentInput::html("<link rel=stylesheet href=a.css>", url("index.html"));
+        let css = "@import 'data:;base64,YWJjZA==';";
+        for decode_data in [false, true] {
+            for remaining in [3, 4] {
+                let mut load = engine
+                    .begin_loading(&input, Viewport::new(100., 100.), &resource::LocalOnly, decode_data)
+                    .unwrap();
+                load.budget = css.len() as u64 + remaining;
+                let mut site = MemoryResolver::new();
+                site.insert(&url("a.css"), Some("text/css"), css);
+                let resolver: Box<dyn ResourceResolver> = Box::new(resource::PolicyResolver::local_only(site));
+                load.fetch_pending(&&resolver);
+                if !decode_data {
+                    load.fetch_pending(&&resolver);
+                }
+                assert_eq!(load.budget, 0);
+                let diagnostics = &load.session.as_ref().unwrap().rendered.diagnostics;
+                if remaining == 3 {
+                    assert_eq!(diagnostics.missing.len(), 1);
+                    assert!(diagnostics.missing[0].reason.contains("larger than 3 bytes"));
+                } else {
+                    assert!(diagnostics.missing.is_empty());
+                    assert_eq!(load.sheets.len(), 2);
+                }
+            }
+        }
     }
 
     /// A resolver that counts what it is asked and the bytes it hands back: `s.css?k` names
