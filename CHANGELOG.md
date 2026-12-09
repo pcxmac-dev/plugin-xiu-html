@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (2026-12-08)
+
+- T103 bounds inline resource bodies during percent and base64 decoding in both load modes. Local files use the
+  remaining reply budget through the existing root-relative open and bounded handle read.
+- The host can set the parser's total arena nodes and UTF-8 text and comment bytes. A limit diagnostic accompanies
+  the partial document when the next insertion would exceed either budget.
+- `Document::to_html_checked` refuses browser comment and raw-text end delimiters, including end tags split across
+  adjacent text nodes. `Document::to_html` remains the trusted dump.
+
 ## 0.2.0 (2026-12-07)
 
 - T32 adds a two-phase load with policy-filtered requests, out-of-order supply, partial paint and synchronous completion. Stylesheets discover nested imports and image URLs. The local CLI renders from session image bytes.
