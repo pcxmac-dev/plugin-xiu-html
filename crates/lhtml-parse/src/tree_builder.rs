@@ -590,16 +590,11 @@ impl TreeBuilder {
     /// node rather than inside it, so the tree never nests deeper than the limit (Blink's
     /// and WebKit's `kMaximumHTMLParserDOMTreeDepth`, 512).
     fn insertion_parent(&self) -> NodeId {
-        let Some(node) = self.current() else {
+        let depth = self.open.len().min(MAX_TREE_DEPTH);
+        let Some(&node) = self.open[..depth].last() else {
             return NodeId::DOCUMENT;
         };
-        let parent = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
-        if self.open.len() > MAX_TREE_DEPTH
-            && let Some(up) = self.doc.parent(parent)
-        {
-            return up;
-        }
-        parent
+        self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node)
     }
 
     pub fn limit_reached(&self) -> Option<crate::TreeLimit> {
@@ -633,6 +628,14 @@ impl TreeBuilder {
         let parent = self.insertion_parent();
         let id = self.doc.create_element(name, attrs);
         self.doc.append_child(parent, id);
+        // At the limit consecutive insertions are siblings. Keep the newest one
+        // current, but discard its previous sibling from scope searches.
+        if self.open.len() > MAX_TREE_DEPTH
+            && let Some(previous) = self.open.pop()
+            && self.doc.is_html_element(previous, "template")
+        {
+            self.template_modes.pop();
+        }
         self.open.push(id);
         Some(id)
     }
@@ -647,8 +650,9 @@ impl TreeBuilder {
 
     /// A void element: inserted, then popped at once.
     fn insert_void(&mut self, tag: Tag) {
-        self.insert_html(tag);
-        self.open.pop();
+        if self.insert_html(tag).is_some() {
+            self.open.pop();
+        }
     }
 
     fn insert_text(&mut self, text: &str) {
@@ -1339,8 +1343,11 @@ impl TreeBuilder {
                 } else {
                     Namespace::Svg
                 };
-                self.insert_element(QualName::new(ns, name.as_str()), tag.attrs);
-                if tag.self_closing {
+                if self
+                    .insert_element(QualName::new(ns, name.as_str()), tag.attrs)
+                    .is_some()
+                    && tag.self_closing
+                {
                     self.open.pop();
                 }
             }
@@ -1502,8 +1509,7 @@ impl TreeBuilder {
                 } else {
                     tag.name.clone()
                 };
-                self.insert_element(QualName::new(ns, local), tag.attrs);
-                if tag.self_closing {
+                if self.insert_element(QualName::new(ns, local), tag.attrs).is_some() && tag.self_closing {
                     self.open.pop();
                 }
             }
@@ -1536,6 +1542,26 @@ mod tests {
     fn dump(html: &str) -> String {
         let url = Url::parse("file:///t.html").unwrap();
         parse_str(html, url, &ParseOptions::default()).document.dump()
+    }
+
+    #[test]
+    fn void_insert_at_the_node_limit_keeps_the_fragment_context() {
+        use super::*;
+        let url = Url::parse("file:///fragment.html").unwrap();
+        let mut options = TreeBuilderOptions::default();
+        options.limits.max_nodes = 3;
+        let mut builder = TreeBuilder::new_fragment(Document::new(url), options, QualName::html("div"));
+        let root = builder.fragment_root().unwrap();
+        builder.process(
+            Token::StartTag(Tag {
+                name: "br".into(),
+                attrs: vec![],
+                self_closing: false,
+            }),
+            SourcePosition::default(),
+        );
+        assert_eq!(builder.limit_reached(), Some(crate::TreeLimit::Nodes));
+        assert_eq!(builder.fragment_root(), Some(root));
     }
 
     #[test]
