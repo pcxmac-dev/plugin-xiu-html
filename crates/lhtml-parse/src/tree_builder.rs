@@ -18,6 +18,9 @@
 //! The fragment case starts in the mode its context resets to and otherwise runs the same
 //! stub.
 
+mod open_elements;
+use open_elements::{Boundary, OpenElements};
+
 use lhtml_dom::{Attribute, Doctype, Document, Element, Namespace, NodeId, QualName};
 
 use crate::errors::{ParseError, ParseErrorCode, SourcePosition};
@@ -81,15 +84,6 @@ pub struct TreeBuilderOptions {
     /// An `iframe` `srcdoc` document is never in quirks mode.
     pub iframe_srcdoc: bool,
     pub limits: crate::TreeLimits,
-}
-
-/// The kinds of "has an element in ... scope".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scope {
-    Default,
-    ListItem,
-    Button,
-    Table,
 }
 
 /// What became of a token in one mode.
@@ -355,7 +349,7 @@ pub struct TreeBuilder {
     limit_reached: Option<crate::TreeLimit>,
     mode: InsertionMode,
     original_mode: InsertionMode,
-    open: Vec<NodeId>,
+    open: OpenElements,
     head: Option<NodeId>,
     form: Option<NodeId>,
     /// The modes to return to when each open `template` ends (the standard's stack of
@@ -393,7 +387,7 @@ impl TreeBuilder {
             options,
             mode: InsertionMode::Initial,
             original_mode: InsertionMode::Initial,
-            open: Vec::new(),
+            open: OpenElements::default(),
             head: None,
             form: None,
             template_modes: Vec::new(),
@@ -424,7 +418,7 @@ impl TreeBuilder {
         let context = builder.doc.create_element(context, Vec::new());
         let root = builder.doc.create_element(QualName::html("html"), Vec::new());
         builder.doc.append_child(NodeId::DOCUMENT, root);
-        builder.open.push(root);
+        builder.open.push(root, &builder.doc);
         builder.context = Some(context);
         if html_context && local == "template" {
             builder.template_modes.push(InsertionMode::InTemplate);
@@ -590,11 +584,14 @@ impl TreeBuilder {
     /// node rather than inside it, so the tree never nests deeper than the limit (Blink's
     /// and WebKit's `kMaximumHTMLParserDOMTreeDepth`, 512).
     fn insertion_parent(&self) -> NodeId {
-        let depth = self.open.len().min(MAX_TREE_DEPTH);
-        let Some(&node) = self.open[..depth].last() else {
+        let Some(node) = self.current() else {
             return NodeId::DOCUMENT;
         };
-        self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node)
+        let parent = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
+        if self.open.len() > MAX_TREE_DEPTH {
+            return self.doc.parent(parent).unwrap_or(parent);
+        }
+        parent
     }
 
     pub fn limit_reached(&self) -> Option<crate::TreeLimit> {
@@ -628,15 +625,7 @@ impl TreeBuilder {
         let parent = self.insertion_parent();
         let id = self.doc.create_element(name, attrs);
         self.doc.append_child(parent, id);
-        // At the limit consecutive insertions are siblings. Keep the newest one
-        // current, but discard its previous sibling from scope searches.
-        if self.open.len() > MAX_TREE_DEPTH
-            && let Some(previous) = self.open.pop()
-            && self.doc.is_html_element(previous, "template")
-        {
-            self.template_modes.pop();
-        }
-        self.open.push(id);
+        self.open.push(id, &self.doc);
         Some(id)
     }
 
@@ -651,7 +640,7 @@ impl TreeBuilder {
     /// A void element: inserted, then popped at once.
     fn insert_void(&mut self, tag: Tag) {
         if self.insert_html(tag).is_some() {
-            self.open.pop();
+            self.open.pop(&self.doc);
         }
     }
 
@@ -706,38 +695,8 @@ impl TreeBuilder {
 
     // ---- the stack of open elements ----
 
-    fn is_scope_boundary(&self, element: &Element, scope: Scope) -> bool {
-        let local = element.name.local.as_str();
-        let html = element.name.ns == Namespace::Html;
-        if scope == Scope::Table {
-            return html && matches!(local, "html" | "table" | "template");
-        }
-        let base = match element.name.ns {
-            Namespace::Html => matches!(
-                local,
-                "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object" | "template"
-            ),
-            Namespace::MathMl => matches!(local, "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
-            Namespace::Svg => matches!(local, "foreignObject" | "desc" | "title"),
-            _ => false,
-        };
-        base || (scope == Scope::ListItem && html && matches!(local, "ol" | "ul"))
-            || (scope == Scope::Button && html && local == "button")
-    }
-
-    fn in_scope(&self, names: &[&str], scope: Scope) -> bool {
-        for &node in self.open.iter().rev() {
-            let Some(element) = self.doc.element(node) else {
-                continue;
-            };
-            if element.name.ns == Namespace::Html && names.contains(&element.name.local.as_str()) {
-                return true;
-            }
-            if self.is_scope_boundary(element, scope) {
-                return false;
-            }
-        }
-        false
+    fn in_scope(&self, names: &[&str], scope: Boundary) -> bool {
+        self.open.find_html(names, scope).is_some()
     }
 
     fn current_is(&self, names: &[&str]) -> bool {
@@ -752,13 +711,13 @@ impl TreeBuilder {
             if element.name.ns != Namespace::Html || !IMPLIED_END.contains(&local) || Some(local) == except {
                 break;
             }
-            self.open.pop();
+            self.open.pop(&self.doc);
         }
     }
 
     /// Pops elements until an HTML element named one of `names` has been popped.
     fn pop_until(&mut self, names: &[&str]) {
-        while let Some(node) = self.open.pop() {
+        while let Some(node) = self.open.pop(&self.doc) {
             if self
                 .doc
                 .element(node)
@@ -772,12 +731,12 @@ impl TreeBuilder {
     /// Pops elements while the current node is not one of `names`.
     fn pop_to(&mut self, names: &[&str]) {
         while !self.current_is(names) && self.open.len() > 1 {
-            self.open.pop();
+            self.open.pop(&self.doc);
         }
     }
 
     fn close_p(&mut self) {
-        if self.in_scope(&["p"], Scope::Button) {
+        if self.in_scope(&["p"], Boundary::Button) {
             self.generate_implied_end_tags(Some("p"));
             self.pop_until(&["p"]);
         }
@@ -786,27 +745,19 @@ impl TreeBuilder {
     /// The end tag of an element that is not special: the nearest open element of that name
     /// is closed, unless a special element is in the way (13.2.6.4.7, "any other end tag").
     fn any_other_end_tag(&mut self, name: &str) {
-        for i in (0..self.open.len()).rev() {
-            let Some(element) = self.doc.element(self.open[i]) else {
-                continue;
-            };
-            if element.name.ns == Namespace::Html && element.name.local == name {
-                self.generate_implied_end_tags(Some(name));
-                if self.open.len() != i + 1 {
-                    self.error("end tag closes elements left open");
-                }
-                self.open.truncate(i);
-                return;
+        if let Some(i) = self.open.find_html(&[name], Boundary::Special) {
+            self.generate_implied_end_tags(Some(name));
+            if self.open.len() != i + 1 {
+                self.error("end tag closes elements left open");
             }
-            if is_special(element) {
-                self.error("end tag with no matching open element");
-                return;
-            }
+            self.open.truncate(i, &self.doc);
+        } else if self.open.last_boundary(Boundary::Special).is_some() {
+            self.error("end tag with no matching open element");
         }
     }
 
     fn template_on_stack(&self) -> bool {
-        self.open.iter().any(|&n| self.doc.is_html_element(n, "template"))
+        self.open.last_html("template").is_some()
     }
 
     // ---- the modes ----
@@ -961,7 +912,7 @@ impl TreeBuilder {
             },
             Token::EndTag(tag) => match tag.name.as_str() {
                 "head" => {
-                    self.open.pop();
+                    self.open.pop(&self.doc);
                     self.mode = InsertionMode::AfterHead;
                 }
                 "template" => {
@@ -983,7 +934,7 @@ impl TreeBuilder {
 
     fn leave_head(&mut self, token: Token) -> Step {
         if self.current_is(&["head"]) {
-            self.open.pop();
+            self.open.pop(&self.doc);
         }
         self.mode = InsertionMode::AfterHead;
         Step::Reprocess(token)
@@ -994,7 +945,7 @@ impl TreeBuilder {
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
             Token::StartTag(tag) if tag.name == "html" => return self.in_body(token, switch),
             Token::EndTag(tag) if tag.name == "noscript" => {
-                self.open.pop();
+                self.open.pop(&self.doc);
                 self.mode = InsertionMode::InHead;
             }
             Token::Comment(_) => return self.in_head(token, switch),
@@ -1013,7 +964,7 @@ impl TreeBuilder {
             Token::EndTag(tag) if tag.name != "br" => self.error("unexpected end tag in noscript"),
             _ => {
                 self.error("unexpected token in noscript in head");
-                self.open.pop();
+                self.open.pop(&self.doc);
                 self.mode = InsertionMode::InHead;
                 return Step::Reprocess(token);
             }
@@ -1049,11 +1000,10 @@ impl TreeBuilder {
                     let Some(head) = self.head else {
                         return self.implied_body(Token::StartTag(tag));
                     };
-                    self.open.push(head);
+                    let head_index = self.open.len();
+                    self.open.push(head, &self.doc);
                     let step = self.in_head(Token::StartTag(tag), switch);
-                    if let Some(i) = self.open.iter().rposition(|&n| n == head) {
-                        self.open.remove(i);
-                    }
+                    self.open.remove_temporary_head(head_index, &self.doc);
                     return step;
                 }
                 "head" => self.error("a second head"),
@@ -1083,17 +1033,17 @@ impl TreeBuilder {
             }
             Token::Eof => {
                 self.error("end of file in text");
-                self.open.pop();
+                self.open.pop(&self.doc);
                 self.mode = self.original_mode;
                 Step::Reprocess(Token::Eof)
             }
             Token::EndTag(_) => {
-                self.open.pop();
+                self.open.pop(&self.doc);
                 self.mode = self.original_mode;
                 Step::Done
             }
             token => {
-                self.open.pop();
+                self.open.pop(&self.doc);
                 self.mode = self.original_mode;
                 Step::Reprocess(token)
             }
@@ -1161,7 +1111,7 @@ impl TreeBuilder {
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
             Token::StartTag(tag) => return self.in_body_start(tag, switch),
             Token::EndTag(tag) => return self.in_body_end(tag, switch),
-            Token::Eof => self.open.clear(),
+            Token::Eof => self.open = OpenElements::default(),
         }
         Step::Done
     }
@@ -1195,7 +1145,7 @@ impl TreeBuilder {
                 self.close_p();
                 if self.current_is(HEADINGS) {
                     self.error("nested heading");
-                    self.open.pop();
+                    self.open.pop(&self.doc);
                 }
                 self.insert_html(tag);
             }
@@ -1222,22 +1172,8 @@ impl TreeBuilder {
                 let closes: &[&str] = if name == "li" { &["li"] } else { &["dd", "dt"] };
                 // from the current node down: the nearest open item is closed, unless a
                 // special element other than address, div and p comes first
-                let mut open_item = None;
-                for &node in self.open.iter().rev() {
-                    let Some(element) = self.doc.element(node) else {
-                        continue;
-                    };
-                    let local = element.name.local.as_str();
-                    let html = element.name.ns == Namespace::Html;
-                    if html && closes.contains(&local) {
-                        open_item = Some(local.to_string());
-                        break;
-                    }
-                    if is_special(element) && !(html && matches!(local, "address" | "div" | "p")) {
-                        break;
-                    }
-                }
-                if let Some(item) = open_item {
+                if let Some(i) = self.open.find_html(closes, Boundary::ListStart) {
+                    let item = self.doc.element(self.open[i]).unwrap().name.local.clone();
                     self.generate_implied_end_tags(Some(&item));
                     self.pop_until(&[item.as_str()]);
                 }
@@ -1250,7 +1186,7 @@ impl TreeBuilder {
                 *switch = Some(TokenizerState::PlainText);
             }
             "button" => {
-                if self.in_scope(&["button"], Scope::Default) {
+                if self.in_scope(&["button"], Boundary::Default) {
                     self.error("nested button");
                     self.generate_implied_end_tags(None);
                     self.pop_until(&["button"]);
@@ -1259,7 +1195,7 @@ impl TreeBuilder {
                 self.frameset_ok = false;
             }
             "a" => {
-                if self.in_scope(&["a"], Scope::Default) {
+                if self.in_scope(&["a"], Boundary::Default) {
                     self.error("nested a");
                     self.any_other_end_tag("a");
                 }
@@ -1322,12 +1258,12 @@ impl TreeBuilder {
             }
             "optgroup" | "option" => {
                 if self.current_is(&["option"]) {
-                    self.open.pop();
+                    self.open.pop(&self.doc);
                 }
                 self.insert_html(tag);
             }
             "rb" | "rtc" | "rp" | "rt" => {
-                if self.in_scope(&["ruby"], Scope::Default) {
+                if self.in_scope(&["ruby"], Boundary::Default) {
                     let except = if matches!(name.as_str(), "rp" | "rt") {
                         Some("rtc")
                     } else {
@@ -1348,7 +1284,7 @@ impl TreeBuilder {
                     .is_some()
                     && tag.self_closing
                 {
-                    self.open.pop();
+                    self.open.pop(&self.doc);
                 }
             }
             n if TABLE_PARTS.contains(&n) || n == "head" || n == "frame" => self.table_part_start(tag),
@@ -1362,7 +1298,7 @@ impl TreeBuilder {
     /// Table parts in the stub's "in body": the table's implied `tbody` and `tr` (the table
     /// modes and foster parenting come with the full algorithm).
     fn table_part_start(&mut self, tag: Tag) {
-        if !self.in_scope(&["table"], Scope::Table) || matches!(tag.name.as_str(), "head" | "frame") {
+        if !self.in_scope(&["table"], Boundary::Table) || matches!(tag.name.as_str(), "head" | "frame") {
             self.error("table part outside a table");
             return;
         }
@@ -1404,7 +1340,7 @@ impl TreeBuilder {
         match name.as_str() {
             "template" => return self.in_head(Token::EndTag(tag), switch),
             "body" | "html" => {
-                if !self.in_scope(&["body"], Scope::Default) {
+                if !self.in_scope(&["body"], Boundary::Default) {
                     self.error("body end tag without a body");
                     return Step::Done;
                 }
@@ -1414,7 +1350,7 @@ impl TreeBuilder {
                 }
             }
             n if (BLOCKS.contains(&n) && n != "p") || matches!(n, "pre" | "listing" | "button") => {
-                if !self.in_scope(&[n], Scope::Default) {
+                if !self.in_scope(&[n], Boundary::Default) {
                     self.error("end tag without an open element");
                     return Step::Done;
                 }
@@ -1423,7 +1359,7 @@ impl TreeBuilder {
             }
             "form" => {
                 let form = self.form.take();
-                if form.is_none() || !self.in_scope(&["form"], Scope::Default) {
+                if form.is_none() || !self.in_scope(&["form"], Boundary::Default) {
                     self.error("form end tag without a form");
                     return Step::Done;
                 }
@@ -1431,14 +1367,18 @@ impl TreeBuilder {
                 self.pop_until(&["form"]);
             }
             "p" => {
-                if !self.in_scope(&["p"], Scope::Button) {
+                if !self.in_scope(&["p"], Boundary::Button) {
                     self.error("p end tag without a p");
                     self.insert_element(QualName::html("p"), Vec::new());
                 }
                 self.close_p();
             }
             "li" | "dd" | "dt" => {
-                let scope = if name == "li" { Scope::ListItem } else { Scope::Default };
+                let scope = if name == "li" {
+                    Boundary::ListItem
+                } else {
+                    Boundary::Default
+                };
                 if !self.in_scope(&[name.as_str()], scope) {
                     self.error("end tag without an open element");
                     return Step::Done;
@@ -1447,7 +1387,7 @@ impl TreeBuilder {
                 self.pop_until(&[name.as_str()]);
             }
             n if HEADINGS.contains(&n) => {
-                if !self.in_scope(HEADINGS, Scope::Default) {
+                if !self.in_scope(HEADINGS, Boundary::Default) {
                     self.error("heading end tag without a heading");
                     return Step::Done;
                 }
@@ -1455,7 +1395,7 @@ impl TreeBuilder {
                 self.pop_until(HEADINGS);
             }
             "applet" | "marquee" | "object" => {
-                if self.in_scope(&[name.as_str()], Scope::Default) {
+                if self.in_scope(&[name.as_str()], Boundary::Default) {
                     self.generate_implied_end_tags(None);
                     self.pop_until(&[name.as_str()]);
                 }
@@ -1468,7 +1408,7 @@ impl TreeBuilder {
                 });
             }
             n if n == "table" || TABLE_PARTS.contains(&n) => {
-                if self.in_scope(&[n], Scope::Table) {
+                if self.in_scope(&[n], Boundary::Table) {
                     self.pop_until(&[n]);
                 } else {
                     self.error("table end tag without an open element");
@@ -1495,7 +1435,7 @@ impl TreeBuilder {
                     if element.name.ns == Namespace::Html || integration {
                         break;
                     }
-                    self.open.pop();
+                    self.open.pop(&self.doc);
                 }
                 return Step::ReprocessHtml(Token::StartTag(tag));
             }
@@ -1510,24 +1450,19 @@ impl TreeBuilder {
                     tag.name.clone()
                 };
                 if self.insert_element(QualName::new(ns, local), tag.attrs).is_some() && tag.self_closing {
-                    self.open.pop();
+                    self.open.pop(&self.doc);
                 }
             }
             Token::EndTag(tag) => {
-                for i in (0..self.open.len()).rev() {
-                    let Some(element) = self.doc.element(self.open[i]) else {
-                        continue;
-                    };
-                    if element.name.ns == Namespace::Html {
-                        return self.in_body_end(tag, &mut None);
-                    }
-                    if element.name.local.eq_ignore_ascii_case(&tag.name) {
-                        self.open.truncate(i);
-                        break;
-                    }
+                let foreign = self.open.last_foreign(&tag.name);
+                let html = self.open.last_boundary(Boundary::Html);
+                if foreign > html {
+                    self.open.truncate(foreign.unwrap(), &self.doc);
+                } else if html.is_some() {
+                    return self.in_body_end(tag, &mut None);
                 }
             }
-            Token::Eof => self.open.clear(),
+            Token::Eof => self.open = OpenElements::default(),
         }
         Step::Done
     }

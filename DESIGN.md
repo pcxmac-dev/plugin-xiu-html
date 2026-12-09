@@ -278,8 +278,8 @@ A Rust stack overflow cannot be caught, and running out of memory aborts too, so
 Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 
 - **Elements nest no deeper than 512.** The tree builder puts what comes after 512 open elements beside the current
-  node (`lhtml_parse::MAX_TREE_DEPTH`). Only the newest sibling at that depth stays on the open-element stack,
-  bounding the cost of each scope search.
+  node (`lhtml_parse::MAX_TREE_DEPTH`). Flattened siblings stay on the open-element stack until closed.
+  The parser indexes open tag names and scope boundaries so each scope query is independent of nesting depth.
 - **The parser arena defaults to 262,144 nodes and 64 MiB of UTF-8 text and comment content.**
   `ParseOptions::tree_limits` and `Engine::set_tree_limits` set both ceilings. The node count includes the
   document (one mandatory slot), detached fragment contexts, implied elements, template contents and text nodes.

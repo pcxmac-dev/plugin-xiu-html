@@ -4,7 +4,7 @@
 
 - T103 adds public parser budgets and diagnostics. Hosts that construct `ParseOptions`, `TreeBuilderOptions`,
   `Parsed`, `ParsedFragment` or `Diagnostics` with struct literals must account for the new fields.
-  The parser bounds its open-element stack and reports the first node or text insertion refused by an arena budget.
+  The parser indexes its open-element stack and reports the first node or text insertion refused by an arena budget.
 - Local file reads and inline percent/base64 decoding honor the remaining reply budget. Two-phase hosts can pass
   `Loading::reply_limit()` to `ResourceResolver::fetch_with_limit` before each fetch. `ResourceError::TooLarge`
   carries the number of payload bytes consumed. Base64 input with excess padding is refused.
