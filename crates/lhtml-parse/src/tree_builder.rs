@@ -80,6 +80,7 @@ pub const MAX_TREE_DEPTH: usize = 512;
 pub struct TreeBuilderOptions {
     /// An `iframe` `srcdoc` document is never in quirks mode.
     pub iframe_srcdoc: bool,
+    pub limits: crate::TreeLimits,
 }
 
 /// The kinds of "has an element in ... scope".
@@ -350,6 +351,8 @@ fn breaks_out_of_foreign_content(tag: &Tag) -> bool {
 pub struct TreeBuilder {
     doc: Document,
     options: TreeBuilderOptions,
+    text_bytes: usize,
+    limit_reached: Option<crate::TreeLimit>,
     mode: InsertionMode,
     original_mode: InsertionMode,
     open: Vec<NodeId>,
@@ -369,10 +372,24 @@ pub struct TreeBuilder {
     encoding_request: Option<&'static encoding_rs::Encoding>,
 }
 
+// An HTML template owns a second arena node for its contents.
+fn element_slots(name: &QualName) -> usize {
+    1 + usize::from(name.ns == Namespace::Html && name.local == "template")
+}
+
 impl TreeBuilder {
     pub fn new(doc: Document, options: TreeBuilderOptions) -> TreeBuilder {
-        TreeBuilder {
+        let text_bytes = (0..doc.len())
+            .filter_map(|i| doc.node_id(i))
+            .map(|id| match doc.data(id) {
+                lhtml_dom::NodeData::Text(text) | lhtml_dom::NodeData::Comment(text) => text.len(),
+                _ => 0,
+            })
+            .sum();
+        let mut builder = TreeBuilder {
             doc,
+            text_bytes,
+            limit_reached: None,
             options,
             mode: InsertionMode::Initial,
             original_mode: InsertionMode::Initial,
@@ -387,7 +404,9 @@ impl TreeBuilder {
             position: SourcePosition::default(),
             context: None,
             encoding_request: None,
-        }
+        };
+        builder.fits(0, 0);
+        builder
     }
 
     /// The fragment case (HTML 13.4, the fragment parsing algorithm's steps for the tree
@@ -395,13 +414,16 @@ impl TreeBuilder {
     /// inserted, and the insertion mode reset from it. The fragment is the root's children
     /// ([`TreeBuilder::fragment_root`]). The tokenizer's first state is the caller's
     /// ([`fragment_tokenizer_state`]).
-    pub fn new_fragment(mut doc: Document, options: TreeBuilderOptions, context: QualName) -> TreeBuilder {
+    pub fn new_fragment(doc: Document, options: TreeBuilderOptions, context: QualName) -> TreeBuilder {
         let local = context.local.clone();
         let html_context = context.ns == Namespace::Html;
-        let context = doc.create_element(context, Vec::new());
-        let root = doc.create_element(QualName::html("html"), Vec::new());
-        doc.append_child(NodeId::DOCUMENT, root);
         let mut builder = TreeBuilder::new(doc, options);
+        if !builder.fits(element_slots(&context) + 1, 0) {
+            return builder;
+        }
+        let context = builder.doc.create_element(context, Vec::new());
+        let root = builder.doc.create_element(QualName::html("html"), Vec::new());
+        builder.doc.append_child(NodeId::DOCUMENT, root);
         builder.open.push(root);
         builder.context = Some(context);
         if html_context && local == "template" {
@@ -474,6 +496,9 @@ impl TreeBuilder {
         // a token is reprocessed a handful of times at most; the bound keeps a stub's
         // mistake from hanging a page
         for _ in 0..32 {
+            if self.limit_reached.is_some() {
+                break;
+            }
             let Some((token, html)) = next.take() else {
                 break;
             };
@@ -577,20 +602,47 @@ impl TreeBuilder {
         parent
     }
 
-    fn insert_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
+    pub fn limit_reached(&self) -> Option<crate::TreeLimit> {
+        self.limit_reached
+    }
+
+    /// Charge an insertion before allocating or extending anything. Once one fails, the
+    /// partial tree is final, including during implied insertions for the same token.
+    fn fits(&mut self, nodes: usize, bytes: usize) -> bool {
+        if self.limit_reached.is_some() {
+            return false;
+        }
+        let limits = self.options.limits;
+        if self.doc.len().saturating_add(nodes) > limits.max_nodes.max(1) {
+            self.limit_reached = Some(crate::TreeLimit::Nodes);
+            self.error("tree node limit reached");
+        } else if self.text_bytes.saturating_add(bytes) > limits.max_text_bytes {
+            self.limit_reached = Some(crate::TreeLimit::TextBytes);
+            self.error("tree text byte limit reached");
+        } else {
+            self.text_bytes += bytes;
+            return true;
+        }
+        false
+    }
+
+    fn insert_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> Option<NodeId> {
+        if !self.fits(element_slots(&name), 0) {
+            return None;
+        }
         let parent = self.insertion_parent();
         let id = self.doc.create_element(name, attrs);
         self.doc.append_child(parent, id);
         self.open.push(id);
-        id
+        Some(id)
     }
 
-    fn insert_html(&mut self, tag: Tag) -> NodeId {
-        let id = self.insert_element(QualName::html(tag.name), tag.attrs);
+    fn insert_html(&mut self, tag: Tag) -> Option<NodeId> {
+        let id = self.insert_element(QualName::html(tag.name), tag.attrs)?;
         if self.doc.is_html_element(id, "base") {
             self.set_base_url(id);
         }
-        id
+        Some(id)
     }
 
     /// A void element: inserted, then popped at once.
@@ -604,11 +656,20 @@ impl TreeBuilder {
         if text.is_empty() || parent == NodeId::DOCUMENT {
             return;
         }
-        self.doc.append_text(parent, text);
+        let merges = self
+            .doc
+            .last_child(parent)
+            .is_some_and(|id| self.doc.text(id).is_some());
+        if self.fits(usize::from(!merges), text.len()) {
+            self.doc.append_text(parent, text);
+        }
     }
 
     fn insert_comment(&mut self, text: String, parent: Option<NodeId>) {
         let parent = parent.unwrap_or_else(|| self.insertion_parent());
+        if !self.fits(1, text.len()) {
+            return;
+        }
         let id = self.doc.create_comment(text);
         self.doc.append_child(parent, id);
     }
@@ -767,6 +828,9 @@ impl TreeBuilder {
                     force_quirks: doctype.force_quirks,
                 };
                 let mode = quirks_mode_for_doctype(&info, self.options.iframe_srcdoc);
+                if !self.fits(1, 0) {
+                    return Step::Done;
+                }
                 let node = self.doc.create_doctype(Doctype {
                     name: doctype.name.unwrap_or_default(),
                     public_id: doctype.public_id.unwrap_or_default(),
@@ -833,7 +897,7 @@ impl TreeBuilder {
                 return self.in_body(Token::StartTag(tag), &mut None);
             }
             Token::StartTag(tag) if tag.name == "head" => {
-                self.head = Some(self.insert_html(tag));
+                self.head = self.insert_html(tag);
                 self.mode = InsertionMode::InHead;
             }
             Token::EndTag(tag) if !matches!(tag.name.as_str(), "head" | "body" | "html" | "br") => {
@@ -845,7 +909,7 @@ impl TreeBuilder {
     }
 
     fn implied_head(&mut self, token: Token) -> Step {
-        self.head = Some(self.insert_element(QualName::html("head"), Vec::new()));
+        self.head = self.insert_element(QualName::html("head"), Vec::new());
         self.mode = InsertionMode::InHead;
         Step::Reprocess(token)
     }
@@ -1145,7 +1209,7 @@ impl TreeBuilder {
                     self.close_p();
                     let form = self.insert_html(tag);
                     if !in_template {
-                        self.form = Some(form);
+                        self.form = form;
                     }
                 }
             }

@@ -75,6 +75,33 @@ pub struct ParseOptions {
     pub iframe_srcdoc: bool,
     /// The most parse errors kept; the rest are only counted ([`Parsed::errors_dropped`]).
     pub max_errors: usize,
+    /// Arena limits enforced during tree construction.
+    pub tree_limits: TreeLimits,
+}
+
+/// Parser arena limits. The document node occupies the first slot.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeLimits {
+    /// All arena nodes, including the document (the minimum effective limit is one).
+    pub max_nodes: usize,
+    /// UTF-8 content bytes in text and comment nodes, including merged text.
+    pub max_text_bytes: usize,
+}
+
+/// The first insertion the parser could not fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeLimit {
+    Nodes,
+    TextBytes,
+}
+
+impl Default for TreeLimits {
+    fn default() -> Self {
+        Self {
+            max_nodes: 262_144,
+            max_text_bytes: 64 * 1024 * 1024,
+        }
+    }
 }
 
 impl Default for ParseOptions {
@@ -84,6 +111,7 @@ impl Default for ParseOptions {
             override_encoding: None,
             iframe_srcdoc: false,
             max_errors: 1000,
+            tree_limits: TreeLimits::default(),
         }
     }
 }
@@ -97,6 +125,8 @@ pub struct Parsed {
     pub errors: Vec<ParseError>,
     /// How many more parse errors were found than were kept.
     pub errors_dropped: usize,
+    /// Why tree construction stopped early, independent of the parse error retention limit.
+    pub tree_limit: Option<TreeLimit>,
     /// The encoding the bytes were decoded with.
     pub encoding: &'static Encoding,
     /// How sure the parser was of it.
@@ -156,10 +186,13 @@ pub struct ParsedFragment {
     /// The document the fragment was parsed into: its root `html` element holds the
     /// fragment.
     pub document: Document,
-    /// The fragment's parent (the fragment is its children).
+    /// The fragment's parent (the fragment is its children). If its scaffold exceeds the
+    /// node limit, this is the empty document node.
     pub root: NodeId,
     pub errors: Vec<ParseError>,
     pub errors_dropped: usize,
+    /// Why tree construction stopped early, independent of the parse error retention limit.
+    pub tree_limit: Option<TreeLimit>,
 }
 
 /// Parses text as the contents of a `context` element (the HTML fragment parsing
@@ -171,6 +204,7 @@ pub fn parse_fragment(context: QualName, text: &str, base_url: Url, options: &Pa
     let state = fragment_tokenizer_state(&context);
     let builder_options = TreeBuilderOptions {
         iframe_srcdoc: options.iframe_srcdoc,
+        limits: options.tree_limits,
     };
     let builder = TreeBuilder::new_fragment(Document::new(base_url), builder_options, context);
     let root = builder.fragment_root().unwrap_or(NodeId::DOCUMENT);
@@ -180,6 +214,7 @@ pub fn parse_fragment(context: QualName, text: &str, base_url: Url, options: &Pa
         root,
         errors: parsed.errors,
         errors_dropped: parsed.errors_dropped,
+        tree_limit: parsed.tree_limit,
     }
 }
 
@@ -187,6 +222,7 @@ pub fn parse_fragment(context: QualName, text: &str, base_url: Url, options: &Pa
 fn parse_text(text: &str, base_url: Url, options: &ParseOptions) -> (Parsed, Option<&'static Encoding>) {
     let builder_options = TreeBuilderOptions {
         iframe_srcdoc: options.iframe_srcdoc,
+        limits: options.tree_limits,
     };
     let builder = TreeBuilder::new(Document::new(base_url), builder_options);
     run(builder, text, tokenizer::TokenizerState::Data, options)
@@ -203,7 +239,7 @@ fn run(
     let preprocessed = input::preprocess(text);
     let mut tokenizer = Tokenizer::new(&preprocessed);
     tokenizer.set_state(state);
-    loop {
+    while builder.limit_reached().is_none() {
         tokenizer.set_cdata_allowed(builder.adjusted_current_node_is_foreign());
         let token = tokenizer.next_token();
         let at_end = token == Token::Eof;
@@ -215,6 +251,7 @@ fn run(
         }
     }
     let request = builder.encoding_request();
+    let tree_limit = builder.limit_reached();
     let (document, mut errors) = builder.finish();
     let mut all = tokenizer.take_errors();
     all.append(&mut errors);
@@ -225,6 +262,7 @@ fn run(
         document,
         errors: all,
         errors_dropped,
+        tree_limit,
         encoding: encoding_rs::UTF_8,
         confidence: Confidence::Irrelevant,
     };
@@ -237,6 +275,108 @@ mod tests {
 
     fn url() -> Url {
         Url::parse("file:///page.html").unwrap()
+    }
+
+    #[test]
+    fn flat_documents_stop_at_the_node_limit() {
+        let options = ParseOptions {
+            tree_limits: TreeLimits {
+                max_nodes: 12,
+                max_text_bytes: 0,
+            },
+            ..Default::default()
+        };
+        for (count, limited) in [(8, false), (256, true)] {
+            let parsed = parse_str(&"<br>".repeat(count), url(), &options);
+            assert_eq!(parsed.document.len(), 12);
+            assert_eq!(parsed.document.descendants(NodeId::DOCUMENT).count(), 11);
+            assert_eq!(
+                parsed
+                    .errors
+                    .iter()
+                    .any(|e| matches!(&e.code, ParseErrorCode::TreeConstruction(s) if s.contains("node limit"))),
+                limited
+            );
+        }
+    }
+
+    #[test]
+    fn tree_text_budget_counts_utf8_across_insertions() {
+        let options = ParseOptions {
+            tree_limits: TreeLimits {
+                max_nodes: 16,
+                max_text_bytes: 3,
+            },
+            ..Default::default()
+        };
+        for (html, limited) in [("<p>é<b>x", false), ("<p>é<b>x<i>z<br>", true)] {
+            let parsed = parse_str(html, url(), &options);
+            assert_eq!(parsed.document.text_content(NodeId::DOCUMENT), "éx");
+            assert_eq!(
+                parsed
+                    .errors
+                    .iter()
+                    .any(|e| matches!(&e.code, ParseErrorCode::TreeConstruction(s) if s.contains("text byte limit"))),
+                limited
+            );
+        }
+    }
+
+    #[test]
+    fn implied_elements_and_template_fragments_share_the_arena_limit() {
+        for html in ["", "<table><td>x", "<template><p>x", "<!doctype html><!--x--><p>y"] {
+            let exact = parse_str(html, url(), &Default::default()).document;
+            for cap in 1..=exact.len() {
+                let options = ParseOptions {
+                    tree_limits: TreeLimits {
+                        max_nodes: cap,
+                        ..Default::default()
+                    },
+                    max_errors: 0,
+                    ..Default::default()
+                };
+                let parsed = parse_str(html, url(), &options);
+                assert!(parsed.document.len() <= cap, "{html}, {cap}");
+                if cap == exact.len() {
+                    assert_eq!(parsed.tree_limit, None);
+                    assert_eq!(parsed.document.dump(), exact.dump());
+                } else {
+                    assert_eq!(parsed.tree_limit, Some(TreeLimit::Nodes));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fragment_context_and_merged_text_count_toward_limits() {
+        // The detached template context has contents of its own. The fragment also
+        // needs the document and html root, then a single text node for both insertions.
+        for cap in 1..=5 {
+            let options = ParseOptions {
+                tree_limits: TreeLimits {
+                    max_nodes: cap,
+                    max_text_bytes: 2,
+                },
+                ..Default::default()
+            };
+            let fragment = parse_fragment(QualName::html("template"), "a</nonexistent>b", url(), &options);
+            assert!(fragment.document.len() <= cap);
+            assert_eq!(fragment.tree_limit, (cap < 5).then_some(TreeLimit::Nodes));
+            if cap == 5 {
+                assert_eq!(fragment.document.text_content(fragment.root), "ab");
+            }
+        }
+        let options = ParseOptions {
+            tree_limits: TreeLimits {
+                max_text_bytes: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let parsed = parse_str("<!--é--><p>a</nonexistent>b<br>", url(), &options);
+        assert_eq!(parsed.tree_limit, Some(TreeLimit::TextBytes));
+        assert_eq!(parsed.document.text_content(NodeId::DOCUMENT), "a");
+        assert_eq!(parsed.document.len(), 7);
     }
 
     #[test]

@@ -260,6 +260,9 @@ pub fn dump_diagnostics(session: &DocumentSession) -> String {
         "encoding {}, {}, {} parse errors, {} style sheets, {} images\n",
         d.encoding, d.quirks_mode, d.parse_errors, d.style_sheets, d.images
     );
+    if let Some(limit) = d.tree_limit {
+        let _ = writeln!(out, "tree limit reached: {limit:?}");
+    }
     for m in &d.missing {
         let _ = writeln!(out, "missing {}: {}", m.url, m.reason);
     }
@@ -388,6 +391,25 @@ mod tests {
         assert_eq!((decoded.width, decoded.height), (4, 3));
         assert_eq!(decoded.pixels, image.pixels);
         assert_eq!(&decoded.pixels[..4], &[0x12, 0x34, 0x56, 255]);
+    }
+
+    #[test]
+    fn host_tree_limits_reach_the_render_diagnostics() {
+        let mut engine = Engine::with_fixed_font();
+        engine.set_tree_limits(lhtml_engine::TreeLimits {
+            max_nodes: 8,
+            ..Default::default()
+        });
+        let input = DocumentInput::html("<br>".repeat(20), Url::parse("file:///page.html").unwrap());
+        let session = engine
+            .load(
+                &input,
+                Viewport::new(100., 100.),
+                &lhtml_resource::MemoryResolver::new(),
+            )
+            .unwrap();
+        assert_eq!(session.document().len(), 8);
+        assert!(dump_diagnostics(&session).contains("tree limit reached: Nodes"));
     }
 
     #[test]

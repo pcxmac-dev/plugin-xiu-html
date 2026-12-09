@@ -50,6 +50,7 @@ use lhtml_dom::{Document, NodeId};
 use lhtml_image::{ImageFormat, intrinsic_size, sniff};
 use lhtml_layout::{BoxTree, FragmentTree, ImageInfo, IntrinsicSizes, build_box_tree, layout};
 use lhtml_parse::ParseOptions;
+pub use lhtml_parse::{TreeLimit, TreeLimits};
 use lhtml_resource::{Destination, Resource, ResourceRequest, ResourceResolver};
 use lhtml_text::{FixedTextSystem, TextSystem};
 use url::Url;
@@ -179,6 +180,8 @@ pub struct Missing {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     pub parse_errors: usize,
+    /// The tree budget that stopped parsing, retained across repaints.
+    pub tree_limit: Option<TreeLimit>,
     /// The encoding the document was decoded with.
     pub encoding: String,
     /// `NoQuirks`, `LimitedQuirks` or `Quirks`.
@@ -316,6 +319,7 @@ fn applies(entry: &SheetEntry, media: &MediaContext) -> bool {
 /// The engine: it keeps a text system (its fonts) between documents.
 pub struct Engine<T: TextSystem> {
     text: T,
+    tree_limits: TreeLimits,
 }
 
 impl<T: TextSystem> std::fmt::Debug for Engine<T> {
@@ -341,7 +345,15 @@ impl Engine<FixedTextSystem> {
 
 impl<T: TextSystem> Engine<T> {
     pub fn new(text: T) -> Engine<T> {
-        Engine { text }
+        Engine {
+            text,
+            tree_limits: Default::default(),
+        }
+    }
+
+    /// Set the parser's node and text budgets for subsequent loads.
+    pub fn set_tree_limits(&mut self, limits: TreeLimits) {
+        self.tree_limits = limits;
     }
 
     pub fn text(&self) -> &T {
@@ -417,10 +429,14 @@ impl<T: TextSystem + Send> Engine<T> {
             &input.bytes,
             &input.media_type,
             input.base_url.clone(),
-            &ParseOptions::default(),
+            &ParseOptions {
+                tree_limits: self.tree_limits,
+                ..Default::default()
+            },
         );
         let mut document = parsed.document;
         let mut diagnostics = Diagnostics {
+            tree_limit: parsed.tree_limit,
             parse_errors: parsed.errors.len() + parsed.errors_dropped,
             encoding: parsed.encoding.name().to_string(),
             quirks_mode: format!("{:?}", document.quirks_mode()),
