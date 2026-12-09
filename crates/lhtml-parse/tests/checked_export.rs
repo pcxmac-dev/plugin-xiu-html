@@ -65,9 +65,13 @@ fn script_escape_cannot_consume_a_sibling() {
 
 #[test]
 fn plaintext_stops_at_the_end_of_the_export() {
-    let mut doc = parse_page("<div><plaintext>last");
+    let mut doc = parse_page("<div><plaintext>last</plaintext><p>");
     let output = doc.to_html_checked(ROOT).unwrap();
-    assert!(output.ends_with("<plaintext>last"));
+    assert!(output.ends_with("<plaintext>last</plaintext><p>"));
+    assert_eq!(
+        doc.to_html_checked(find(&doc, "plaintext")).unwrap(),
+        "last</plaintext><p>"
+    );
     let next = doc.create_comment("next");
     let body = find(&doc, "body");
     doc.append_child(body, next);
@@ -122,6 +126,27 @@ fn doctype_identifiers_round_trip() {
             other.data(other.first_child(ROOT).unwrap())
         );
         assert_eq!(doc.quirks_mode(), other.quirks_mode());
+    }
+}
+
+#[test]
+fn trusted_dump_omits_unrepresentable_doctype_identifiers() {
+    for value in ["a>b", "both'\"quotes"] {
+        for (public, system, expected) in [
+            (value, "ok", r#"<!DOCTYPE html SYSTEM "ok">"#),
+            ("ok", value, r#"<!DOCTYPE html PUBLIC "ok">"#),
+            (value, value, "<!DOCTYPE html>"),
+        ] {
+            let mut doc = Document::new(Url::parse("about:blank").unwrap());
+            let id = doc.create_doctype(Doctype {
+                name: "html".into(),
+                public_id: public.into(),
+                system_id: system.into(),
+            });
+            doc.append_child(ROOT, id);
+            assert_eq!(doc.to_html(ROOT), expected);
+            assert_eq!(doc.to_html_checked(ROOT), Err(id));
+        }
     }
 }
 

@@ -122,7 +122,8 @@ impl Document {
     }
 
     /// Serialize after checking local HTML delimiters. The parser uses this intermediate
-    /// output for its structural round-trip check in `lhtml_parse::CheckedHtml`.
+    /// output for its structural round-trip check in `lhtml_parse::CheckedHtml`. Until
+    /// that check succeeds, the output is unverified for browser consumption.
     #[doc(hidden)]
     pub fn serialize_for_reparse(&self, id: NodeId) -> Result<String, NodeId> {
         self.serialize_html(id, true)
@@ -170,9 +171,8 @@ impl Document {
                                         .name
                                         .bytes()
                                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
-                                    || [&d.public_id, &d.system_id].iter().any(|id| {
-                                        id.contains(['>', '\0', '\r']) || (id.contains('"') && id.contains('\''))
-                                    })
+                                    || !representable_identifier(&d.public_id)
+                                    || !representable_identifier(&d.system_id)
                             }
                             _ => false,
                         }
@@ -219,6 +219,10 @@ impl Document {
         if children.next().is_some() || (name == "script" && text.contains("<!--")) {
             return true;
         }
+        // The plaintext tokenizer reads every character through EOF, including end tags.
+        if name == "plaintext" {
+            return false;
+        }
         // With scripting on, noscript reads even character references literally.
         if name == "noscript" && text.contains(['&', '<', '>', '\u{a0}', '\r']) {
             return true;
@@ -258,12 +262,13 @@ impl Document {
             NodeData::Doctype(doctype) => {
                 out.push_str("<!DOCTYPE ");
                 out.push_str(&doctype.name);
-                if !doctype.public_id.is_empty() {
+                let public = !doctype.public_id.is_empty() && representable_identifier(&doctype.public_id);
+                if public {
                     out.push_str(" PUBLIC");
                     write_identifier(&doctype.public_id, out);
                 }
-                if !doctype.system_id.is_empty() {
-                    if doctype.public_id.is_empty() {
+                if !doctype.system_id.is_empty() && representable_identifier(&doctype.system_id) {
+                    if !public {
                         out.push_str(" SYSTEM");
                     }
                     write_identifier(&doctype.system_id, out);
@@ -311,6 +316,10 @@ impl Document {
             }
         }
     }
+}
+
+fn representable_identifier(value: &str) -> bool {
+    !(value.contains(['>', '\0', '\r']) || (value.contains('"') && value.contains('\'')))
 }
 
 fn write_identifier(value: &str, out: &mut String) {

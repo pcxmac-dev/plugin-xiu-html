@@ -7,10 +7,13 @@
   The parser indexes its open-element stack and reports the first node or text insertion refused by an arena budget.
 - Local file reads and inline percent/base64 decoding honor the remaining reply budget. Two-phase hosts can pass
   `Loading::reply_limit()` to `ResourceResolver::fetch_with_limit` before each fetch. `ResourceError::TooLarge`
-  carries the number of payload bytes consumed. Base64 input with excess padding is refused.
-- Import `lhtml_parse::CheckedHtml` (also available from `lhtml_engine`) for `document.to_html_checked(id)`.
+  carries the number of payload bytes consumed. Existing `TooLarge { url, limit }` patterns without `..` no
+  longer compile. Add `..` or bind `bytes_read`. Base64 input with excess padding is refused.
+- The inherent `Document::to_html_checked` method was removed from `lhtml-dom`. Callers using only that crate
+  must add `lhtml-parse` and import `lhtml_parse::CheckedHtml` (also re-exported by `lhtml_engine`).
   It checks text-only contexts and delimiters, then compares the reparsed document or element contents with the
   original tree. The serializer preserves doctype identifiers, leading newlines and carriage returns where representable.
+  The trusted dump omits unrepresentable doctype identifiers. Checked export refuses them.
 
 ## 0.2.0 (2026-12-07)
 
