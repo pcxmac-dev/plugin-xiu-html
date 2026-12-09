@@ -278,7 +278,8 @@ A Rust stack overflow cannot be caught, and running out of memory aborts too, so
 Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 
 - **Elements nest no deeper than 512.** The tree builder puts what comes after 512 open elements beside the current
-  node, not inside it (`lhtml_parse::MAX_TREE_DEPTH`, as Blink's and WebKit's `kMaximumHTMLParserDOMTreeDepth`).
+  node (`lhtml_parse::MAX_TREE_DEPTH`). Only the newest sibling at that depth stays on the open-element stack,
+  bounding the cost of each scope search.
 - **The parser arena defaults to 262,144 nodes and 64 MiB of UTF-8 text and comment content.**
   `ParseOptions::tree_limits` and `Engine::set_tree_limits` set both ceilings. The node count includes the
   document (one mandatory slot), detached fragment contexts, implied elements, template contents and text nodes.
@@ -309,10 +310,11 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
     a time and checks `is_pending` before each fetch, reads at most the budget and the one reply that crossed it.
     The built-in `data:` decoder streams the percent-encoded body, including base64 input, and bounds the decoded
     payload buffer by the smaller of 64 MiB and the load's remaining bytes. The encoded media-type header has its own 64 MiB ceiling.
-    A synchronous local file fetch applies the smaller of the provider's limit and the remaining reply budget to
-    the opened file's size, then reads at most that limit plus one byte from the same handle to detect growth.
-    A size refusal charges the reported cap, up to the remaining reply budget, even when metadata alone established
-    the size. A resolver that supplies an already allocated reply can return any size. The load checks it on receipt.
+    A host driving `begin` / `step` passes `Loading::reply_limit()` to `fetch_with_limit` before each pending fetch.
+    The local provider applies the smaller of that budget and its own limit to the opened file's size. It reads
+    at most that limit plus one byte from the same handle, bounding buffer capacity as well. Metadata refusals
+    charge zero bytes. Read and decoder overflows charge the payload consumed, including the lookahead byte.
+    The load also checks the size of replies on receipt.
   - Memory: each sheet keeps at most 1,024 distinct image references and a sheet linked many times names them once;
     an image only a style sheet names keeps no target; the diagnostics list the first 1,000 things not used and count
     the rest. Supplying a reply is O(log n) in the requests outstanding.

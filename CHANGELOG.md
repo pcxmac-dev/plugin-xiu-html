@@ -1,13 +1,16 @@
 # Changelog
 
-## 0.2.1 (2026-12-08)
+## 0.3.0 (2026-12-08)
 
-- T103 bounds inline resource bodies during percent and base64 decoding in both load modes. Local files use the
-  remaining reply budget through the existing root-relative open and bounded handle read.
-- The host can set the parser's total arena nodes and UTF-8 text and comment bytes. A limit diagnostic accompanies
-  the partial document when the next insertion would exceed either budget.
-- `Document::to_html_checked` refuses browser comment and raw-text end delimiters, including end tags split across
-  adjacent text nodes. `Document::to_html` remains the trusted dump.
+- T103 adds public parser budgets and diagnostics. Hosts that construct `ParseOptions`, `TreeBuilderOptions`,
+  `Parsed`, `ParsedFragment` or `Diagnostics` with struct literals must account for the new fields.
+  The parser bounds its open-element stack and reports the first node or text insertion refused by an arena budget.
+- Local file reads and inline percent/base64 decoding honor the remaining reply budget. Two-phase hosts can pass
+  `Loading::reply_limit()` to `ResourceResolver::fetch_with_limit` before each fetch. `ResourceError::TooLarge`
+  carries the number of payload bytes consumed. Base64 input with excess padding is refused.
+- Import `lhtml_parse::CheckedHtml` (also available from `lhtml_engine`) for `document.to_html_checked(id)`.
+  It checks text-only contexts and delimiters, then compares the reparsed document or element contents with the
+  original tree. The serializer preserves doctype identifiers, leading newlines and carriage returns where representable.
 
 ## 0.2.0 (2026-12-07)
 
