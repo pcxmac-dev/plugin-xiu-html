@@ -307,7 +307,21 @@ impl<'p> Loading<'p> {
         }
     }
 
-    fn reply_limit(&self) -> u64 {
+    /// Maximum payload for the next reply. Pass this to `ResourceResolver::fetch_with_limit`
+    /// immediately before fetching each pending request in a host-driven load.
+    ///
+    /// ```
+    /// # use lhtml_engine::{Loading, resource::ResourceResolver};
+    /// fn fetch_pending(load: &mut Loading<'_>, provider: &dyn ResourceResolver) {
+    ///     for request in load.requests() {
+    ///         if load.is_pending(&request) {
+    ///             let reply = provider.fetch_with_limit(&request, load.reply_limit());
+    ///             load.supply_request(&request, reply);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn reply_limit(&self) -> u64 {
         self.budget.min(self.max_resource)
     }
 
@@ -419,10 +433,10 @@ impl<'p> Loading<'p> {
         };
         let (max_resource, budget) = (self.max_resource, self.budget);
         let session = self.session.as_mut().unwrap();
-        // A bounded provider can reach its cap without returning a buffer (including a
-        // file that grew during the read). Charge the cap even on a metadata refusal.
+        // A metadata refusal reads no payload. A bounded read can consume one
+        // lookahead byte even though the provider does not return its buffer.
         let mut spent = match &reply {
-            Err(ResourceError::TooLarge { limit, .. }) => (*limit).min(max_resource).min(budget),
+            Err(ResourceError::TooLarge { bytes_read, .. }) => (*bytes_read).min(budget),
             _ => 0,
         };
         let asset = reply.map_err(|e| e.to_string()).and_then(|resource| {
@@ -673,6 +687,40 @@ mod tests {
             );
         }
         assert_eq!(session.rendered().diagnostics.style_sheets, 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn host_driven_local_read_preserves_budget_on_metadata_refusal() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let provider = resource::LocalFileProvider::new(root).unwrap();
+        let base = Url::from_file_path(root.join("index.html")).unwrap();
+        let mut engine = Engine::with_fixed_font();
+        let input = DocumentInput::html(
+            "<link rel=stylesheet href=Cargo.toml><link rel=stylesheet href=next.css>",
+            base,
+        );
+        let mut load = engine.begin(&input, Viewport::new(100., 100.)).unwrap();
+        load.budget = 8;
+        let Step::More(requests) = load.step(&mut engine) else {
+            panic!("expected requests")
+        };
+        let request = &requests[0];
+        let reply = provider.fetch_with_limit(request, load.reply_limit());
+        assert!(matches!(reply, Err(ResourceError::TooLarge { limit: 8, .. })));
+        assert!(load.supply_request(request, reply));
+        assert_eq!(load.reply_limit(), 8);
+        assert!(load.is_pending(&requests[1]));
+
+        // A provider with its own two-byte cap reads one extra byte to detect growth.
+        let next = &requests[1];
+        let overflow = ResourceError::TooLarge {
+            url: next.url.clone(),
+            limit: 2,
+            bytes_read: 3,
+        };
+        assert!(load.supply_request(next, Err(overflow)));
+        assert_eq!(load.reply_limit(), 5);
     }
 
     #[test]

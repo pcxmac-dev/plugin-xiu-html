@@ -129,6 +129,8 @@ pub enum ResourceError {
     TooLarge {
         url: Url,
         limit: u64,
+        /// Payload bytes read or decoded, including the lookahead byte on overflow.
+        bytes_read: u64,
     },
     /// The provider could not read it.
     Unavailable {
@@ -155,7 +157,7 @@ impl fmt::Display for ResourceError {
             ResourceError::Denied { url, reason } => write!(f, "{url}: denied: {reason}"),
             ResourceError::Unsupported { url } => write!(f, "{url}: no provider for {}: URLs", url.scheme()),
             ResourceError::NotFound { url } => write!(f, "{url}: not found"),
-            ResourceError::TooLarge { url, limit } => write!(f, "{url}: larger than {limit} bytes"),
+            ResourceError::TooLarge { url, limit, .. } => write!(f, "{url}: larger than {limit} bytes"),
             ResourceError::Unavailable { url, reason } => write!(f, "{url}: {reason}"),
         }
     }
@@ -642,6 +644,7 @@ impl LocalFileProvider {
             return Err(ResourceError::TooLarge {
                 url: url.clone(),
                 limit,
+                bytes_read: 0,
             });
         }
         // the file may have grown since its size was read
@@ -656,6 +659,7 @@ impl LocalFileProvider {
             .ok_or_else(|| ResourceError::TooLarge {
                 url: url.clone(),
                 limit,
+                bytes_read: limit + 1,
             })?;
         let media_type = path
             .extension()
@@ -685,7 +689,24 @@ thread_local! {
 fn read_at_most(reader: impl std::io::Read, max: u64) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    reader.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    let bound = max.saturating_add(1);
+    let mut reader = reader.take(bound);
+    let mut chunk = [0; 8192];
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let needed = bytes.len() + count;
+        if needed > bytes.capacity() {
+            let ceiling = usize::try_from(bound).unwrap_or(usize::MAX);
+            let capacity = bytes.capacity().saturating_mul(2).max(needed).min(ceiling);
+            bytes.reserve_exact(capacity - bytes.len());
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
     Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
@@ -740,6 +761,7 @@ pub fn decode_data_url_limited(url: &Url, limit: u64) -> Result<Resource, Resour
         return Err(ResourceError::TooLarge {
             url: url.clone(),
             limit: MAX_FILE_BYTES,
+            bytes_read: 0,
         });
     }
     let header = if header.contains('%') {
@@ -763,6 +785,7 @@ pub fn decode_data_url_limited(url: &Url, limit: u64) -> Result<Resource, Resour
             return Err(ResourceError::TooLarge {
                 url: url.clone(),
                 limit: limit as u64,
+                bytes_read: limit as u64 + 1,
             });
         }
         if bytes.len() == bytes.capacity() {
@@ -1443,6 +1466,10 @@ mod tests {
             Some(b"0123456789".to_vec())
         );
         assert_eq!(read_at_most(&b"0123456789x"[..], 10).unwrap(), None);
+        let data = vec![0; 8193];
+        let result = read_at_most(data.as_slice(), 8193).unwrap().unwrap();
+        assert!(result.capacity() <= 8194);
+        assert_eq!(result, data);
     }
 
     /// T32 verification V3: a file that grows after its size was checked is refused. The file
@@ -1473,7 +1500,14 @@ mod tests {
         });
         AFTER_SIZE_CHECK.with(|h| *h.borrow_mut() = None);
         assert!(
-            matches!(grown, Err(ResourceError::TooLarge { limit: 10, .. })),
+            matches!(
+                grown,
+                Err(ResourceError::TooLarge {
+                    limit: 10,
+                    bytes_read: 11,
+                    ..
+                })
+            ),
             "{grown:?}"
         );
         // it did grow: the next fetch refuses it by its size
@@ -1508,7 +1542,11 @@ mod tests {
         assert_eq!(files.fetch_with_limit(&request, 4).unwrap().bytes, b"1234");
         assert!(matches!(
             files.fetch_with_limit(&request, 3),
-            Err(ResourceError::TooLarge { limit: 3, .. })
+            Err(ResourceError::TooLarge {
+                limit: 3,
+                bytes_read: 0,
+                ..
+            })
         ));
     }
 
