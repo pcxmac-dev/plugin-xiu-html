@@ -808,6 +808,9 @@ pub fn decode_data_url_limited(url: &Url, limit: u64) -> Result<Resource, Resour
             length += 1;
             if c == b'=' {
                 padding += 1;
+                if padding > 2 {
+                    return Err(unavailable("bad base64 in a data: URL"));
+                }
                 continue;
             }
             let value = match c {
@@ -974,6 +977,18 @@ mod tests {
         let plain = decode_data_url(&Url::parse("data:,hi").unwrap()).unwrap();
         assert_eq!(plain.media_type.as_deref(), Some("text/plain;charset=US-ASCII"));
         assert!(decode_data_url(&Url::parse("data:;base64,a").unwrap()).is_err());
+    }
+
+    #[test]
+    fn forgiving_base64_rejects_excess_padding() {
+        for body in ["====", "YWJj====", "YQ======", "Y=Q=", "YQ="] {
+            let url = Url::parse(&format!("data:;base64,{body}")).unwrap();
+            assert!(decode_data_url(&url).is_err(), "{body}");
+        }
+        for body in ["YQ", "YQ==", "YQ%3D%20%3D"] {
+            let url = Url::parse(&format!("data:;base64,{body}")).unwrap();
+            assert_eq!(decode_data_url(&url).unwrap().bytes, b"a");
+        }
     }
 
     #[test]
