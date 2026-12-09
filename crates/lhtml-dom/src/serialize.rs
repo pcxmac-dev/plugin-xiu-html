@@ -121,10 +121,10 @@ impl Document {
         }
     }
 
-    /// HTML for browser consumption with comment and text delimiter checks. On refusal
-    /// returns the comment or the element whose text could close it. Element names,
-    /// attributes and the rest of the document retain their ordinary HTML semantics.
-    pub fn to_html_checked(&self, id: NodeId) -> Result<String, NodeId> {
+    /// Serialize after checking local HTML delimiters. The parser uses this intermediate
+    /// output for its structural round-trip check in `lhtml_parse::CheckedHtml`.
+    #[doc(hidden)]
+    pub fn serialize_for_reparse(&self, id: NodeId) -> Result<String, NodeId> {
         self.serialize_html(id, true)
     }
 
@@ -139,27 +139,57 @@ impl Document {
     fn serialize_html(&self, id: NodeId, checked: bool) -> Result<String, NodeId> {
         let mut out = String::new();
         let mut stack = vec![HtmlStep::Children(id)];
+        let mut visited = 0;
         while let Some(step) = stack.pop() {
             match step {
                 HtmlStep::Children(parent) => {
-                    if checked && self.text_closes_parent(parent) {
+                    if checked {
+                        // Template fragments are separate arena roots. Host-built links
+                        // through them must still describe a finite tree.
+                        visited += 1;
+                    }
+                    if checked && (visited > self.len() || self.invalid_text_children(parent)) {
                         return Err(parent);
                     }
                     self.push_html_children(parent, &mut stack);
                 }
                 HtmlStep::Node(node, raw_parent) => {
                     if checked
-                        && let NodeData::Comment(text) = self.data(node)
-                        && (text.starts_with('>')
-                            || text.starts_with("->")
-                            || text.contains("-->")
-                            || text.contains("--!>"))
+                        && match self.data(node) {
+                            NodeData::Comment(text) => {
+                                text.starts_with('>')
+                                    || text.starts_with("->")
+                                    || text.contains("-->")
+                                    || text.contains("--!>")
+                                    || text.contains(['\0', '\r'])
+                            }
+                            NodeData::Text(text) => text.contains('\0') || (raw_parent && text.contains('\r')),
+                            NodeData::Doctype(d) => {
+                                d.name.is_empty()
+                                    || !d
+                                        .name
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+                                    || [&d.public_id, &d.system_id].iter().any(|id| {
+                                        id.contains(['>', '\0', '\r']) || (id.contains('"') && id.contains('\''))
+                                    })
+                            }
+                            _ => false,
+                        }
                     {
                         return Err(node);
                     }
                     self.serialize_node(node, raw_parent, &mut out, &mut stack);
                 }
                 HtmlStep::EndTag(node) => {
+                    if checked && self.is_html_element(node, "plaintext") {
+                        // EOF closes this element and its ancestors. Any later node would
+                        // instead become part of its text.
+                        if stack.iter().any(|step| !matches!(step, HtmlStep::EndTag(_))) {
+                            return Err(node);
+                        }
+                        break;
+                    }
                     if let Some(element) = self.element(node) {
                         out.push_str("</");
                         out.push_str(&element.name.local);
@@ -171,53 +201,36 @@ impl Document {
         Ok(out)
     }
 
-    fn text_closes_parent(&self, parent: NodeId) -> bool {
+    fn invalid_text_children(&self, parent: NodeId) -> bool {
         let Some(element) = self.element(parent) else {
             return false;
         };
-        let name = &element.name.local;
+        let name = element.name.local.as_str();
         if element.name.ns != Namespace::Html
-            || ![
-                "script",
-                "style",
-                "textarea",
-                "title",
-                "xmp",
-                "iframe",
-                "noembed",
-                "noframes",
-                "noscript",
-                "plaintext",
-            ]
-            .iter()
-            .any(|n| name.eq_ignore_ascii_case(n))
+            || !(is_raw_text_parent(name) || matches!(name, "noscript" | "title" | "textarea"))
         {
             return false;
         }
-        // Match </name followed by an HTML tag delimiter across adjacent text nodes.
-        let mut matched = 0;
-        for child in self.children(parent) {
-            let Some(text) = self.text(child) else {
-                matched = 0;
-                continue;
-            };
-            for byte in text.bytes() {
-                if matched == name.len() + 2 && (byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>')) {
-                    return true;
-                }
-                let expected = match matched {
-                    0 => Some(&b'<'),
-                    1 => Some(&b'/'),
-                    n => name.as_bytes().get(n - 2),
-                };
-                if expected.is_some_and(|c| byte.eq_ignore_ascii_case(c)) {
-                    matched += 1;
-                } else {
-                    matched = usize::from(byte == b'<');
-                }
-            }
+        let mut children = self.children(parent);
+        let Some(child) = children.next() else { return false };
+        let Some(text) = self.text(child) else { return true };
+        // Adjacent text nodes coalesce on reparse. Refusing them here also handles
+        // delimiters split between nodes without concatenating their contents.
+        if children.next().is_some() || (name == "script" && text.contains("<!--")) {
+            return true;
         }
-        false
+        // With scripting on, noscript reads even character references literally.
+        if name == "noscript" && text.contains(['&', '<', '>', '\u{a0}', '\r']) {
+            return true;
+        }
+        text.as_bytes().windows(name.len() + 3).any(|window| {
+            window.starts_with(b"</")
+                && window[2..2 + name.len()].eq_ignore_ascii_case(name.as_bytes())
+                && matches!(
+                    window[2 + name.len()],
+                    b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/' | b'>'
+                )
+        })
     }
 
     /// What `id` holds (a `template`'s contents for a template), to serialize next.
@@ -245,6 +258,16 @@ impl Document {
             NodeData::Doctype(doctype) => {
                 out.push_str("<!DOCTYPE ");
                 out.push_str(&doctype.name);
+                if !doctype.public_id.is_empty() {
+                    out.push_str(" PUBLIC");
+                    write_identifier(&doctype.public_id, out);
+                }
+                if !doctype.system_id.is_empty() {
+                    if doctype.public_id.is_empty() {
+                        out.push_str(" SYSTEM");
+                    }
+                    write_identifier(&doctype.system_id, out);
+                }
                 out.push('>');
             }
             NodeData::Text(text) => {
@@ -274,11 +297,28 @@ impl Document {
                 if element.name.ns == Namespace::Html && is_void_element(name) {
                     return;
                 }
+                if element.name.ns == Namespace::Html
+                    && matches!(name.as_str(), "pre" | "listing" | "textarea")
+                    && self
+                        .first_child(id)
+                        .and_then(|child| self.text(child))
+                        .is_some_and(|s| s.starts_with('\n'))
+                {
+                    out.push('\n');
+                }
                 stack.push(HtmlStep::EndTag(id));
                 stack.push(HtmlStep::Children(id));
             }
         }
     }
+}
+
+fn write_identifier(value: &str, out: &mut String) {
+    let quote = if value.contains('"') { '\'' } else { '"' };
+    out.push(' ');
+    out.push(quote);
+    out.push_str(value);
+    out.push(quote);
 }
 
 /// A step of [`Document::to_html`]'s walk.
@@ -306,6 +346,7 @@ fn dump_attr_name(name: &AttrName) -> String {
 fn escape_into(text: &str, attribute: bool, out: &mut String) {
     for c in text.chars() {
         match c {
+            '\r' => out.push_str("&#13;"),
             '&' => out.push_str("&amp;"),
             '\u{a0}' => out.push_str("&nbsp;"),
             '<' => out.push_str("&lt;"),
@@ -347,7 +388,7 @@ mod tests {
             let (mut doc, body) = page();
             let comment = doc.create_comment(text);
             doc.append_child(body, comment);
-            assert_eq!(doc.to_html_checked(body), Err(comment), "{text}");
+            assert_eq!(doc.serialize_for_reparse(body), Err(comment), "{text}");
         }
     }
 
@@ -369,15 +410,17 @@ mod tests {
                 let (mut doc, body) = page();
                 let element = doc.create_element(QualName::html(name), Vec::new());
                 doc.append_child(body, element);
-                doc.append_text(element, &format!("</{name}x>"));
-                assert!(doc.to_html_checked(body).is_ok());
+                if name != "noscript" {
+                    doc.append_text(element, &format!("</{name}x>"));
+                }
+                assert!(doc.serialize_for_reparse(body).is_ok());
                 // Adjacent text children are serialized without a separator.
                 let first = doc.create_text("</");
                 doc.append_child(element, first);
                 let last = doc.create_text(format!("{}{ending}", name.to_ascii_uppercase()));
                 doc.append_child(element, last);
-                assert_eq!(doc.to_html_checked(body), Err(element), "{name}{ending}");
-                assert_eq!(doc.to_html_checked(element), Err(element));
+                assert_eq!(doc.serialize_for_reparse(body), Err(element), "{name}{ending}");
+                assert_eq!(doc.serialize_for_reparse(element), Err(element));
             }
         }
     }

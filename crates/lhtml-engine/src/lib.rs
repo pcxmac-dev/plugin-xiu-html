@@ -50,7 +50,7 @@ use lhtml_dom::{Document, NodeId};
 use lhtml_image::{ImageFormat, intrinsic_size, sniff};
 use lhtml_layout::{BoxTree, FragmentTree, ImageInfo, IntrinsicSizes, build_box_tree, layout};
 use lhtml_parse::ParseOptions;
-pub use lhtml_parse::{TreeLimit, TreeLimits};
+pub use lhtml_parse::{CheckedHtml, TreeLimit, TreeLimits};
 use lhtml_resource::{Destination, Resource, ResourceRequest, ResourceResolver};
 use lhtml_text::{FixedTextSystem, TextSystem};
 use url::Url;

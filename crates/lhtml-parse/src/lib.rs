@@ -37,6 +37,9 @@
 
 #![forbid(unsafe_code)]
 
+mod checked_export;
+pub use checked_export::CheckedHtml;
+
 pub mod encoding;
 mod entities;
 mod errors;

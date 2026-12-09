@@ -1,0 +1,220 @@
+use lhtml_dom::{Attribute, Doctype, NodeData};
+use lhtml_parse::*;
+use url::Url;
+
+const ROOT: NodeId = NodeId::DOCUMENT;
+
+fn parse_page(html: &str) -> Document {
+    parse_str(html, Url::parse("file:///example.html").unwrap(), &Default::default()).document
+}
+
+fn find(doc: &Document, name: &str) -> NodeId {
+    doc.descendants(ROOT).find(|&id| doc.is_html_element(id, name)).unwrap()
+}
+
+fn rejects_raw_child(make_child: impl Fn(&mut Document, &str) -> NodeId) {
+    for parent in [
+        "style", "script", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title",
+    ] {
+        let mut doc = parse_page(&format!("<body><{parent}></{parent}>"));
+        let raw = find(&doc, parent);
+        let child = make_child(&mut doc, &format!("</{parent}>"));
+        doc.append_child(raw, child);
+        assert_eq!(doc.to_html_checked(ROOT), Err(raw), "{parent}");
+    }
+}
+
+#[test]
+fn raw_parent_refuses_a_comment_child() {
+    rejects_raw_child(|doc, text| doc.create_comment(text));
+}
+
+#[test]
+fn raw_parent_refuses_an_element_with_a_delimiter_in_an_attribute() {
+    rejects_raw_child(|doc, text| doc.create_element(QualName::html("b"), vec![Attribute::new("title", text)]));
+}
+
+#[test]
+fn raw_parent_refuses_nested_raw_text() {
+    rejects_raw_child(|doc, text| {
+        let child = doc.create_element(QualName::html("xmp"), vec![]);
+        doc.append_text(child, text);
+        child
+    });
+}
+
+#[test]
+fn parsed_noscript_comment_is_refused() {
+    let doc = parse_page("<body><noscript><!--</noscript>--></noscript>");
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn noscript_text_must_be_identical_with_either_scripting_flag() {
+    let doc = parse_page("<body><noscript>a &amp; b</noscript>");
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn script_escape_cannot_consume_a_sibling() {
+    let mut doc = parse_page("<script></script><p>next");
+    let script = find(&doc, "script");
+    doc.append_text(script, "<!--<script>");
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn plaintext_stops_at_the_end_of_the_export() {
+    let mut doc = parse_page("<div><plaintext>last");
+    let output = doc.to_html_checked(ROOT).unwrap();
+    assert!(output.ends_with("<plaintext>last"));
+    let next = doc.create_comment("next");
+    let body = find(&doc, "body");
+    doc.append_child(body, next);
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn newline_sensitive_elements_keep_the_first_lf() {
+    for name in ["pre", "listing", "textarea"] {
+        let doc = parse_page(&format!("<{name}>\n\nx</{name}>"));
+        let output = doc.to_html_checked(ROOT).unwrap();
+        assert!(output.contains(&format!("<{name}>\n\nx")));
+        assert_eq!(parse_page(&output).text_content(ROOT), "\nx");
+    }
+}
+
+#[test]
+fn cr_is_encoded_where_references_are_read() {
+    for name in ["p", "textarea", "title", "style", "script", "noscript"] {
+        let mut doc = parse_page(&format!("<body><{name}></{name}>"));
+        let id = find(&doc, name);
+        doc.append_text(id, "a\rb");
+        let output = doc.to_html_checked(ROOT);
+        if matches!(name, "p" | "textarea" | "title") {
+            assert!(output.unwrap().contains("a&#13;b"));
+        } else {
+            assert!(output.is_err(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn nul_is_refused() {
+    let mut doc = parse_page("<p>");
+    let p = find(&doc, "p");
+    doc.append_text(p, "a\0b");
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn doctype_identifiers_round_trip() {
+    for declaration in [
+        r#"PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "legacy.dtd""#,
+        r#"SYSTEM 'a"b'"#,
+        r#"PUBLIC "legacy""#,
+    ] {
+        let doc = parse_page(&format!("<!DOCTYPE html {declaration}><p>text"));
+        let output = doc.to_html_checked(ROOT).unwrap();
+        let other = parse_page(&output);
+        assert_eq!(
+            doc.data(doc.first_child(ROOT).unwrap()),
+            other.data(other.first_child(ROOT).unwrap())
+        );
+        assert_eq!(doc.quirks_mode(), other.quirks_mode());
+    }
+}
+
+#[test]
+fn unsafe_doctype_name_is_refused() {
+    let mut doc = parse_page("<!doctype html><p>");
+    let old = doc.first_child(ROOT).unwrap();
+    let NodeData::Doctype(data) = doc.data(old) else {
+        panic!()
+    };
+    let id = doc.create_doctype(Doctype {
+        name: "html>".into(),
+        ..data.clone()
+    });
+    doc.insert_before(ROOT, id, Some(old));
+    doc.detach(old);
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn reparse_checks_structure_even_when_the_markup_is_unambiguous() {
+    let mut doc = parse_page("<template><p>x</p></template><br>");
+    let hidden = find(&doc, "br");
+    doc.append_text(hidden, "lost");
+    assert!(doc.to_html_checked(ROOT).is_err());
+}
+
+#[test]
+fn browser_tree_construction_outside_the_local_parser_is_checked() {
+    for html in [
+        "<table>misplaced text</table>",
+        "<div><template shadowrootmode=open>x</template></div>",
+    ] {
+        let doc = parse_page(html);
+        assert!(doc.to_html_checked(ROOT).is_err(), "{html}");
+    }
+    let doc = parse_page("<table><tr><td>x</td></tr></table><template><b>y</b></template>");
+    assert!(doc.to_html_checked(ROOT).is_ok());
+}
+
+#[test]
+fn element_fragments_use_their_own_tokenizer_context() {
+    let doc = parse_page("<textarea>a &amp; b</textarea><style>p > b {}</style>");
+    assert_eq!(doc.to_html_checked(find(&doc, "textarea")).unwrap(), "a &amp; b");
+    assert_eq!(doc.to_html_checked(find(&doc, "style")).unwrap(), "p > b {}");
+}
+
+#[test]
+fn structural_comparison_checks_template_contents_and_node_boundaries() {
+    let mut doc = parse_page("<template><b>a</b></template>");
+    let template = find(&doc, "template");
+    let contents = doc.element(template).unwrap().template_contents.unwrap();
+    let b = doc.first_child(contents).unwrap();
+    let adjacent = doc.create_text("b");
+    doc.append_child(b, adjacent);
+    assert!(doc.to_html_checked(ROOT).is_err());
+    assert!(doc.to_html_checked(template).is_err());
+}
+
+#[test]
+fn text_end_tag_delimiters_are_checked_even_in_rcdata() {
+    for name in [
+        "script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title",
+    ] {
+        for ending in [">", "/", " ", "\t", "\n", "\x0c"] {
+            let mut doc = parse_page(&format!("<body><{name}></{name}>"));
+            let element = find(&doc, name);
+            doc.append_text(element, &format!("</{}{ending}", name.to_ascii_uppercase()));
+            assert_eq!(doc.to_html_checked(ROOT), Err(element));
+        }
+        let mut doc = parse_page(&format!("<body><{name}></{name}>"));
+        let element = find(&doc, name);
+        doc.append_text(element, &format!("</{name}x>"));
+        assert!(doc.to_html_checked(ROOT).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn comments_and_doctype_ids_that_cannot_round_trip_are_refused() {
+    for text in ["a\rb", "a\0b"] {
+        let mut doc = parse_page("<p>x");
+        let comment = doc.create_comment(text);
+        doc.append_child(find(&doc, "p"), comment);
+        assert_eq!(doc.to_html_checked(ROOT), Err(comment));
+    }
+    for value in ["a'\"b", "a>b", "a\rb", "a\0b"] {
+        let mut doc = parse_page("<p>x");
+        let id = doc.create_doctype(Doctype {
+            name: "html".into(),
+            public_id: value.into(),
+            system_id: String::new(),
+        });
+        doc.insert_before(ROOT, id, doc.first_child(ROOT));
+        assert_eq!(doc.to_html_checked(ROOT), Err(id));
+    }
+}
