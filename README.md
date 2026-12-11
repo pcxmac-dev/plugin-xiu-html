@@ -5,7 +5,12 @@ document's size out. Terminal XIU (Liminal Xiu) draws the display list with its 
 WASM, and the apps' pages are the engine's first inputs, beside WPT's box-model reftests. It is the HTML renderer
 plug-in of [O14](#plan), written as our own engine ([D13](#plan)) and on the 1.0 path since [D19](#plan).
 
-Version 0.2.0 supports host-driven resource loading, partial paints and six Rust-owned login elements. The CLI can render the login demo locally. The element contracts and the parity checks for all 44 authored scripts are in [ELEMENTS.md](ELEMENTS.md). Engine interfaces and known limitations are in [DESIGN.md](DESIGN.md) and [GAPS.md](GAPS.md).
+Version 0.3.0 supports host-driven resource loading, partial paints, six Rust-owned login elements, parser arena
+budgets and diagnostics, linear-time depth limiting with an indexed open-element stack, fragment contexts (table and
+template modes and form context), budget-bounded local file and `data:` decoding, and checked HTML export
+(`lhtml_parse::CheckedHtml`). The CLI can render the login demo locally. The element contracts and the parity checks
+for all 44 authored scripts are in [ELEMENTS.md](ELEMENTS.md). Engine interfaces and known limitations are in
+[DESIGN.md](DESIGN.md) and [GAPS.md](GAPS.md).
 
 This is pcxmac-dev/plugin-xiu-html ([D19](#plan)), a Terminal XIU plug-in: `plugin-xiu-*` is the login app's
 plug-in family. The engine's crates are named `lhtml-*`, and its command-line tool is `xiu-html`. It has no plug-in
@@ -13,12 +18,14 @@ surface yet (a node interface, declared needs, API tabs, residency): [T31](#plan
 
 ## Scope
 
-In, for 0.2.0 ([T32](#plan): "document + base URL + viewport + resource resolver in"):
+In, for 0.3.0 ([T32](#plan): "document + base URL + viewport + resource resolver in"):
 
 - HTML from 2.0 to the Living Standard through one WHATWG parser; the DOCTYPE picks quirks, limited-quirks or
   no-quirks mode ([D13](#plan)). Encoding sniffing (BOM, transport, the `<meta>` prescan, and "change the encoding"
-  for a later `<meta>`) is complete; the tokenizer and tree builder handle well-formed pages, documents and fragments,
-  and are completed against html5lib-tests next.
+  for a later `<meta>`) is complete; the tokenizer and tree builder handle well-formed pages, documents and fragments
+  (including table and template modes and form context in fragments), enforce depth limits (`MAX_TREE_DEPTH`) with an
+  indexed open-element stack and configurable arena node and text budgets (`TreeLimits`), and provide checked
+  round-trip HTML export (`CheckedHtml`); full tree construction is completed against html5lib-tests next.
 - CSS: syntax, selectors, the cascade (origins, importance, specificity, inheritance), custom properties and
   `var()`, `@media`, `@import`, the HTML standard's UA style sheet and its presentational hints. Properties: display,
   the box model, borders and their radii, colours, fonts, `text-align`, `white-space`, `visibility`, `opacity`.
@@ -28,7 +35,8 @@ In, for 0.2.0 ([T32](#plan): "document + base URL + viewport + resource resolver
   0.1 is frozen (it only grows by appending), with fixtures every later reader must read.
 - Text over cosmic-text 0.19, Xiu's text stack, so natively the engine and Xiu use one set of fonts (Xiu's browser
   build ships none yet: see DESIGN.md).
-- Resources only through a resolver: local files inside one folder, `data:` URLs, and no network by default.
+- Resources only through a resolver: local files inside one folder, streaming `data:` URLs, per-load and per-reply
+  byte budgets, and no network by default.
 - `xiu-html`, a command-line tool that dumps every stage and rasterizes a display list to PNG (a test tool).
 
 Not yet: tables, flex and grid (laid out as blocks), floats, positioning, `overflow`, transforms, bidi reordering,

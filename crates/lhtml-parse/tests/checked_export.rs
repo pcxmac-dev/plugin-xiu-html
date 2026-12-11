@@ -245,6 +245,24 @@ fn fragment_modes_insert_implied_parts_and_resume_after_nested_templates() {
 }
 
 #[test]
+fn colgroup_ignores_doctype_and_merges_html_start_tag() {
+    let url = Url::parse("about:blank").unwrap();
+    let options = ParseOptions::default();
+    let table = QualName::html("table");
+
+    let input = "<colgroup><!doctype html><col>";
+    let doctype = parse_fragment(table.clone(), input, url.clone(), &options);
+    let html = doctype.document.to_html(doctype.root);
+    assert_eq!(html, "<colgroup><col></colgroup>");
+
+    let input = "<colgroup><html lang=en><col>";
+    let html_tag = parse_fragment(table, input, url, &options);
+    let html = html_tag.document.to_html(html_tag.root);
+    assert_eq!(html, "<colgroup><col></colgroup>");
+    assert_eq!(html_tag.document.attr(html_tag.root, "lang"), Some("en"));
+}
+
+#[test]
 fn checked_fragment_inherits_quirks_mode() {
     let doc = parse_page("<div><p><table></table></p></div>");
     assert_eq!(

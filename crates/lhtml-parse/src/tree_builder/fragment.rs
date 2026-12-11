@@ -119,6 +119,7 @@ impl TreeBuilder {
             }
             InColumnGroup => match token {
                 Token::StartTag(tag) if tag.name == "col" => self.insert_void(tag),
+                Token::StartTag(tag) if tag.name == "html" => return self.in_body(Token::StartTag(tag), switch),
                 Token::Characters(text) => {
                     let (space, rest) = split_leading_space(&text);
                     self.insert_text(space);
@@ -129,6 +130,7 @@ impl TreeBuilder {
                     }
                 }
                 Token::Comment(_) | Token::Eof => return self.in_body(token, switch),
+                Token::Doctype(_) => self.error("unexpected DOCTYPE"),
                 _ if end == "col" => (),
                 _ if self.current_is(&["colgroup"]) => {
                     self.open.pop(&self.doc);

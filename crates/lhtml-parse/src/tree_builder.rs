@@ -6,17 +6,18 @@
 //! ("change the encoding", for a `<meta>` past the prescan's 1,024 bytes); and the fragment
 //! case ([`TreeBuilder::new_fragment`], HTML 13.4, html5lib-tests' `#document-fragment`).
 //!
-//! The implementation in 0.1.0 is a stub for well-formed pages. It follows the standard
-//! for the modes a page passes through on its way to its body (initial, before html,
-//! before head, in head, in head noscript, after head, text, after body, after after body),
-//! and handles the body with a simplified "in body": `p`, list items, headings and buttons
-//! closed as the standard closes them, void and raw text elements, `form`, `template`
-//! contents, SVG and MathML elements in their namespaces, and tables given their implied
-//! `tbody` and `tr`. Not yet: the list of active formatting elements and the adoption agency
-//! (misnested `<b><i></b></i>`), foster parenting, the table, select, frameset and template
-//! modes, and the remaining foreign content rules. They come with the full algorithm (T32).
-//! The fragment case starts in the mode its context resets to and otherwise runs the same
-//! stub.
+//! Document parsing is a stub for well-formed pages. It follows the standard for the modes a
+//! page passes through on its way to its body (initial, before html, before head, in head,
+//! in head noscript, after head, text, after body, after after body), and handles the body
+//! with a simplified "in body": `p`, list items, headings and buttons closed as the standard
+//! closes them, void and raw text elements, `form`, `template` contents, SVG and MathML
+//! elements in their namespaces, and tables given their implied `tbody` and `tr`. Fragment
+//! parsing starts in the mode its context resets to (setting the form pointer for a `form`
+//! context) and runs the table (`InTable`, `InColumnGroup`, `InTableBody`, `InRow`, `InCell`,
+//! `InCaption`) and `InTemplate` modes in addition to the stub. Not yet: the list of active
+//! formatting elements and the adoption agency (misnested `<b><i></b></i>`), foster
+//! parenting, document-mode table and template modes, the frameset modes, and the remaining
+//! foreign content rules. They come with the full algorithm (T32).
 
 mod fragment;
 mod open_elements;
@@ -603,8 +604,9 @@ impl TreeBuilder {
 
     /// The appropriate place for inserting a node: the current node, or a `template`'s
     /// contents (foster parenting comes with the table modes). Past [`MAX_TREE_DEPTH`] open
-    /// elements, the current node's parent instead: what follows goes beside the current
-    /// node rather than inside it, so the tree never nests deeper than the limit (Blink's
+    /// elements, the current element's parent instead (before redirecting into a `template`'s
+    /// contents): what follows goes beside the current element rather than inside it, so the
+    /// tree never nests deeper than the limit, including through `template` contents (Blink's
     /// and WebKit's `kMaximumHTMLParserDOMTreeDepth`, 512).
     fn insertion_parent(&self) -> NodeId {
         let Some(node) = self.current() else {
@@ -612,7 +614,7 @@ impl TreeBuilder {
         };
         let parent = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
         if self.open.len() > MAX_TREE_DEPTH {
-            return self.doc.parent(parent).unwrap_or(parent);
+            return self.doc.parent(node).unwrap_or(parent);
         }
         parent
     }

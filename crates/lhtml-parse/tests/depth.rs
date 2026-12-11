@@ -1,10 +1,27 @@
-use lhtml_parse::{ParseOptions, parse_str};
+use lhtml_parse::{Document, MAX_TREE_DEPTH, NodeId, ParseOptions, QualName, parse_fragment, parse_str};
 use std::time::{Duration, Instant};
 use url::Url;
 
 fn body_html(input: &str) -> String {
     let doc = parse_str(input, Url::parse("file:///deep.html").unwrap(), &Default::default()).document;
     doc.to_html(doc.body().unwrap())
+}
+
+fn max_depth_including_templates(doc: &Document) -> usize {
+    let mut stack = vec![(NodeId::DOCUMENT, 0)];
+    let mut max_depth = 0;
+    while let Some((node, depth)) = stack.pop() {
+        max_depth = max_depth.max(depth);
+        for child in doc.children(node) {
+            stack.push((child, depth + 1));
+        }
+        if let Some(contents) = doc.element(node).and_then(|e| e.template_contents) {
+            for child in doc.children(contents) {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    max_depth
 }
 
 #[test]
@@ -59,6 +76,85 @@ fn end_tag_closes_the_flattened_paragraph() {
             format!("{start}{paragraph}{}", "</div>".repeat(divs))
         );
     }
+}
+
+#[test]
+fn repeated_span_i_end_tags_do_not_close_ancestors() {
+    let repeats = 8;
+    for (spans, pair) in [(500, "<span><i></i></span>"), (510, "<span></span><i></i>")] {
+        let start = "<span>".repeat(spans);
+        let input = format!("{start}{}after", "<span><i></span>".repeat(repeats));
+        let expected = format!("{start}{}after{}", pair.repeat(repeats), "</span>".repeat(spans));
+        assert_eq!(body_html(&input), expected);
+    }
+}
+
+#[test]
+fn form_at_the_cap_rejects_nesting_and_closes_cleanly() {
+    for (divs, tail) in [
+        (500, "<form><span>a</span></form><form>b</form>"),
+        (510, "<form></form><span></span>a<form></form>b"),
+    ] {
+        let start = "<div>".repeat(divs);
+        let input = format!("{start}<form><span><form>a</form><form>b</form>");
+        let expected = format!("{start}{tail}{}", "</div>".repeat(divs));
+        assert_eq!(body_html(&input), expected);
+    }
+}
+
+#[test]
+fn template_at_the_cap_closes_and_resumes_mode() {
+    for (divs, tail) in [
+        (500, "<template><span>a</span></template><p>b</p>"),
+        (510, "<template></template><span></span>a<p></p>b"),
+    ] {
+        let start = "<div>".repeat(divs);
+        let input = format!("{start}<template><span>a</template><p>b");
+        let expected = format!("{start}{tail}{}", "</div>".repeat(divs));
+        assert_eq!(body_html(&input), expected);
+    }
+
+    let url = Url::parse("file:///deep.html").unwrap();
+    let options = ParseOptions::default();
+    for (divs, tail) in [
+        (500, "<template><td>x</td></template>y"),
+        (511, "<template></template><td></td>xy"),
+    ] {
+        let start = "<div>".repeat(divs);
+        let input = format!("{start}<template><td>x</template><td>y");
+        let parsed = parse_fragment(QualName::html("body"), &input, url.clone(), &options);
+        let expected = format!("{start}{tail}{}", "</div>".repeat(divs));
+        assert_eq!(parsed.document.to_html(parsed.root), expected);
+    }
+}
+
+#[test]
+fn templates_past_the_cap_flatten_without_exceeding_depth() {
+    let url = Url::parse("file:///deep.html").unwrap();
+    let templates = 2_000;
+    let input = format!("{}{}x", "<div>".repeat(600), "<template>".repeat(templates));
+    let parsed = parse_str(&input, url.clone(), &ParseOptions::default());
+    assert_eq!(parsed.tree_limit, None);
+    let depth = max_depth_including_templates(&parsed.document);
+    assert!(depth <= MAX_TREE_DEPTH + 1, "depth {depth} exceeded limit");
+    let body = parsed.document.body().unwrap();
+    let expected = format!(
+        "{}{}{}x{}",
+        "<div>".repeat(510),
+        "<div></div>".repeat(90),
+        "<template></template>".repeat(templates),
+        "</div>".repeat(510)
+    );
+    assert_eq!(parsed.document.to_html(body), expected);
+
+    let start = "<div>".repeat(509);
+    let end = "</div>".repeat(509);
+    let below = format!("{start}<template><p><span>x");
+    let doc = parse_str(&below, url, &ParseOptions::default()).document;
+    let depth = max_depth_including_templates(&doc);
+    assert!(depth <= MAX_TREE_DEPTH + 1, "depth {depth} exceeded limit");
+    let expected = format!("{start}<template><p></p><span></span>x</template>{end}");
+    assert_eq!(doc.to_html(doc.body().unwrap()), expected);
 }
 
 fn timed(count: usize) -> Duration {

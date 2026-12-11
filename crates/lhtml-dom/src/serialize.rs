@@ -131,7 +131,8 @@ impl Document {
 
     /// Trusted dump of the node's children as HTML (the HTML fragment serialization
     /// algorithm, for an element's or a fragment's contents; the document node's for a
-    /// whole page).
+    /// whole page). Unrepresentable doctype names and public/system identifiers (those
+    /// refused by the checked export) are omitted.
     pub fn to_html(&self, id: NodeId) -> String {
         self.serialize_html(id, false)
             .expect("trusted dump has no delimiter checks")
@@ -166,11 +167,7 @@ impl Document {
                             }
                             NodeData::Text(text) => text.contains('\0') || (raw_parent && text.contains('\r')),
                             NodeData::Doctype(d) => {
-                                d.name.is_empty()
-                                    || !d
-                                        .name
-                                        .bytes()
-                                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+                                !representable_doctype_name(&d.name)
                                     || !representable_identifier(&d.public_id)
                                     || !representable_identifier(&d.system_id)
                             }
@@ -260,8 +257,11 @@ impl Document {
         match self.data(id) {
             NodeData::Document | NodeData::DocumentFragment => stack.push(HtmlStep::Children(id)),
             NodeData::Doctype(doctype) => {
-                out.push_str("<!DOCTYPE ");
-                out.push_str(&doctype.name);
+                out.push_str("<!DOCTYPE");
+                if representable_doctype_name(&doctype.name) {
+                    out.push(' ');
+                    out.push_str(&doctype.name);
+                }
                 let public = !doctype.public_id.is_empty() && representable_identifier(&doctype.public_id);
                 if public {
                     out.push_str(" PUBLIC");
@@ -316,6 +316,13 @@ impl Document {
             }
         }
     }
+}
+
+fn representable_doctype_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
 fn representable_identifier(value: &str) -> bool {
@@ -431,6 +438,26 @@ mod tests {
                 assert_eq!(doc.serialize_for_reparse(body), Err(element), "{name}{ending}");
                 assert_eq!(doc.serialize_for_reparse(element), Err(element));
             }
+        }
+    }
+
+    #[test]
+    fn trusted_dump_omits_unrepresentable_doctype_names() {
+        for (name, public_id, system_id, expected) in [
+            ("html><script>x</script", "", "", "<!DOCTYPE>"),
+            ("html x", "ok", "", r#"<!DOCTYPE PUBLIC "ok">"#),
+            ("", "", "ok", r#"<!DOCTYPE SYSTEM "ok">"#),
+            ("html\0", "pub", "sys", r#"<!DOCTYPE PUBLIC "pub" "sys">"#),
+        ] {
+            let mut doc = Document::new(Url::parse("file:///page.html").unwrap());
+            let id = doc.create_doctype(Doctype {
+                name: name.into(),
+                public_id: public_id.into(),
+                system_id: system_id.into(),
+            });
+            doc.append_child(NodeId::DOCUMENT, id);
+            assert_eq!(doc.to_html(NodeId::DOCUMENT), expected, "{name:?}");
+            assert_eq!(doc.serialize_for_reparse(NodeId::DOCUMENT), Err(id), "{name:?}");
         }
     }
 

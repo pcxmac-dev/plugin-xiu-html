@@ -1,10 +1,30 @@
 # Changelog
 
+## 0.3.1 (2026-12-11)
+
+- T32A (T103 review follow-ups):
+  - Depth cap Blink parity (R1): past `MAX_TREE_DEPTH`, `insertion_parent` takes the current element's parent before
+    redirecting into a `template`'s contents, so a `template` at the cap gets siblings and neither elements nor
+    `template` contents nest deeper than 512. This changes trees compared with 0.2.0 (284d332) for inputs such as
+    `<div>`x600 + `<template>`x100000 + `x`.
+  - Trusted doctype name (R3): `Document::to_html` omits doctype names that fail the checked export's ASCII identifier
+    rule, matching how unrepresentable doctype public and system identifiers are omitted.
+  - Fragment column group tokens (R5): in `InColumnGroup`, `DOCTYPE` tokens are ignored and `<html>` start tags are
+    processed as in body instead of closing the `colgroup`.
+  - Tests and docs (R2, R4): added depth regression tests for repeated `<span><i></span>` at the cap, `form` and
+    `template` at the cap, and templates past the cap; updated `tree_builder` and `parse_fragment` docs, `DESIGN.md`,
+    and `README.md` for 0.3.0.
+
 ## 0.3.0 (2026-12-08)
 
 - T103 adds public parser budgets and diagnostics. Hosts that construct `ParseOptions`, `TreeBuilderOptions`,
   `Parsed`, `ParsedFragment` or `Diagnostics` with struct literals must account for the new fields.
   The parser indexes its open-element stack and reports the first node or text insertion refused by an arena budget.
+  Added public `Document::tree_builder_options`, `Document::set_tree_builder_options`, and
+  `lhtml_dom::{TreeLimits, TreeBuilderOptions}` (re-exported by `lhtml-parse`).
+- `parse_fragment` now runs the table (`InTable`, `InColumnGroup`, `InTableBody`, `InRow`, `InCell`, `InCaption`) and
+  `InTemplate` insertion modes and sets the form pointer for a `form` context. Fragment trees for table parts and
+  nested forms change compared with 0.2.0.
 - Local file reads and inline percent/base64 decoding honor the remaining reply budget. Two-phase hosts can pass
   `Loading::reply_limit()` to `ResourceResolver::fetch_with_limit` before each fetch. `ResourceError::TooLarge`
   carries the number of payload bytes consumed. Existing `TooLarge { url, limit }` patterns without `..` no

@@ -183,8 +183,10 @@ pub struct ParsedFragment {
 /// Parses text as the contents of a `context` element (the HTML fragment parsing
 /// algorithm, 13.4; html5lib-tests' `#document-fragment` cases): the tokenizer starts in
 /// the context's state (RCDATA in `title`, RAWTEXT in `style`, ...), the insertion mode is
-/// reset from it, and the result is the root element's children. The context is an element
-/// of no document, in no quirks mode, outside any `form`.
+/// reset from it (running the table and template modes in fragments), and the result is the
+/// root element's children. The context is a detached element in no-quirks mode; a `form`
+/// context sets the parser's form pointer, while any other context is parsed outside any
+/// `form`.
 pub fn parse_fragment(context: QualName, text: &str, base_url: Url, options: &ParseOptions) -> ParsedFragment {
     parse_fragment_in_context(context, Vec::new(), false, text, Document::new(base_url), options)
 }
