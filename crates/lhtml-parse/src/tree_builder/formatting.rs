@@ -1,6 +1,7 @@
 //! Active formatting elements and the adoption agency (HTML 13.2.4.3 and 13.2.6.4.7).
 
 use super::*;
+use std::hash::BuildHasher;
 
 impl TreeBuilder {
     /// Entries after the last marker belong to the current cell, caption, template or object.
@@ -13,7 +14,35 @@ impl TreeBuilder {
     }
 
     pub(super) fn clear_formatting(&mut self) {
-        while self.formatting.pop().is_some_and(|entry| entry.is_some()) {}
+        while let Some(Some(id)) = self.formatting.pop() {
+            self.forget_formatting(id);
+        }
+    }
+
+    // An order-independent fingerprint filters out all but potential fourth matches.
+    // Attribute equality below still decides eviction, including on hash collisions.
+    fn formatting_key(&self, id: NodeId) -> u64 {
+        let e = self.doc.element(id).unwrap();
+        let hasher = self.formatting_counts.hasher();
+        let attrs = e
+            .attrs
+            .iter()
+            .fold(0u64, |sum, attr| sum.wrapping_add(hasher.hash_one(attr)));
+        hasher.hash_one((&e.name, e.attrs.len(), attrs))
+    }
+
+    fn forget_formatting(&mut self, id: NodeId) {
+        let key = self.formatting_key(id);
+        let count = self.formatting_counts.get_mut(&key).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            self.formatting_counts.remove(&key);
+        }
+    }
+
+    fn remove_formatting(&mut self, pos: usize) {
+        let id = self.formatting.remove(pos).unwrap();
+        self.forget_formatting(id);
     }
 
     fn open_position(&self, id: NodeId) -> Option<usize> {
@@ -43,7 +72,9 @@ impl TreeBuilder {
             if let Some((_, old)) = existing {
                 self.error("nested a");
                 self.adopt_formatting("a");
-                self.formatting.retain(|entry| *entry != Some(old));
+                if let Some(pos) = self.formatting.iter().rposition(|&entry| entry == Some(old)) {
+                    self.remove_formatting(pos);
+                }
                 if let Some(pos) = self.open_position(old) {
                     self.open.remove_at(pos, &self.doc);
                 }
@@ -56,30 +87,88 @@ impl TreeBuilder {
             self.reconstruct_formatting();
         }
         let Some(id) = self.insert_html(tag) else { return };
-        let new = self.doc.element(id).unwrap();
-        // The fourth entry with the same attributes (in any order) evicts the oldest.
-        let oldest = self
-            .active_entries()
-            .filter(|&(_, other)| {
-                let old = self.doc.element(other).unwrap();
-                old.name == new.name
-                    && old.attrs.len() == new.attrs.len()
-                    && old.attrs.iter().all(|attr| new.attrs.contains(attr))
-            })
-            .nth(2)
-            .map(|(pos, _)| pos);
-        if let Some(pos) = oldest {
-            self.formatting.remove(pos);
+        let key = self.formatting_key(id);
+        if self.formatting_counts.get(&key).copied().unwrap_or(0) >= 3 {
+            let new = self.doc.element(id).unwrap();
+            // The fourth equivalent entry after the latest marker evicts the oldest.
+            let oldest = self
+                .active_entries()
+                .filter(|&(_, other)| {
+                    let old = self.doc.element(other).unwrap();
+                    old.name == new.name
+                        && old.attrs.len() == new.attrs.len()
+                        && old.attrs.iter().all(|attr| new.attrs.contains(attr))
+                })
+                .nth(2)
+                .map(|(pos, _)| pos);
+            if let Some(pos) = oldest {
+                self.remove_formatting(pos);
+            }
         }
+        *self.formatting_counts.entry(key).or_default() += 1;
         self.formatting.push(Some(id));
     }
 
-    fn clone_formatting(&mut self, id: NodeId) -> Option<NodeId> {
-        if !self.fits(1, 0) {
-            return None;
-        }
+    fn clone_formatting(&mut self, id: NodeId) -> NodeId {
         let e = self.doc.element(id).unwrap();
-        Some(self.doc.create_element(e.name.clone(), e.attrs.clone()))
+        self.doc.create_element(e.name.clone(), e.attrs.clone())
+    }
+
+    pub(super) fn logical_depth(&self, mut node: NodeId) -> Option<usize> {
+        let mut depth = 0;
+        while node != NodeId::DOCUMENT {
+            if let Some(parent) = self.doc.parent(node) {
+                depth += 1;
+                node = parent;
+            } else {
+                // A template contents fragment contributes its host's depth. All hosts
+                // containing a current insertion location are still on the open stack.
+                node = self
+                    .open
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&id| self.doc.element(id).is_some_and(|e| e.template_contents == Some(node)))?;
+            }
+        }
+        Some(depth)
+    }
+
+    fn adoption_depth_fits(&self, block: NodeId, parent: NodeId, wrappers: usize) -> bool {
+        let limit = MAX_TREE_DEPTH + 1;
+        if self.doc.len().saturating_add(wrappers + 1) <= limit {
+            return true;
+        }
+        let Some(parent_depth) = self.logical_depth(parent) else {
+            return false;
+        };
+        let block_depth = parent_depth + wrappers + 1;
+        // The extra formatting clone will wrap all of the block's old children.
+        if block_depth + 1 > limit {
+            return false;
+        }
+        if self.logical_depth(block).is_some_and(|old| old > block_depth) {
+            return true;
+        }
+        // Only a block whose children will move deeper needs a subtree check. Include
+        // detached template contents in that check and walk siblings without recursion.
+        let Some(child) = self.doc.first_child(block) else {
+            return true;
+        };
+        let mut pending = vec![(child, block_depth + 2)];
+        while let Some((node, depth)) = pending.pop() {
+            if depth > limit {
+                return false;
+            }
+            if let Some(next) = self.doc.next_sibling(node) {
+                pending.push((next, depth));
+            }
+            let children = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
+            if let Some(child) = self.doc.first_child(children) {
+                pending.push((child, depth + 1));
+            }
+        }
+        true
     }
 
     pub(super) fn adopt_formatting(&mut self, name: &str) {
@@ -97,7 +186,7 @@ impl TreeBuilder {
             };
             let Some(stack_pos) = self.open_position(formatting) else {
                 self.error("formatting element no longer open");
-                self.formatting.remove(list_pos);
+                self.remove_formatting(list_pos);
                 return;
             };
             if Some(stack_pos)
@@ -118,20 +207,29 @@ impl TreeBuilder {
                 .map(|offset| stack_pos + 1 + offset);
             let Some(block_pos) = block_pos else {
                 self.open.truncate(stack_pos, &self.doc);
-                self.formatting.remove(list_pos);
+                self.remove_formatting(list_pos);
                 return;
             };
 
-            // Once insertion has flattened this part of the stack, its nodes are siblings
-            // in the DOM. Keep them flat instead of reparenting past the depth budget.
-            if block_pos >= MAX_TREE_DEPTH {
-                self.open.remove_at(stack_pos, &self.doc);
-                self.formatting.remove(list_pos);
-                return;
-            }
-
             let block = self.open[block_pos];
             let common = self.open[stack_pos - 1];
+            let (parent, before) = self.insertion_location(Some(common));
+            // Only the first three nodes examined by the inner loop can be cloned.
+            let wrappers = self.open[stack_pos + 1..block_pos]
+                .iter()
+                .rev()
+                .take(3)
+                .filter(|&&id| self.formatting.iter().rev().any(|&entry| entry == Some(id)))
+                .count();
+            if block_pos >= MAX_TREE_DEPTH || !self.adoption_depth_fits(block, parent, wrappers) {
+                self.open.remove_at(stack_pos, &self.doc);
+                self.remove_formatting(list_pos);
+                return;
+            }
+            // Reserve every clone before detaching the block or modifying either list.
+            if !self.fits(wrappers + 1, 0) {
+                return;
+            }
             let tail = self.open[block_pos + 1..].to_vec();
             let mut bookmark = list_pos;
             let mut last = block;
@@ -142,11 +240,11 @@ impl TreeBuilder {
                     continue;
                 };
                 if index >= 3 {
-                    self.formatting.remove(list);
+                    self.remove_formatting(list);
                     bookmark -= usize::from(list < bookmark);
                     continue;
                 }
-                let Some(copy) = self.clone_formatting(id) else { return };
+                let copy = self.clone_formatting(id);
                 self.formatting[list] = Some(copy);
                 if last == block {
                     bookmark = list + 1;
@@ -155,11 +253,8 @@ impl TreeBuilder {
                 last = copy;
                 replacements.push(copy);
             }
-            let (parent, before) = self.insertion_location(Some(common));
             self.doc.insert_before(parent, last, before);
-            let Some(copy) = self.clone_formatting(formatting) else {
-                return;
-            };
+            let copy = self.clone_formatting(formatting);
             self.doc.move_children(block, copy);
             self.doc.append_child(block, copy);
 
@@ -204,5 +299,75 @@ mod tests {
             body("<b>first<i>second<div>inside</b>end"),
             "<b>first<i>second</i></b><i><div><b>inside</b>end</div></i>"
         );
+    }
+    #[test]
+    fn adoption_with_insufficient_nodes_keeps_the_complete_original_subtree() {
+        let options = ParseOptions {
+            tree_limits: crate::TreeLimits {
+                max_nodes: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let parsed = parse_str(
+            "<b><i><strong><p>keep</b>",
+            Url::parse("about:blank").unwrap(),
+            &options,
+        );
+        assert_eq!(parsed.tree_limit, Some(crate::TreeLimit::Nodes));
+        assert_eq!(
+            parsed.document.to_html(parsed.document.body().unwrap()),
+            "<b><i><strong><p>keep</p></strong></i></b>"
+        );
+        assert_eq!(parsed.document.len(), 9);
+    }
+
+    #[test]
+    fn adoption_respects_the_depth_of_finished_children_when_stack_and_dom_differ() {
+        use super::*;
+        let mut b = TreeBuilder::new(Document::new(Url::parse("about:blank").unwrap()), Default::default());
+        for name in ["body", "b", "p"] {
+            b.process(
+                Token::StartTag(Tag {
+                    name: name.into(),
+                    ..Default::default()
+                }),
+                Default::default(),
+            );
+        }
+        let block = b.current().unwrap();
+        let body = b.doc.body().unwrap();
+        // A fostered block can have a different DOM parent from its stack predecessor.
+        b.doc.append_child(body, block);
+        let mut parent = block;
+        for _ in 0..MAX_TREE_DEPTH - 3 {
+            let child = b.doc.create_element(QualName::html("div"), vec![]);
+            b.doc.append_child(parent, child);
+            parent = child;
+        }
+        let leaf = b.doc.create_text("keep");
+        b.doc.append_child(parent, leaf);
+        assert_eq!(b.doc.ancestors(leaf).count(), MAX_TREE_DEPTH + 1);
+        b.process(
+            Token::EndTag(Tag {
+                name: "b".into(),
+                ..Default::default()
+            }),
+            Default::default(),
+        );
+        assert_eq!(b.doc.ancestors(leaf).count(), MAX_TREE_DEPTH + 1);
+        assert_eq!(b.doc.parent(block), Some(body));
+    }
+
+    #[test]
+    fn noahs_ark_compares_reordered_attributes_and_preserves_distinct_entries() {
+        let markup = "<p><b x=1 y=2><b x=1 y=2><b y=2 x=1><b x=1 y=2><b x=2 y=1></p>after";
+        let doc = parse_str(markup, Url::parse("about:blank").unwrap(), &ParseOptions::default()).document;
+        let outer = doc.last_child(doc.body().unwrap()).unwrap();
+        assert_eq!(
+            doc.descendants(outer).filter(|&n| doc.is_html_element(n, "b")).count(),
+            3
+        );
+        assert_eq!(doc.text_content(outer), "after");
     }
 }

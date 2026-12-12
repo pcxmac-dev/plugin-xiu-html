@@ -359,8 +359,11 @@ pub struct TreeBuilder {
     original_mode: InsertionMode,
     open: OpenElements,
     formatting: Vec<Option<NodeId>>,
+    formatting_counts: std::collections::HashMap<u64, usize>,
     head: Option<NodeId>,
     form: Option<FormPointer>,
+    // Upper bound on DOM ancestors removed from the middle of the stack by form end tags.
+    removed_ancestor_forms: usize,
     /// Each template's active insertion mode and the mode to resume when it closes.
     template_modes: Vec<TemplateMode>,
     frameset_ok: bool,
@@ -421,8 +424,10 @@ impl TreeBuilder {
             original_mode: InsertionMode::Initial,
             open: OpenElements::default(),
             formatting: Vec::new(),
+            formatting_counts: Default::default(),
             head: None,
             form: None,
+            removed_ancestor_forms: 0,
             template_modes: Vec::new(),
             frameset_ok: true,
             base_seen: false,
@@ -639,7 +644,11 @@ impl TreeBuilder {
             return NodeId::DOCUMENT;
         };
         let parent = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
-        if self.open.len() > MAX_TREE_DEPTH {
+        if self.open.len() > MAX_TREE_DEPTH
+            || (self.removed_ancestor_forms > 0
+                && self.open.len().saturating_add(self.removed_ancestor_forms) > MAX_TREE_DEPTH
+                && self.logical_depth(node).is_none_or(|depth| depth > MAX_TREE_DEPTH))
+        {
             return self.doc.parent(node).unwrap_or(parent);
         }
         parent
@@ -658,6 +667,11 @@ impl TreeBuilder {
             if let Some(template) = self.open.last_html("template")
                 && Some(template) > table
             {
+                if template >= MAX_TREE_DEPTH
+                    && let Some(parent) = self.doc.parent(self.open[template])
+                {
+                    return (parent, None);
+                }
                 return (
                     self.doc
                         .element(self.open[template])
@@ -1574,6 +1588,9 @@ impl TreeBuilder {
                 if in_template {
                     self.open.truncate(pos, &self.doc);
                 } else {
+                    if pos + 1 < self.open.len() {
+                        self.removed_ancestor_forms += 1;
+                    }
                     self.open.remove_at(pos, &self.doc);
                 }
             }

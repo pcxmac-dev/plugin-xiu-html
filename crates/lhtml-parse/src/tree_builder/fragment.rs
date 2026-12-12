@@ -93,19 +93,33 @@ impl TreeBuilder {
 
     fn in_table_text(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
         if let Token::Characters(mut text) = token {
-            text.retain(|c| {
-                if c == '\0' {
-                    self.error("U+0000 in table text");
-                }
-                c != '\0'
-            });
-            // Charge buffered bytes immediately. Flush releases that charge just before
-            // normal text insertion charges the same bytes against the finished tree.
-            if self.fits(0, text.len()) {
+            if text.contains('\0') {
+                text.retain(|c| {
+                    if c == '\0' {
+                        self.error("U+0000 in table text");
+                    }
+                    c != '\0'
+                });
+            }
+            // Preserve the completed prefix if the next chunk exceeds the text budget.
+            if self.text_bytes.saturating_add(text.len()) > self.options.limits.max_text_bytes {
+                self.flush_table_text(switch);
+                self.fits(0, text.len());
+                return Step::Done;
+            }
+            self.text_bytes += text.len();
+            if self.pending_table_text.is_empty() {
+                self.pending_table_text = text;
+            } else {
                 self.pending_table_text.push_str(&text);
             }
             return Step::Done;
         }
+        self.flush_table_text(switch);
+        Step::Reprocess(token)
+    }
+
+    fn flush_table_text(&mut self, switch: &mut Option<TokenizerState>) {
         let pending = std::mem::take(&mut self.pending_table_text);
         self.text_bytes -= pending.len();
         self.mode = self.original_mode;
@@ -115,7 +129,6 @@ impl TreeBuilder {
             self.error("non-whitespace text in table");
             self.foster_body(Token::Characters(pending), switch);
         }
-        Step::Reprocess(token)
     }
 
     fn foster_body(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
@@ -368,5 +381,47 @@ mod tests {
             doc.to_html(doc.body().unwrap()),
             "before  word<table><tbody>  </tbody></table>"
         );
+    }
+    #[test]
+    fn table_text_budget_keeps_completed_chunks_and_merges_without_a_node() {
+        let mut options = TreeBuilderOptions::default();
+        options.limits.max_text_bytes = 4;
+        options.limits.max_nodes = 6;
+        let mut builder = TreeBuilder::new(Document::new(Url::parse("about:blank").unwrap()), options);
+        let start = |name: &str| {
+            Token::StartTag(Tag {
+                name: name.into(),
+                ..Default::default()
+            })
+        };
+        for token in [
+            start("body"),
+            Token::Characters("a".into()),
+            start("table"),
+            Token::Characters("bc".into()),
+            Token::Characters("ef".into()),
+        ] {
+            builder.process(token, Default::default());
+        }
+        assert_eq!(builder.limit_reached(), Some(crate::TreeLimit::TextBytes));
+        let (doc, _) = builder.finish();
+        assert_eq!(doc.len(), 6);
+        assert_eq!(doc.to_html(doc.body().unwrap()), "abc<table></table>");
+    }
+
+    #[test]
+    fn table_text_after_a_flattened_row_stays_beside_the_template_at_the_depth_limit() {
+        let divs = "<div>".repeat(MAX_TREE_DEPTH - 1);
+        let fragment = crate::parse_fragment(
+            QualName::html("body"),
+            &format!("{divs}<template><tr>text"),
+            Url::parse("about:blank").unwrap(),
+            &Default::default(),
+        );
+        let expected = format!(
+            "{divs}<template></template><tr></tr>text{}",
+            "</div>".repeat(MAX_TREE_DEPTH - 1)
+        );
+        assert_eq!(fragment.document.to_html(fragment.root), expected);
     }
 }

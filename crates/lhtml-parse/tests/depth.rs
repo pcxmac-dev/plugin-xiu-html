@@ -113,6 +113,21 @@ fn form_at_the_cap_rejects_nesting_and_closes_cleanly() {
 }
 
 #[test]
+fn removing_ancestor_forms_from_the_stack_retains_the_dom_depth_bound() {
+    let html = format!("{}<template><template>x", "<form><div></form>".repeat(MAX_TREE_DEPTH));
+    let parsed = parse_str(&html, "about:blank".parse().unwrap(), &ParseOptions::default());
+    assert!(max_depth_including_templates(&parsed.document) <= MAX_TREE_DEPTH + 1);
+    assert_eq!(
+        parsed
+            .document
+            .descendants(NodeId::DOCUMENT)
+            .filter(|&id| parsed.document.is_html_element(id, "form"))
+            .count(),
+        MAX_TREE_DEPTH
+    );
+}
+
+#[test]
 fn template_at_the_cap_closes_and_resumes_mode() {
     for (divs, tail) in [
         (500, "<template><span>a</span></template><p>b</p>"),
