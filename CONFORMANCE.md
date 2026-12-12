@@ -158,9 +158,9 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/pendingSpecChanges.test | tokenizer-errors | 1 | 0 | 0 | 100.0% |
 | upstream/tokenizer/test1.test | tokenizer-errors | 68 | 1 | 0 | 98.6% |
 | upstream/tokenizer/test2.test | tokenizer-errors | 45 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test3.test | tokenizer-errors | 1707 | 79 | 0 | 95.6% |
-| upstream/tokenizer/test4.test | tokenizer-errors | 75 | 10 | 0 | 88.2% |
-| upstream/tokenizer/unicodeChars.test | tokenizer-errors | 229 | 94 | 0 | 70.9% |
+| upstream/tokenizer/test3.test | tokenizer-errors | 1743 | 43 | 0 | 97.6% |
+| upstream/tokenizer/test4.test | tokenizer-errors | 78 | 7 | 0 | 91.8% |
+| upstream/tokenizer/unicodeChars.test | tokenizer-errors | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokenizer-errors | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokenizer-errors | 0 | 0 | 4 | 0.0% |
 

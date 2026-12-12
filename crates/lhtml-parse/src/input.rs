@@ -11,8 +11,8 @@ pub fn decode(bytes: &[u8], encoding: &'static Encoding) -> String {
 
 /// Normalizes newlines: each CR LF pair, and each CR alone, becomes LF.
 ///
-/// The standard's other preprocessing (reporting surrogates, noncharacters and control
-/// characters as parse errors) belongs with the full tokenizer, which knows the positions.
+/// The tokenizer reports noncharacters and controls when it consumes them, with positions.
+/// Rust strings can only hold Unicode scalar values.
 pub fn preprocess(text: &str) -> String {
     if !text.contains('\r') {
         return text.to_string();

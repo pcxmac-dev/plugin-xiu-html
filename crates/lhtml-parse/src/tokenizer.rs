@@ -255,6 +255,12 @@ impl Tokenizer {
 
     fn bump(&mut self) -> Option<char> {
         let c = self.peek(0)?;
+        // The input stream reports these once, irrespective of the tokenization state.
+        if is_non_whitespace_control(c as u32) {
+            self.error(ParseErrorCode::ControlCharacterInInputStream);
+        } else if c as u32 >= 0xfdd0 && is_noncharacter(c as u32) {
+            self.error(ParseErrorCode::NoncharacterInInputStream);
+        }
         self.pos += 1;
         if c == '\n' {
             self.line += 1;
@@ -743,18 +749,6 @@ impl Tokenizer {
         Token::Comment(text)
     }
 
-    // Control and noncharacter diagnostics also apply to ignored bogus DOCTYPE tails.
-    fn bump_doctype(&mut self) {
-        if let Some(c) = self.peek(0) {
-            if is_non_whitespace_control(c as u32) {
-                self.error(ParseErrorCode::ControlCharacterInInputStream);
-            } else if c as u32 >= 0xfdd0 && is_noncharacter(c as u32) {
-                self.error(ParseErrorCode::NoncharacterInInputStream);
-            }
-        }
-        self.bump();
-    }
-
     /// After `<!DOCTYPE`: the name, followed by optional public and system identifiers.
     fn doctype(&mut self) -> Token {
         let mut d = DoctypeToken::default();
@@ -764,7 +758,7 @@ impl Tokenizer {
         self.skip_spaces();
         if self.peek(0) == Some('>') {
             self.error(ParseErrorCode::MissingDoctypeName);
-            self.bump_doctype();
+            self.bump();
             d.force_quirks = true;
             return Token::Doctype(d);
         }
@@ -779,7 +773,7 @@ impl Tokenizer {
             } else {
                 name.push(c.to_ascii_lowercase());
             }
-            self.bump_doctype();
+            self.bump();
         }
         if !name.is_empty() {
             d.name = Some(name);
@@ -833,7 +827,7 @@ impl Tokenizer {
     fn doctype_end(&mut self, d: &mut DoctypeToken) -> bool {
         match self.peek(0) {
             Some('>') => {
-                self.bump_doctype();
+                self.bump();
                 true
             }
             None => {
@@ -857,7 +851,7 @@ impl Tokenizer {
                     } else {
                         ParseErrorCode::MissingDoctypeSystemIdentifier
                     });
-                    self.bump_doctype();
+                    self.bump();
                 }
                 Some(_) => {
                     self.error(if public {
@@ -870,11 +864,11 @@ impl Tokenizer {
             }
             return false;
         };
-        self.bump_doctype();
+        self.bump();
         let id = if public { &mut d.public_id } else { &mut d.system_id }.insert(String::new());
         while let Some(c) = self.peek(0) {
             if c == quote {
-                self.bump_doctype();
+                self.bump();
                 return true;
             }
             if c == '>' {
@@ -883,7 +877,7 @@ impl Tokenizer {
                 } else {
                     ParseErrorCode::AbruptDoctypeSystemIdentifier
                 });
-                self.bump_doctype();
+                self.bump();
                 d.force_quirks = true;
                 return false;
             }
@@ -893,7 +887,7 @@ impl Tokenizer {
             } else {
                 id.push(c);
             }
-            self.bump_doctype();
+            self.bump();
         }
         self.error(ParseErrorCode::EofInDoctype);
         d.force_quirks = true;
@@ -905,7 +899,7 @@ impl Tokenizer {
             if c == '\0' {
                 self.error(ParseErrorCode::UnexpectedNullCharacter);
             }
-            self.bump_doctype();
+            self.bump();
             if c == '>' {
                 break;
             }
@@ -1019,6 +1013,22 @@ mod tests {
                 end("p"),
             ]
         );
+    }
+
+    #[test]
+    fn input_diagnostics_preserve_controls_and_noncharacters_in_all_states() {
+        let mut t = Tokenizer::new("<p a='\u{b}'>\u{1fffe}&#65;\u{c}");
+        assert_eq!(t.next_token(), start("p", &[("a", "\u{b}")]));
+        assert_eq!(t.next_token(), Token::Characters("\u{1fffe}A\u{c}".into()));
+        let errors = t.take_errors();
+        assert_eq!(
+            errors.iter().map(|e| &e.code).collect::<Vec<_>>(),
+            [
+                &ParseErrorCode::ControlCharacterInInputStream,
+                &ParseErrorCode::NoncharacterInInputStream
+            ]
+        );
+        assert_eq!(errors[0].position.column, 7);
     }
 
     #[test]
