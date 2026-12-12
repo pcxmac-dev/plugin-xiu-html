@@ -295,6 +295,14 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 - **Boxes nest no deeper than 512.** A tree made otherwise (a DOM changed by the WASM framework, later) is flattened
   by the box tree builder past `lhtml_layout::MAX_BOX_DEPTH`: no boxes for the deeper elements, their text and images
   kept inline.
+- **Layout stops before reopening too many inline boxes.** One text node makes at most 16,384 white-space
+  pieces. The box arena and the fragment tree each hold at most 131,072 entries. A node can contribute
+  at most 16,384 fragments. The first text node on a line (or the forced break on a blank line) pays for
+  the line and the spans enclosing it. Each span also pays for its own continuations. Layout reserves
+  whole lines before alignment and counts reused blocks against the document allowance. It keeps up to
+  1 MiB of UTF-8 text for shaping, 1,048,576 glyphs in fragments and twice that in the shaping cache
+  for whole words and subdivisions. A refusal sets `FragmentTree::truncated` and `LayoutTruncated` in
+  the render diagnostics. The glyph limits apply to retained data after shaping.
 - **The recursive stages run on a stack of their own.** The box tree builder, layout and paint recurse once per level;
   `Engine::load` and `set_viewport` run them on a thread with `ENGINE_STACK_SIZE` (32 MiB reserved: twelve times the
   2.7 MiB a debug build needed for 512 nested `inline-block`s, the deepest case measured). The embedder's thread (the
@@ -302,16 +310,30 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
   a stack of its own size (8 MiB proposed, eight times a release build's need), which T31 records.
 - **What runs on the caller's thread walks iteratively:** the DOM, box and fragment dumps, the overflow extent, and
   dropping a fragment tree (a deep one used to drop by recursion on whichever thread let go of it).
-- **CSS:** blocks and functions nest no deeper than 64 in parsed values (`lhtml_css::syntax::MAX_NESTING`; deeper
-  ones are read to their end and kept empty), and one `var()` substitution makes no more than 65,536 values
-  (`MAX_SUBSTITUTED_VALUES`), so custom properties that double each other cannot grow without end.
+- **Selector matching** walks a work list. Within each search the DOM matcher visits a compound and node
+  pair once, with at most two outgoing edges. Each simple selector test and structural pseudo-class
+  sibling visit costs one step. Nested searches share 65,536 steps per top-level selector and all rules
+  and elements share 16,777,216 per styling pass. An incomplete search cannot match, even under
+  `:not()`. The cascade skips remaining rules once spent and reports `SelectorsTruncated`.
+- **CSS values** nest no deeper than 64 in parsed blocks and functions (`lhtml_css::syntax::MAX_NESTING`).
+  A `var()` expansion visits at most 65,536 components, with a 4 MiB allowance for slots and UTF-8
+  payloads including function and lookup names. Expansions, custom map keys and entries, and owned
+  font list copies share 32 MiB per style map. These logical charges precede copying and include work
+  on failed expansions. Replacing an element releases its charge. Over-budget substitutions are invalid
+  at computed-value time. A refused map copy leaves inherited custom properties in place.
 - **Loading:** what a page can make a load keep and ask for is bounded; the CPU it costs is not (below).
   - Requests: 256 style sheets (`<style>`, `<link>` and `@import` together), `@import`s 8 deep, each sheet keeping
     its first 256 `@import`s and counting the rest; one request per distinct `img` URL, 1,024 at most; and one
     request per distinct image URL the style sheets name, whichever and however many sheets name it, 256 at most.
     Once every sheet slot is taken a sheet's `@import`s are counted, not discovered.
-  - Bytes: 64 MiB a file or reply, and 256 MiB per load, the document and every reply together, kept or refused
-    (`MAX_LOAD_BYTES`; *proposed (Q6 of the T32 review), for the user's review*). Once it is spent every outstanding
+  - A URL, whether original or resolved, may occupy up to 1 MiB, including `data:`. An oversized document
+    address is refused and an oversized HTML base falls back to the document address. Each sheet keeps
+    at most 8 MiB of original references and expanded import rules. Both import views stop together.
+  - Bytes: 64 MiB a file or reply, and 256 MiB per load for document, URL metadata and replies, kept or
+    refused (`MAX_LOAD_BYTES`). Each discovery reserves a base join, ten resolved URL copies and two
+    initiator copies before policy and insertion. This conservative charge covers the cache, pending
+    requests, diagnostics and rendering. Failed reservations stop new discoveries and leave the remaining
+    reply bytes available to approved requests. Once the budget is spent every outstanding
     and later request is refused without being asked for, so `Engine::load`, and a host that fetches one request at
     a time and checks `is_pending` before each fetch, reads at most the budget and the one reply that crossed it.
     The built-in `data:` decoder streams the percent-encoded body, including base64 input, and bounds the decoded
@@ -328,9 +350,8 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
     20 KB page of 256 sheet URLs naming the same 256 images asked for 65,536 images and read 4 GiB of 64 KiB replies
     in 51 s (T32 verification, V1).
 
-Each limit has a test past it (ten thousand nested `div`s, a hundred thousand nested `(`, thirty doubling custom
-properties). Still open: the CPU a page can cost (selector matching walks ancestors without the usual shortcuts, and
-the parser searches its open elements at each start tag), which a time budget per render will bound.
+Tests cross these limits with nested elements, failing descendant and sibling selectors, preserved newlines,
+doubling custom properties and short references under long bases. A general CPU limit per render remains open.
 
 ## Incremental relayout
 

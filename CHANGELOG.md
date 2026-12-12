@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.1 (2026-12-12)
+
+T126 bounds four ways a page can multiply work or storage. No dependencies changed.
+
+- CSS matches each DOM element and compound pair once per search. Nested selectors share
+  65,536 steps per search and all rules share 16,777,216 steps per styling pass.
+- Layout limits one node to 16,384 fragments and a document to 131,072. It keeps complete
+  lines and reports truncation. Render diagnostics include `SelectorsTruncated` and `LayoutTruncated`.
+- CSS substitutions charge token storage and UTF-8 payloads before copying, up to 4 MiB per
+  expansion and 32 MiB shared across the style map. Oversized expansions are invalid.
+- Both import lists stop at 256. URLs, including `data:`, are limited to 1 MiB each. A sheet
+  retains up to 8 MiB of references. URL expansion and copies share the 256 MiB load budget.
+
 ## 0.5.0 (2026-12-12)
 
 T34 and T34b (Codex; merged and checked by Claude): an offline WPT runner and the CSS 2.2 box-model gaps it found.
