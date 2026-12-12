@@ -11,7 +11,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 
 | Suite file | Comparison | Pass | Fail | Skip | Pass / total |
 | --- | --- | ---: | ---: | ---: | ---: |
-| local/tree-construction/original.dat | trees | 6 | 3 | 1 | 60.0% |
+| local/tree-construction/original.dat | trees | 7 | 2 | 1 | 70.0% |
 | upstream/tree-construction/adoption01.dat | trees | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/adoption02.dat | trees | 3 | 0 | 0 | 100.0% |
 | upstream/tree-construction/blocks.dat | trees | 48 | 0 | 0 | 100.0% |
@@ -43,15 +43,15 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tables01.dat | trees | 19 | 0 | 0 | 100.0% |
 | upstream/tree-construction/template.dat | trees | 45 | 67 | 0 | 40.2% |
 | upstream/tree-construction/tests1.dat | trees | 112 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests10.dat | trees | 50 | 4 | 0 | 92.6% |
-| upstream/tree-construction/tests11.dat | trees | 10 | 3 | 0 | 76.9% |
+| upstream/tree-construction/tests10.dat | trees | 54 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests11.dat | trees | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests12.dat | trees | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | trees | 7 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests15.dat | trees | 14 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests16.dat | trees | 191 | 0 | 6 | 97.0% |
 | upstream/tree-construction/tests17.dat | trees | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests18.dat | trees | 35 | 1 | 0 | 97.2% |
-| upstream/tree-construction/tests19.dat | trees | 102 | 1 | 0 | 99.0% |
+| upstream/tree-construction/tests19.dat | trees | 103 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests2.dat | trees | 62 | 1 | 0 | 98.4% |
 | upstream/tree-construction/tests20.dat | trees | 60 | 4 | 0 | 93.8% |
 | upstream/tree-construction/tests21.dat | trees | 23 | 0 | 0 | 100.0% |
@@ -66,12 +66,12 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests6.dat | trees | 51 | 1 | 0 | 98.1% |
 | upstream/tree-construction/tests7.dat | trees | 34 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests8.dat | trees | 10 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests9.dat | trees | 23 | 4 | 0 | 85.2% |
+| upstream/tree-construction/tests9.dat | trees | 27 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests_innerHTML_1.dat | trees | 80 | 1 | 0 | 98.8% |
 | upstream/tree-construction/tricky01.dat | trees | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/void-in-phrasing.dat | trees | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | trees | 52 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit02.dat | trees | 41 | 7 | 1 | 83.7% |
+| upstream/tree-construction/webkit02.dat | trees | 43 | 5 | 1 | 87.8% |
 | local/tree-construction/original.dat | tree-errors | 6 | 3 | 1 | 60.0% |
 | upstream/tree-construction/adoption01.dat | tree-errors | 7 | 11 | 0 | 38.9% |
 | upstream/tree-construction/adoption02.dat | tree-errors | 0 | 3 | 0 | 0.0% |

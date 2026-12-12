@@ -19,6 +19,7 @@
 //! parenting, document-mode table and template modes, the frameset modes, and the remaining
 //! foreign content rules. They come with the full algorithm (T32).
 
+mod foreign;
 mod formatting;
 mod fragment;
 mod frameset;
@@ -688,7 +689,10 @@ impl TreeBuilder {
         false
     }
 
-    fn insert_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> Option<NodeId> {
+    fn insert_element(&mut self, name: QualName, mut attrs: Vec<Attribute>) -> Option<NodeId> {
+        if matches!(name.ns, Namespace::MathMl | Namespace::Svg) {
+            foreign::adjust_attributes(name.ns, &mut attrs);
+        }
         if !self.fits(element_slots(&name), 0) {
             return None;
         }
@@ -1665,6 +1669,14 @@ mod tests {
         assert_eq!(
             dump("<svg><foreignobject><p>x</p></foreignobject></svg>"),
             "| <html>\n|   <head>\n|   <body>\n|     <svg svg>\n|       <svg foreignObject>\n|         <p>\n|           \"x\"\n"
+        );
+    }
+
+    #[test]
+    fn adjusts_foreign_attribute_names_at_the_root_and_in_children() {
+        assert_eq!(
+            dump("<svg viewbox='0'><g xml:lang=en xlink:title=x /></svg>"),
+            "| <html>\n|   <head>\n|   <body>\n|     <svg svg>\n|       viewBox=\"0\"\n|       <svg g>\n|         xlink title=\"x\"\n|         xml lang=\"en\"\n"
         );
     }
 
