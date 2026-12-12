@@ -1187,7 +1187,13 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
+            // The temp folder as the file system names it: a short (8.3) name such as
+            // `C:\Users\RUNNER~1` (GitHub's Windows runners) is another spelling of the same
+            // folder, and the provider compares paths by their text, so it would refuse the
+            // test's own files as outside the folder.
+            let temp = std::env::temp_dir().canonicalize().unwrap();
+            let temp = local_paths::plain_root(&temp).unwrap();
+            let dir = temp.join(format!(
                 "lhtml-{name}-{}-{nanos}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
