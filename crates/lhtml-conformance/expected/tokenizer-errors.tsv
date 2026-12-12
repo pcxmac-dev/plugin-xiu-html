@@ -27,8 +27,8 @@ pass	upstream/tokenizer/contentModelFlags.test#5@RAWTEXT
 pass	upstream/tokenizer/contentModelFlags.test#5@RCDATA
 pass	upstream/tokenizer/contentModelFlags.test#6@RAWTEXT
 pass	upstream/tokenizer/contentModelFlags.test#6@RCDATA
-fail	upstream/tokenizer/contentModelFlags.test#7@RAWTEXT
-fail	upstream/tokenizer/contentModelFlags.test#7@RCDATA
+pass	upstream/tokenizer/contentModelFlags.test#7@RAWTEXT
+pass	upstream/tokenizer/contentModelFlags.test#7@RCDATA
 pass	upstream/tokenizer/contentModelFlags.test#8@RAWTEXT
 pass	upstream/tokenizer/contentModelFlags.test#8@RCDATA
 pass	upstream/tokenizer/contentModelFlags.test#9@RAWTEXT
@@ -6645,7 +6645,7 @@ pass	upstream/tokenizer/test4.test#22@Data
 pass	upstream/tokenizer/test4.test#23@Data
 pass	upstream/tokenizer/test4.test#24@Data
 pass	upstream/tokenizer/test4.test#25@Data
-fail	upstream/tokenizer/test4.test#26@Data
+pass	upstream/tokenizer/test4.test#26@Data
 pass	upstream/tokenizer/test4.test#27@Data
 pass	upstream/tokenizer/test4.test#28@Data
 pass	upstream/tokenizer/test4.test#29@Data
@@ -6707,8 +6707,8 @@ pass	upstream/tokenizer/test4.test#79@Data
 pass	upstream/tokenizer/test4.test#7@Data
 pass	upstream/tokenizer/test4.test#80@Data
 pass	upstream/tokenizer/test4.test#81@Data
-fail	upstream/tokenizer/test4.test#82@Data
-fail	upstream/tokenizer/test4.test#83@Data
+pass	upstream/tokenizer/test4.test#82@Data
+pass	upstream/tokenizer/test4.test#83@Data
 pass	upstream/tokenizer/test4.test#84@Data
 pass	upstream/tokenizer/test4.test#85@Data
 pass	upstream/tokenizer/test4.test#8@Data

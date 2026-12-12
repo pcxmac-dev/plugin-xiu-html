@@ -917,7 +917,7 @@ pass	upstream/tree-construction/tests16.dat#142
 pass	upstream/tree-construction/tests16.dat#143
 pass	upstream/tree-construction/tests16.dat#144
 pass	upstream/tree-construction/tests16.dat#145
-fail	upstream/tree-construction/tests16.dat#146
+pass	upstream/tree-construction/tests16.dat#146
 pass	upstream/tree-construction/tests16.dat#147
 pass	upstream/tree-construction/tests16.dat#148
 pass	upstream/tree-construction/tests16.dat#149
@@ -929,7 +929,7 @@ pass	upstream/tree-construction/tests16.dat#153
 pass	upstream/tree-construction/tests16.dat#154
 pass	upstream/tree-construction/tests16.dat#155
 pass	upstream/tree-construction/tests16.dat#156
-fail	upstream/tree-construction/tests16.dat#157
+pass	upstream/tree-construction/tests16.dat#157
 pass	upstream/tree-construction/tests16.dat#158
 pass	upstream/tree-construction/tests16.dat#159
 pass	upstream/tree-construction/tests16.dat#16
@@ -1004,7 +1004,7 @@ pass	upstream/tree-construction/tests16.dat#43
 pass	upstream/tree-construction/tests16.dat#44
 pass	upstream/tree-construction/tests16.dat#45
 pass	upstream/tree-construction/tests16.dat#46
-fail	upstream/tree-construction/tests16.dat#47
+pass	upstream/tree-construction/tests16.dat#47
 pass	upstream/tree-construction/tests16.dat#48
 pass	upstream/tree-construction/tests16.dat#49
 pass	upstream/tree-construction/tests16.dat#5
@@ -1019,7 +1019,7 @@ pass	upstream/tree-construction/tests16.dat#57
 pass	upstream/tree-construction/tests16.dat#58
 pass	upstream/tree-construction/tests16.dat#59
 pass	upstream/tree-construction/tests16.dat#6
-fail	upstream/tree-construction/tests16.dat#60
+pass	upstream/tree-construction/tests16.dat#60
 pass	upstream/tree-construction/tests16.dat#61
 pass	upstream/tree-construction/tests16.dat#62
 pass	upstream/tree-construction/tests16.dat#63
@@ -1800,7 +1800,7 @@ fail	upstream/tree-construction/webkit02.dat#46
 fail	upstream/tree-construction/webkit02.dat#47
 fail	upstream/tree-construction/webkit02.dat#48
 fail	upstream/tree-construction/webkit02.dat#49
-fail	upstream/tree-construction/webkit02.dat#5
+pass	upstream/tree-construction/webkit02.dat#5
 fail	upstream/tree-construction/webkit02.dat#6
 fail	upstream/tree-construction/webkit02.dat#7
 fail	upstream/tree-construction/webkit02.dat#8

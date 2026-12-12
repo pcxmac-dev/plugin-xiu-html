@@ -555,7 +555,9 @@ impl Tokenizer {
                         tag.self_closing = true;
                         break;
                     }
-                    self.error(ParseErrorCode::UnexpectedSolidusInTag);
+                    if self.peek(0).is_some() {
+                        self.error(ParseErrorCode::UnexpectedSolidusInTag);
+                    }
                 }
                 Some(_) => {
                     if let Some(attr) = self.attribute() {
@@ -610,10 +612,8 @@ impl Tokenizer {
                     self.bump();
                     loop {
                         match self.bump_replacing_null() {
-                            None => {
-                                self.error(ParseErrorCode::EofInTag);
-                                break;
-                            }
+                            // The enclosing tag consumes EOF and reports the unfinished tag.
+                            None => break,
                             Some(c) if c == q => {
                                 if self.peek(0).is_some_and(|c| !is_space(c) && !matches!(c, '/' | '>')) {
                                     self.error(ParseErrorCode::MissingWhitespaceBetweenAttributes);
@@ -1024,6 +1024,18 @@ mod tests {
                 end("p"),
             ]
         );
+    }
+
+    #[test]
+    fn unfinished_tags_report_a_single_eof() {
+        for input in ["<pane/", "<pane title='x", "<pane data=\""] {
+            let mut t = Tokenizer::new(input);
+            assert_eq!(t.next_token(), Token::Eof);
+            assert_eq!(
+                t.take_errors().iter().map(|e| &e.code).collect::<Vec<_>>(),
+                [&ParseErrorCode::EofInTag]
+            );
+        }
     }
 
     #[test]

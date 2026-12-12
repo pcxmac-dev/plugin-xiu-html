@@ -109,7 +109,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests12.dat | tree-errors | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | tree-errors | 7 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests15.dat | tree-errors | 9 | 5 | 0 | 64.3% |
-| upstream/tree-construction/tests16.dat | tree-errors | 186 | 5 | 6 | 94.4% |
+| upstream/tree-construction/tests16.dat | tree-errors | 190 | 1 | 6 | 96.4% |
 | upstream/tree-construction/tests17.dat | tree-errors | 10 | 3 | 0 | 76.9% |
 | upstream/tree-construction/tests18.dat | tree-errors | 24 | 12 | 0 | 66.7% |
 | upstream/tree-construction/tests19.dat | tree-errors | 89 | 14 | 0 | 86.4% |
@@ -132,7 +132,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tricky01.dat | tree-errors | 3 | 6 | 0 | 33.3% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | tree-errors | 44 | 8 | 0 | 84.6% |
-| upstream/tree-construction/webkit02.dat | tree-errors | 35 | 13 | 1 | 71.4% |
+| upstream/tree-construction/webkit02.dat | tree-errors | 36 | 12 | 1 | 73.5% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
 | upstream/tokenizer/domjs.test | tokens | 59 | 0 | 0 | 100.0% |
@@ -149,7 +149,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/unicodeCharsProblematic.test | tokens | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokens | 0 | 0 | 4 | 0.0% |
 | local/tokenizer/local.test | tokenizer-errors | 10 | 0 | 0 | 100.0% |
-| upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 22 | 2 | 0 | 91.7% |
+| upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 24 | 0 | 0 | 100.0% |
 | upstream/tokenizer/domjs.test | tokenizer-errors | 59 | 0 | 0 | 100.0% |
 | upstream/tokenizer/entities.test | tokenizer-errors | 80 | 0 | 0 | 100.0% |
 | upstream/tokenizer/escapeFlag.test | tokenizer-errors | 9 | 0 | 0 | 100.0% |
@@ -159,7 +159,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/test1.test | tokenizer-errors | 69 | 0 | 0 | 100.0% |
 | upstream/tokenizer/test2.test | tokenizer-errors | 45 | 0 | 0 | 100.0% |
 | upstream/tokenizer/test3.test | tokenizer-errors | 1786 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test4.test | tokenizer-errors | 82 | 3 | 0 | 96.5% |
+| upstream/tokenizer/test4.test | tokenizer-errors | 85 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeChars.test | tokenizer-errors | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokenizer-errors | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokenizer-errors | 0 | 0 | 4 | 0.0% |
