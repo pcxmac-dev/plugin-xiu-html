@@ -681,6 +681,10 @@ longhands! {
     /// Extra advance at word separators. Percentages resolve against the used font size.
     WordSpacing("word-spacing", word_spacing: LengthPercentage => ComputedLength,
         inherited: true, initial: ComputedLength::ZERO, parse: parse_word_spacing, compute: compute_length_percentage);
+    /// A single generated string. `normal` and `none` both suppress
+    /// `::before` and `::after`. Repeated matches share the declaration's text.
+    Content("content", content: Option<Arc<str>> => Option<Arc<str>>,
+        inherited: false, initial: None, parse: parse_content, compute: keep);
     /// Inline base direction for horizontal formatting.
     Direction("direction", direction: Direction => Direction,
         inherited: true, initial: Direction::Ltr, parse: parse_direction, compute: keep);
@@ -1199,6 +1203,14 @@ fn parse_word_spacing(input: &mut ValueParser<'_>) -> Option<LengthPercentage> {
         return Some(LengthPercentage::zero());
     }
     input.length_percentage()
+}
+
+fn parse_content(input: &mut ValueParser<'_>) -> Option<Option<Arc<str>>> {
+    match input.next_token()? {
+        Token::Ident(name) if name.eq_ignore_ascii_case("normal") || name.eq_ignore_ascii_case("none") => Some(None),
+        Token::String(text) => Some(Some(Arc::from(text.as_str()))),
+        _ => None,
+    }
 }
 
 fn parse_direction(input: &mut ValueParser<'_>) -> Option<Direction> {
@@ -2414,6 +2426,16 @@ mod tests {
             assert_eq!(parse("font", css), Err(DeclarationError::InvalidValue), "{css}");
         }
         assert!(parse_declaration("font", &parse_component_values("20 serif"), QuirksMode::Quirks).is_err());
+    }
+
+    #[test]
+    fn generated_content_accepts_one_string_or_suppression() {
+        for value in ["''", r#""the\00A0""#, "none", "NORMAL"] {
+            assert!(parse("content", value).is_ok(), "{value}");
+        }
+        for value in ["", "plain", "'a' 'b'", "attr(title)", "url(x)"] {
+            assert_eq!(parse("content", value), Err(DeclarationError::InvalidValue), "{value}");
+        }
     }
 
     #[test]

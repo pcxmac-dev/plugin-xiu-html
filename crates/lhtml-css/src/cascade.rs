@@ -42,6 +42,8 @@ pub struct StyleMap {
 #[derive(Clone, Debug)]
 struct StyledElement {
     style: Arc<ComputedValues>,
+    before: Option<Arc<ComputedValues>>,
+    after: Option<Arc<ComputedValues>>,
     substitution_bytes: usize,
 }
 
@@ -54,6 +56,16 @@ impl StyleMap {
     /// An element's computed values (`None` for a node that is not an element).
     pub fn get(&self, node: NodeId) -> Option<&Arc<ComputedValues>> {
         self.styles.get(node.index())?.as_ref().map(|s| &s.style)
+    }
+
+    /// The first generated child, if its `content` produces a string.
+    pub fn before(&self, node: NodeId) -> Option<&Arc<ComputedValues>> {
+        self.styles.get(node.index())?.as_ref()?.before.as_ref()
+    }
+
+    /// The last generated child, if its `content` produces a string.
+    pub fn after(&self, node: NodeId) -> Option<&Arc<ComputedValues>> {
+        self.styles.get(node.index())?.as_ref()?.after.as_ref()
     }
 
     /// How many elements have computed values.
@@ -191,8 +203,7 @@ impl Stylist {
             if let Some(previous) = map.styles[node.index()].take() {
                 map.substitutions.remaining += previous.substitution_bytes;
             }
-            let before = map.substitutions.remaining;
-            let style = cx.cascade(
+            let styled = cx.cascade(
                 node,
                 &parent,
                 root_font_size,
@@ -200,12 +211,9 @@ impl Stylist {
                 &mut map.substitutions,
             );
             if doc.parent(node) == Some(NodeId::DOCUMENT) {
-                root_font_size = style.font_size;
+                root_font_size = styled.style.font_size;
             }
-            map.styles[node.index()] = Some(StyledElement {
-                style: Arc::new(style),
-                substitution_bytes: before - map.substitutions.remaining,
-            });
+            map.styles[node.index()] = Some(styled);
         }
         map.selectors_truncated = cx.truncated || (root != NodeId::DOCUMENT && map.selectors_truncated);
     }
@@ -239,7 +247,7 @@ impl Cascade<'_> {
         root_font_size: f32,
         metrics: &dyn Fn(&ComputedValues) -> FontUnitMetrics,
         substitutions: &mut SubstitutionBudget,
-    ) -> ComputedValues {
+    ) -> StyledElement {
         let element = DomElement { doc: self.doc, node };
         let mut hints = Vec::new();
         self.hints.hints(self.doc, node, &mut hints);
@@ -248,9 +256,11 @@ impl Cascade<'_> {
             .attr(node, "style")
             .map(|css| parse_style_attribute(css, self.doc.quirks_mode()));
 
-        let mut applicable: Vec<Applicable<'_>> = Vec::new();
+        // One selector search and one step allowance. A selector list can
+        // match the element and either pseudo with different specificities.
+        let mut targets = [Vec::new(), Vec::new(), Vec::new()];
         'rules: for (index, (rule, origin, order)) in self.rules.iter().enumerate() {
-            let mut specificity = None;
+            let mut specificities = [None; 3];
             for selector in &rule.selectors {
                 if self.remaining == 0 {
                     self.truncated = true;
@@ -262,22 +272,29 @@ impl Cascade<'_> {
                 self.remaining -= allowance - left;
                 match found {
                     None => self.truncated = true,
-                    Some(true) if selector.pseudo_element().is_none() => {
-                        specificity = specificity.max(Some(selector.specificity));
+                    Some(true) => {
+                        let target = match selector.pseudo_element() {
+                            None => 0,
+                            Some("before") => 1,
+                            Some("after") => 2,
+                            _ => continue,
+                        };
+                        specificities[target] = specificities[target].max(Some(selector.specificity));
                     }
                     _ => {}
                 }
             }
-            let Some(specificity) = specificity else {
-                continue;
-            };
-            for (position, (declaration, importance)) in rule.block.declarations.iter().enumerate() {
-                applicable.push(Applicable {
-                    declaration,
-                    key: (rank(*origin, *importance), false, specificity, *order, index, position),
-                });
+            for (target, specificity) in targets.iter_mut().zip(specificities) {
+                let Some(specificity) = specificity else { continue };
+                for (position, (declaration, importance)) in rule.block.declarations.iter().enumerate() {
+                    target.push(Applicable {
+                        declaration,
+                        key: (rank(*origin, *importance), false, specificity, *order, index, position),
+                    });
+                }
             }
         }
+        let [mut applicable, before, after] = targets;
         for (position, declaration) in hints.iter().enumerate() {
             applicable.push(Applicable {
                 declaration,
@@ -307,6 +324,42 @@ impl Cascade<'_> {
                 });
             }
         }
+        // Hints and the style attribute belong only to the element. Its
+        // generated children inherit its computed values and share its
+        // substitution charge, including on incremental restyles.
+        let allowance = substitutions.remaining;
+        let style = Arc::new(self.compute(Some(node), parent, root_font_size, metrics, substitutions, applicable));
+        let root_font_size = if self.doc.parent(node) == Some(NodeId::DOCUMENT) {
+            style.font_size
+        } else {
+            root_font_size
+        };
+        let mut generated = |rules: Vec<Applicable<'_>>| {
+            if !rules.iter().any(|a| a.declaration.id() == Some(LonghandId::Content)) {
+                return None;
+            }
+            let child = self.compute(None, &style, root_font_size, metrics, substitutions, rules);
+            child.content.is_some().then(|| Arc::new(child))
+        };
+        let before = generated(before);
+        let after = generated(after);
+        StyledElement {
+            style,
+            before,
+            after,
+            substitution_bytes: allowance - substitutions.remaining,
+        }
+    }
+
+    fn compute(
+        &self,
+        node: Option<NodeId>,
+        parent: &ComputedValues,
+        root_font_size: f32,
+        metrics: &dyn Fn(&ComputedValues) -> FontUnitMetrics,
+        substitutions: &mut SubstitutionBudget,
+        mut applicable: Vec<Applicable<'_>>,
+    ) -> ComputedValues {
         applicable.sort_by_key(|a| a.key);
 
         // the winner of each longhand, and the custom properties this element declares, in
@@ -364,7 +417,7 @@ impl Cascade<'_> {
         style.custom = custom;
         // A namespaced xml:lang takes precedence. An explicitly empty attribute
         // makes the language unknown, even when an ancestor declared one.
-        let lang = self.doc.element(node).and_then(|e| {
+        let lang = node.and_then(|id| self.doc.element(id)).and_then(|e| {
             e.attrs
                 .iter()
                 .find(|a| a.name.ns == Some(lhtml_dom::Namespace::Xml) && a.name.local == "lang")
@@ -495,6 +548,20 @@ mod tests {
 
     fn author(css: &str) -> Arc<StyleSheet> {
         Arc::new(StyleSheet::parse(css, Origin::Author, None, QuirksMode::NoQuirks))
+    }
+
+    #[test]
+    fn generated_text_shares_its_owners_substitution_allowance_on_restyle() {
+        let (doc, ids) = page(&[("p", &[])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800., 600.));
+        stylist.add_stylesheet(author("p::before, p::after {content:var(--missing, 'value')}"));
+        let mut map = StyleMap::default();
+        let initial = map.substitutions.remaining;
+        stylist.style_subtree(&doc, NodeId::DOCUMENT, &mut map);
+        let left = map.substitutions.remaining;
+        assert!(left < initial);
+        stylist.style_subtree(&doc, ids[2], &mut map);
+        assert_eq!(map.substitutions.remaining, left);
     }
 
     #[test]

@@ -26,6 +26,81 @@ fn lay_out(html: &str) -> Laid {
     lay_out_with(html, 800.0, &NoImages)
 }
 
+fn generated_stylist(css: &str) -> Stylist {
+    let mut stylist = Stylist::new(MediaContext::screen(800., 600.));
+    stylist.add_stylesheet(std::sync::Arc::new(lhtml_css::StyleSheet::parse(
+        css,
+        lhtml_css::Origin::Author,
+        None,
+        lhtml_dom::QuirksMode::NoQuirks,
+    )));
+    stylist
+}
+
+#[test]
+fn generated_text_cascades_before_and_after_without_changing_the_dom() {
+    let doc = lhtml_parse::parse_document(
+        b"<!doctype html><body style='margin:0;font-size:10px'><div id=host style='width:30px'>x y</div>",
+        "text/html",
+        Url::parse("file:///t.html").unwrap(),
+    );
+    let host = doc
+        .descendants(NodeId::DOCUMENT)
+        .find(|&n| doc.attr(n, "id") == Some("host"))
+        .unwrap();
+    let stylist = generated_stylist(
+        r#"
+        div::before, div::after { display:inline-block; content:"zz" }
+        #host:before { content:"A\00A0"; margin-left:-2em }
+        div::before { content:"overridden" }
+        div::after { margin-right:-2em }
+        .off::before, .off::after { content:none !important }
+    "#,
+    );
+    let mut styles = stylist.style_document(&doc);
+    let mut tree = build_box_tree(&doc, &styles, &NoImages);
+    let viewport = Viewport {
+        width: 800.,
+        height: 600.,
+    };
+    let mut text = FixedTextSystem::new();
+    let laid = Laid {
+        doc,
+        tree: layout(&tree, viewport, &mut text),
+    };
+    let atoms: Vec<_> = boxes(&laid)
+        .into_iter()
+        .filter(|b| b.1 == FragmentKind::InlineBlock)
+        .map(|b| b.2)
+        .collect();
+    assert_eq!(atoms, [Rect::new(-20., 0., 20., 10.), Rect::new(30., 0., 20., 10.)]);
+    assert_eq!(by_id(&laid, "host").height, 10.);
+    let mut doc = laid.doc;
+    assert_eq!(doc.children(host).count(), 1);
+    doc.set_attribute(host, "class", "off");
+    stylist.style_subtree(&doc, host, &mut styles);
+    assert!(tree.rebuild_contents(&doc, &styles, &NoImages, host));
+    let rebuilt = build_box_tree(&doc, &stylist.style_document(&doc), &NoImages);
+    assert_eq!(
+        layout(&tree, viewport, &mut text),
+        layout(&rebuilt, viewport, &mut text)
+    );
+    assert_eq!(tree.len(), 4);
+}
+
+#[test]
+fn generated_text_is_charged_before_whitespace_collapses() {
+    let html = format!(
+        "<!doctype html><body>{}",
+        "<span></span>".repeat(MAX_LAYOUT_TEXT_BYTES / 1024 + 1)
+    );
+    let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
+    let stylist = generated_stylist(&format!("span::before {{content:'{}'}}", " ".repeat(1024)));
+    let tree = build_box_tree(&doc, &stylist.style_document(&doc), &NoImages);
+    assert!(tree.truncated);
+    assert!(tree.len() <= MAX_FRAGMENTS);
+}
+
 /// Count the retained tree independently of layout's allowance.
 fn fragment_count(tree: &FragmentTree) -> usize {
     fn count(children: &[Fragment]) -> usize {

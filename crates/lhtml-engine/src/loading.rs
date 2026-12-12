@@ -65,7 +65,7 @@ struct SheetSlot {
 
 enum Target {
     Sheet(SheetSlot),
-    Image(NodeId),
+    Image(NodeId, Option<ImageFormat>),
     /// This binding is filled at discovery and never kept as a pending target.
     StyleImage(Arc<std::sync::OnceLock<usize>>),
 }
@@ -193,7 +193,17 @@ impl<'p> Loading<'p> {
                 } else if doc.is_html_element(node, "img") {
                     (
                         doc.attr(node, "src").filter(|s| !s.trim().is_empty()),
-                        Target::Image(node),
+                        Target::Image(node, None),
+                    )
+                } else if doc.is_html_element(node, "object")
+                    && let Some(format) = doc.attr(node, "type").and_then(ImageFormat::from_media_type)
+                    && format != ImageFormat::Svg
+                {
+                    // Raster images only. Never instantiate an embedded
+                    // document or a plug-in, and retain fallback on failure.
+                    (
+                        doc.attr(node, "data").filter(|s| !s.trim().is_empty()),
+                        Target::Image(node, Some(format)),
                     )
                 } else {
                     continue;
@@ -278,7 +288,7 @@ impl<'p> Loading<'p> {
                 self.sheet_count += 1;
                 Destination::Style
             }
-            Target::Image(_) => {
+            Target::Image(..) => {
                 if self.image_urls.len() >= MAX_IMAGES && !self.image_urls.contains(&url) {
                     self.missing(url.as_str(), "too many images");
                     return;
@@ -583,8 +593,10 @@ impl<'p> Loading<'p> {
                 slot.ancestors.push(initiator.clone());
                 self.add_sheet(slot, sheet.clone(), &initiator);
             }
-            (Target::Image(node), Ok(Asset::Image(info))) => {
-                self.session.as_mut().unwrap().images.0.insert(node, info.clone());
+            (Target::Image(node, expected), Ok(Asset::Image(info))) => {
+                if expected.is_none() || expected == info.media_type.as_deref().and_then(ImageFormat::from_media_type) {
+                    self.session.as_mut().unwrap().images.0.insert(node, info.clone());
+                }
             }
             (Target::StyleImage(binding), Ok(Asset::Image(info))) => {
                 self.session.as_mut().unwrap().backgrounds[*binding.get().unwrap()] = Some(info.clone());

@@ -63,7 +63,7 @@ pub use lhtml_resource as resource;
 pub const MAX_STYLE_SHEETS: usize = 256;
 /// How deep `@import`s nest.
 pub const MAX_IMPORT_DEPTH: usize = 8;
-/// The most images one document's `img` elements load.
+/// The most distinct images one document's `img` and image `object` elements load.
 pub const MAX_IMAGES: usize = 1024;
 /// Style-sheet images have their own budget so they cannot spend the `img`s'.
 pub const MAX_STYLE_IMAGES: usize = 256;
@@ -232,7 +232,7 @@ struct SheetEntry {
     media: Option<Arc<[ComponentValue]>>,
 }
 
-/// The images a document's `img` elements show.
+/// The images a document's `img` and image `object` elements show.
 #[derive(Clone, Debug, Default)]
 struct Images(HashMap<NodeId, ImageInfo>);
 
@@ -759,6 +759,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn image_objects_replace_fallback_only_after_a_matching_image_reply() {
+        let input = DocumentInput::html(
+            "<!doctype html><object type='image/gif' data='a.gif'>replaced</object>\
+             <object type='image/png' data='a.gif'>wrong format</object>\
+             <object type='text/html' data='page'>document fallback</object>",
+            url("index.html"),
+        );
+        let mut engine = Engine::with_fixed_font();
+        let mut load = engine.begin(&input, Viewport::new(800., 100.)).unwrap();
+        let requests = load.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].destination, Destination::Image);
+        assert!(load.supply_request(&requests[0], site().fetch(&requests[0])));
+        let Step::Done(session) = load.step(&mut engine) else {
+            panic!("unexpected request")
+        };
+        let boxes = session.box_tree().dump(session.document());
+        assert_eq!(boxes.matches("Replaced <object>").count(), 1, "{boxes}");
+        assert!(boxes.contains("wrong format"));
+        assert!(boxes.contains("document fallback"));
+        assert!(!boxes.contains("replaced"));
     }
 
     #[test]

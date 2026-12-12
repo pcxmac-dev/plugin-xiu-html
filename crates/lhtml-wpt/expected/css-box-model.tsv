@@ -512,8 +512,8 @@ pass	/css/CSS2/box/ltr-ib.xht	-
 pass	/css/CSS2/box/ltr-span-only-ib.xht	-
 pass	/css/CSS2/box/ltr-span-only.xht	-
 pass	/css/CSS2/box/negative-margin-end-inline-block-no-wrap.html	-
-fail	/css/CSS2/box/negative-margin-inline-001.html	fail:==/css/CSS2/box/negative-margin-inline-001-ref.html
-fail	/css/CSS2/box/negative-margin-inline-002.html	fail:==/css/CSS2/box/negative-margin-inline-002-ref.html
+pass	/css/CSS2/box/negative-margin-inline-001.html	-
+pass	/css/CSS2/box/negative-margin-inline-002.html	-
 pass	/css/CSS2/box/negative-margin-inline-003.html	-
 pass	/css/CSS2/box/negative-margin-inline-004.html	-
 fail	/css/CSS2/box/negative-margin-inline-005.html	fail:==/css/CSS2/box/negative-margin-inline-005-ref.html
@@ -550,7 +550,7 @@ pass	/css/CSS2/margin-padding-clear/margin-backgrounds-002.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-backgrounds-003.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-border-padding-001.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-border-padding-002.xht	-
-fail	/css/CSS2/margin-padding-clear/margin-border-padding-003.xht	fail:==/css/CSS2/margin-padding-clear/margin-border-padding-001-ref.xht
+pass	/css/CSS2/margin-padding-clear/margin-border-padding-003.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-bottom-004.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-bottom-005.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-bottom-006.xht	-

@@ -67,7 +67,7 @@ pub enum BoxKind {
     /// An inline-level block container (`inline-block`; `inline-table`, `inline-flex` and
     /// `inline-grid` for now).
     InlineBlock,
-    /// A replaced element (`img`), and what it shows.
+    /// A replaced element (`img` or an image `object`), and what it shows.
     Replaced(Option<ImageInfo>),
     /// Text, its white space processed.
     Text(String),
@@ -131,7 +131,13 @@ impl BoxTree {
         let Some(style) = styles.get(node).cloned() else {
             return false;
         };
-        let Some(index) = self.boxes.iter().position(|b| b.node == Some(node)) else {
+        // Generated text uses the originating element for its fragment
+        // budget. Only the element's own box can own the rebuilt subtree.
+        let Some(index) = self
+            .boxes
+            .iter()
+            .position(|b| b.node == Some(node) && !matches!(b.kind, BoxKind::Text(_) | BoxKind::LineBreak))
+        else {
             return false;
         };
         let owner = &self.boxes[index];
@@ -360,20 +366,69 @@ impl Builder<'_> {
     fn children_of(&mut self, element: NodeId, style: &Arc<ComputedValues>) -> Vec<BoxId> {
         let mut out = Vec::new();
         self.depth += 1;
+        let mut generated_left = MAX_FRAGMENTS_PER_NODE;
+        if let Some(before) = self.styles.before(element).cloned() {
+            self.generated(element, before, &mut generated_left, &mut out);
+        }
         for child in self.doc.children(element) {
             if self.room() == 0 {
                 self.truncated = true;
                 break;
             }
             match self.doc.data(child) {
-                NodeData::Text(text) => self.text(child, text, style, &mut out),
+                NodeData::Text(text) => self.text(child, text, style, &mut out, MAX_FRAGMENTS_PER_NODE),
                 NodeData::Element(_) if self.depth >= MAX_BOX_DEPTH => self.flattened(child, &mut out),
                 NodeData::Element(_) => self.element(child, &mut out),
                 _ => {}
             }
         }
+        if let Some(after) = self.styles.after(element).cloned() {
+            self.generated(element, after, &mut generated_left, &mut out);
+        }
         self.depth -= 1;
         out
+    }
+
+    /// CSS 2.2 §12.1. A generated inline is a child in the box tree only.
+    /// Keep static text in the ordinary whitespace, shaping and layout paths.
+    fn generated(&mut self, owner: NodeId, style: Arc<ComputedValues>, pieces_left: &mut usize, out: &mut Vec<BoxId>) {
+        let Some(text) = style.content.as_deref() else { return };
+        if style.position != Position::Static || style.float != Float::None {
+            return;
+        }
+        let kind = match style.display {
+            Display::Inline => BoxKind::Inline,
+            Display::InlineBlock => BoxKind::InlineBlock,
+            _ => return,
+        };
+        if self.depth >= MAX_BOX_DEPTH || self.room() == 0 || *pieces_left == 0 {
+            self.truncated = true;
+            return;
+        }
+        let atomic = kind == BoxKind::InlineBlock;
+        if atomic {
+            self.after_space = true;
+        }
+        // Reserve the wrapper while building its children. Charge repeated
+        // matches even for source bytes that collapse to no visible text.
+        self.depth += 1;
+        *pieces_left -= 1;
+        let remaining = self.text_left.saturating_sub(text.len());
+        let mut children = Vec::new();
+        self.text(owner, text, &style, &mut children, *pieces_left);
+        self.text_left = remaining;
+        *pieces_left -= children.len();
+        self.depth -= 1;
+        if atomic {
+            self.after_space = false;
+        }
+        out.push(self.push(LayoutBox {
+            kind,
+            node: None,
+            style,
+            block_level: false,
+            children,
+        }));
     }
 
     /// Past [`MAX_BOX_DEPTH`]: an element's subtree in tree order, with a stack rather than
@@ -391,7 +446,7 @@ impl Builder<'_> {
                     let Some(style) = self.doc.parent(node).and_then(|p| self.styles.get(p)).cloned() else {
                         continue;
                     };
-                    self.text(node, text, &style, out);
+                    self.text(node, text, &style, out, MAX_FRAGMENTS_PER_NODE);
                 }
                 NodeData::Element(_) => {
                     let Some(style) = self.styles.get(node).cloned() else {
@@ -403,11 +458,11 @@ impl Builder<'_> {
                     let kind = if self.doc.is_html_element(node, "br") {
                         self.after_space = true;
                         BoxKind::LineBreak
-                    } else if self.doc.is_html_element(node, "img") {
+                    } else if let Some(image) = self.replacement(node) {
                         if style.float == Float::None && !style.position.is_absolute() {
                             self.after_space = false;
                         }
-                        BoxKind::Replaced(self.images.image(node))
+                        image
                     } else {
                         let start = stack.len();
                         stack.extend(self.doc.children(node));
@@ -430,7 +485,7 @@ impl Builder<'_> {
         }
     }
 
-    fn text(&mut self, node: NodeId, text: &str, style: &Arc<ComputedValues>, out: &mut Vec<BoxId>) {
+    fn text(&mut self, node: NodeId, text: &str, style: &Arc<ComputedValues>, out: &mut Vec<BoxId>, limit: usize) {
         let mut end = text.len().min(self.text_left);
         if end < text.len() {
             self.truncated = true;
@@ -438,7 +493,7 @@ impl Builder<'_> {
                 end -= 1;
             }
         }
-        let limit = self.room().min(MAX_FRAGMENTS_PER_NODE);
+        let limit = self.room().min(limit);
         for piece in process_white_space(
             &text[..end],
             style.white_space,
@@ -460,6 +515,16 @@ impl Builder<'_> {
                 block_level: false,
                 children: Vec::new(),
             }));
+        }
+    }
+
+    fn replacement(&self, node: NodeId) -> Option<BoxKind> {
+        if self.doc.is_html_element(node, "img") {
+            Some(BoxKind::Replaced(self.images.image(node)))
+        } else if self.doc.is_html_element(node, "object") {
+            self.images.image(node).map(|image| BoxKind::Replaced(Some(image)))
+        } else {
+            None
         }
     }
 
@@ -490,11 +555,10 @@ impl Builder<'_> {
             }));
             return;
         }
-        if self.doc.is_html_element(node, "img") {
-            let image = self.images.image(node);
+        if let Some(kind) = self.replacement(node) {
             self.after_space = if out_of_flow { before } else { !inline_level };
             out.push(self.push(LayoutBox {
-                kind: BoxKind::Replaced(image),
+                kind,
                 node: Some(node),
                 style,
                 block_level: !inline_level,
