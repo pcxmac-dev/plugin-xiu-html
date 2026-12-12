@@ -376,14 +376,11 @@ impl Tokenizer {
                 self.state = TokenizerState::Data;
                 break;
             }
-            self.bump();
-            match c {
-                '&' if character_references => self.character_reference(false, &mut text),
-                '\0' => {
-                    self.error(ParseErrorCode::UnexpectedNullCharacter);
-                    text.push('\u{fffd}');
-                }
-                c => text.push(c),
+            if c == '&' && character_references {
+                self.bump();
+                self.character_reference(false, &mut text);
+            } else {
+                text.push(self.bump_replacing_null().expect("peeked text character"));
             }
         }
         if !text.is_empty() {
@@ -505,7 +502,7 @@ impl Tokenizer {
                     }
                     Some(_) => {
                         self.error(ParseErrorCode::InvalidFirstCharacterOfTagName);
-                        Markup::Token(self.bogus_comment())
+                        Markup::Token(self.bogus_comment(""))
                     }
                 }
             }
@@ -514,9 +511,9 @@ impl Tokenizer {
                 Markup::Token(self.tag(false))
             }
             Some('?') => {
-                self.error(ParseErrorCode::UnexpectedQuestionMarkInsteadOfTagName);
                 self.bump();
-                Markup::Token(self.bogus_comment())
+                self.error(ParseErrorCode::UnexpectedQuestionMarkInsteadOfTagName);
+                Markup::Token(self.bogus_comment(""))
             }
             None => {
                 self.bump();
@@ -548,14 +545,10 @@ impl Tokenizer {
                     self.error(ParseErrorCode::EofInTag);
                     return Token::Eof;
                 }
-                Some('>') => {
-                    self.bump();
-                    break;
-                }
+                Some('>') => break,
                 Some('/') => {
                     self.bump();
                     if self.peek(0) == Some('>') {
-                        self.bump();
                         tag.self_closing = true;
                         break;
                     }
@@ -574,10 +567,9 @@ impl Tokenizer {
             if tag.self_closing {
                 self.error(ParseErrorCode::EndTagWithTrailingSolidus);
             }
-            Token::EndTag(tag)
-        } else {
-            Token::StartTag(tag)
         }
+        self.bump(); // The '>' that triggered tag emission.
+        if end { Token::EndTag(tag) } else { Token::StartTag(tag) }
     }
 
     /// One attribute: its name, then `=` and a quoted or unquoted value if there is one.
@@ -592,10 +584,10 @@ impl Tokenizer {
             if is_space(c) || c == '/' || c == '>' || c == '=' {
                 break;
             }
-            let c = self.bump_replacing_null().expect("peeked attribute name character");
             if matches!(c, '"' | '\'' | '<') {
                 self.error(ParseErrorCode::UnexpectedCharacterInAttributeName);
             }
+            let c = self.bump_replacing_null().expect("peeked attribute name character");
             name.push(c.to_ascii_lowercase());
         }
         // The attribute name state checks for a duplicate upon leaving the state.
@@ -633,15 +625,14 @@ impl Tokenizer {
                         if is_space(c) || c == '>' {
                             break;
                         }
-                        let c = self.bump_replacing_null().expect("peeked attribute value character");
-                        match c {
-                            '&' => self.character_reference(true, &mut value),
-                            c => {
-                                if matches!(c, '"' | '\'' | '<' | '=' | '`') {
-                                    self.error(ParseErrorCode::UnexpectedCharacterInUnquotedAttributeValue);
-                                }
-                                value.push(c);
+                        if c == '&' {
+                            self.bump();
+                            self.character_reference(true, &mut value);
+                        } else {
+                            if matches!(c, '"' | '\'' | '<' | '=' | '`') {
+                                self.error(ParseErrorCode::UnexpectedCharacterInUnquotedAttributeValue);
                             }
+                            value.push(self.bump_replacing_null().expect("peeked attribute value character"));
                         }
                     }
                 }
@@ -663,15 +654,17 @@ impl Tokenizer {
             return Some(self.doctype());
         }
         if self.lookahead("[CDATA[") {
+            self.bump_n("[CDATA".len());
             if self.cdata_allowed {
-                self.bump_n("[CDATA[".len());
+                self.bump();
                 return self.cdata_section();
             }
             self.error(ParseErrorCode::CdataInHtmlContent);
-        } else {
-            self.error(ParseErrorCode::IncorrectlyOpenedComment);
+            self.bump();
+            return Some(self.bogus_comment("[CDATA["));
         }
-        Some(self.bogus_comment())
+        self.error(ParseErrorCode::IncorrectlyOpenedComment);
+        Some(self.bogus_comment(""))
     }
 
     /// A CDATA section's contents, up to `]]>`, as text (U+0000 included, as the standard
@@ -696,9 +689,12 @@ impl Tokenizer {
     }
 
     fn comment(&mut self) -> Token {
-        if self.peek(0) == Some('>') || self.lookahead("->") {
+        if self.lookahead("->") {
+            self.bump();
+        }
+        if self.peek(0) == Some('>') {
             self.error(ParseErrorCode::AbruptClosingOfEmptyComment);
-            self.bump_n(if self.peek(0) == Some('>') { 1 } else { 2 });
+            self.bump();
             return Token::Comment(String::new());
         }
         use TokenizerState::{Comment, CommentEnd, CommentEndBang, CommentEndDash};
@@ -749,8 +745,8 @@ impl Tokenizer {
         Token::Comment(text)
     }
 
-    fn bogus_comment(&mut self) -> Token {
-        let mut text = String::new();
+    fn bogus_comment(&mut self, prefix: &str) -> Token {
+        let mut text = String::from(prefix);
         while let Some(c) = self.bump_replacing_null() {
             match c {
                 '>' => break,
@@ -1043,6 +1039,51 @@ mod tests {
             assert_eq!(
                 t.take_errors().iter().map(|e| &e.code).collect::<Vec<_>>(),
                 [&ParseErrorCode::EofInTag]
+            );
+        }
+    }
+
+    #[test]
+    fn state_errors_identify_the_current_input_character() {
+        use ParseErrorCode::*;
+        for (input, expected) in [
+            ("<?x>", vec![(UnexpectedQuestionMarkInsteadOfTagName, 2)]),
+            ("<!--->", vec![(AbruptClosingOfEmptyComment, 6)]),
+            ("<![CDATA[x]]>", vec![(CdataInHtmlContent, 9)]),
+            (
+                "</x 'a=q` />",
+                vec![
+                    (UnexpectedCharacterInAttributeName, 5),
+                    (UnexpectedCharacterInUnquotedAttributeValue, 9),
+                    (EndTagWithAttributes, 12),
+                    (EndTagWithTrailingSolidus, 12),
+                ],
+            ),
+        ] {
+            let mut tokenizer = Tokenizer::new(&format!("first\n{input}"));
+            while tokenizer.next_token() != Token::Eof {}
+            let actual: Vec<_> = tokenizer
+                .take_errors()
+                .into_iter()
+                .map(|e| (e.code, e.position))
+                .collect();
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(code, column)| (code, SourcePosition { line: 2, column }))
+                .collect();
+            assert_eq!(actual, expected, "{input}");
+        }
+
+        for state in [TokenizerState::RcData, TokenizerState::RawText] {
+            let mut tokenizer = Tokenizer::new("first\n\u{1f642}\0");
+            tokenizer.set_state(state);
+            assert_eq!(
+                tokenizer.next_token(),
+                Token::Characters("first\n\u{1f642}\u{fffd}".into())
+            );
+            assert_eq!(
+                tokenizer.take_errors()[0].position,
+                SourcePosition { line: 2, column: 2 }
             );
         }
     }
