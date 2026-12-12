@@ -4,6 +4,7 @@ use lhtml_parse::input::preprocess;
 use lhtml_parse::tokenizer::{Token, Tokenizer, TokenizerState};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 struct Suite {
@@ -144,7 +145,31 @@ fn tokenize(input: &str, initial: TokenizerState, last: Option<&str>) -> (Vec<Va
             Token::Eof => break,
         });
     }
-    (normalize(tokens), tokenizer.take_errors())
+    let mut errors = tokenizer.take_errors();
+    use_fixture_columns(input, &mut errors);
+    (normalize(tokens), errors)
+}
+
+// The parser indexes Unicode scalar values. html5lib-tests indexes UTF-16 code
+// units (see corpus commit 457a78a). An astral character adds one unit only
+// to positions strictly after it on the same preprocessed line.
+fn use_fixture_columns(input: &str, errors: &mut [ParseError]) {
+    if errors.is_empty() {
+        return;
+    }
+    let mut astral_columns = BTreeMap::<u32, Vec<u32>>::new();
+    for (line, text) in input.split('\n').enumerate() {
+        for (col, c) in text.chars().enumerate() {
+            if c.len_utf16() == 2 {
+                astral_columns.entry(line as u32 + 1).or_default().push(col as u32 + 1);
+            }
+        }
+    }
+    for error in errors {
+        if let Some(columns) = astral_columns.get(&error.position.line) {
+            error.position.column += columns.partition_point(|&col| col < error.position.column) as u32;
+        }
+    }
 }
 
 fn compare_errors(expected: &[ExpectedError], actual: &[ParseError], legacy_markers: usize) -> Outcome {
@@ -285,6 +310,22 @@ mod tests {
         assert!(matches!(cases[0].output, Outcome::Pass));
         assert!(matches!(cases[0].errors, Outcome::Pass));
         assert_eq!(unescape(r"\u_ZYX\path").unwrap(), r"\u_ZYX\path");
+    }
+
+    #[test]
+    fn fixture_error_columns_count_utf16_units_on_each_preprocessed_line() {
+        let source = json!({"tests":[{
+            "initialStates":["CDATA section state"],
+            "input":"\u{1fffe}\r\n\u{1f680}\u{1fffe}",
+            "output":[["Character","\u{1fffe}\n\u{1f680}\u{1fffe}"]],
+            "errors":[
+                {"code":"noncharacter-in-input-stream","line":1,"col":1},
+                {"code":"noncharacter-in-input-stream","line":2,"col":3},
+                {"code":"eof-in-cdata","line":2,"col":5}
+            ]
+        }]});
+        let cases = run(&source.to_string()).unwrap();
+        assert_eq!(cases[0].errors, Outcome::Pass);
     }
 
     #[test]
