@@ -880,6 +880,12 @@ impl TreeBuilder {
                     system_id: doctype.system_id.as_deref(),
                     force_quirks: doctype.force_quirks,
                 };
+                if info.name != Some("html")
+                    || info.public_id.is_some()
+                    || info.system_id.is_some_and(|id| id != "about:legacy-compat")
+                {
+                    self.error("nonconforming DOCTYPE");
+                }
                 let mode = quirks_mode_for_doctype(&info, self.options.iframe_srcdoc);
                 if !self.fits(1, 0) {
                     return Step::Done;

@@ -77,7 +77,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/adoption02.dat | tree-errors | 2 | 1 | 0 | 66.7% |
 | upstream/tree-construction/blocks.dat | tree-errors | 48 | 0 | 0 | 100.0% |
 | upstream/tree-construction/comments01.dat | tree-errors | 16 | 0 | 0 | 100.0% |
-| upstream/tree-construction/doctype01.dat | tree-errors | 3 | 34 | 0 | 8.1% |
+| upstream/tree-construction/doctype01.dat | tree-errors | 37 | 0 | 0 | 100.0% |
 | upstream/tree-construction/domjs-unsafe.dat | tree-errors | 48 | 1 | 0 | 98.0% |
 | upstream/tree-construction/entities01.dat | tree-errors | 75 | 0 | 0 | 100.0% |
 | upstream/tree-construction/entities02.dat | tree-errors | 26 | 0 | 0 | 100.0% |
@@ -93,7 +93,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
 | upstream/tree-construction/pending-spec-changes.dat | tree-errors | 1 | 2 | 0 | 33.3% |
 | upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 25 | 8 | 0 | 75.8% |
-| upstream/tree-construction/quirks01.dat | tree-errors | 0 | 4 | 0 | 0.0% |
+| upstream/tree-construction/quirks01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scripted/adoption01.dat | tree-errors | 0 | 0 | 1 | 0.0% |
@@ -113,7 +113,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests17.dat | tree-errors | 10 | 3 | 0 | 76.9% |
 | upstream/tree-construction/tests18.dat | tree-errors | 24 | 12 | 0 | 66.7% |
 | upstream/tree-construction/tests19.dat | tree-errors | 89 | 14 | 0 | 86.4% |
-| upstream/tree-construction/tests2.dat | tree-errors | 56 | 7 | 0 | 88.9% |
+| upstream/tree-construction/tests2.dat | tree-errors | 57 | 6 | 0 | 90.5% |
 | upstream/tree-construction/tests20.dat | tree-errors | 62 | 2 | 0 | 96.9% |
 | upstream/tree-construction/tests21.dat | tree-errors | 22 | 1 | 0 | 95.7% |
 | upstream/tree-construction/tests22.dat | tree-errors | 5 | 0 | 0 | 100.0% |
@@ -124,7 +124,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests3.dat | tree-errors | 22 | 2 | 0 | 91.7% |
 | upstream/tree-construction/tests4.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests5.dat | tree-errors | 16 | 0 | 1 | 94.1% |
-| upstream/tree-construction/tests6.dat | tree-errors | 40 | 12 | 0 | 76.9% |
+| upstream/tree-construction/tests6.dat | tree-errors | 42 | 10 | 0 | 80.8% |
 | upstream/tree-construction/tests7.dat | tree-errors | 31 | 3 | 0 | 91.2% |
 | upstream/tree-construction/tests8.dat | tree-errors | 9 | 1 | 0 | 90.0% |
 | upstream/tree-construction/tests9.dat | tree-errors | 19 | 8 | 0 | 70.4% |

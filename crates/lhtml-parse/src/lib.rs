@@ -445,6 +445,20 @@ mod tests {
     }
 
     #[test]
+    fn initial_doctype_validates_the_identifiers_independently_of_quirks() {
+        for (doctype, errors) in [
+            ("<!DOCTYPE html>", 0),
+            ("<!DOCTYPE html SYSTEM 'about:legacy-compat'>", 0),
+            ("<!DOCTYPE html SYSTEM 'about:LEGACY-COMPAT'>", 1),
+            ("<!DOCTYPE html PUBLIC ''>", 1),
+            ("<!DOCTYPE root>", 1),
+        ] {
+            let parsed = parse_str(doctype, url(), &ParseOptions::default());
+            assert_eq!(parsed.errors.len(), errors, "{doctype}");
+        }
+    }
+
+    #[test]
     fn errors_are_collected_not_thrown() {
         let parsed = parse(b"<p>a</q>b", "text/html", url(), &ParseOptions::default());
         let body = parsed.document.body().unwrap();
