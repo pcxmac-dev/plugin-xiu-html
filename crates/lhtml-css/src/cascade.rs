@@ -11,10 +11,10 @@ use lhtml_dom::{Document, NodeId, QuirksMode};
 use crate::hints::{HtmlPresentationalHints, PresentationalHints};
 use crate::media::MediaContext;
 use crate::properties::{
-    ComputeContext, ComputedValues, LonghandId, MEDIUM_FONT_SIZE, PropertyDeclaration, resolve_with_variables,
-    substitute_variables,
+    ComputeContext, ComputedValues, CssWideKeyword, LonghandId, MEDIUM_FONT_SIZE, PropertyDeclaration,
+    SubstitutionBudget,
 };
-use crate::selectors::{DomElement, MatchingContext, Specificity, matches};
+use crate::selectors::{DomElement, MAX_CASCADE_STEPS, MAX_SELECTOR_STEPS, MatchingContext, Specificity, search};
 use crate::stylesheet::{Importance, Origin, StyleRule, StyleSheet, parse_style_attribute};
 use crate::ua::{quirks_stylesheet, ua_stylesheet};
 use crate::values::{FontUnitMetrics, LengthContext};
@@ -34,13 +34,26 @@ fn rank(origin: Origin, importance: Importance) -> u8 {
 /// The computed values of every element of a document, by node.
 #[derive(Clone, Debug, Default)]
 pub struct StyleMap {
-    styles: Vec<Option<Arc<ComputedValues>>>,
+    styles: Vec<Option<StyledElement>>,
+    substitutions: SubstitutionBudget,
+    selectors_truncated: bool,
+}
+
+#[derive(Clone, Debug)]
+struct StyledElement {
+    style: Arc<ComputedValues>,
+    substitution_bytes: usize,
 }
 
 impl StyleMap {
+    /// A selector search ran out of work since the last full restyle.
+    pub fn selectors_truncated(&self) -> bool {
+        self.selectors_truncated
+    }
+
     /// An element's computed values (`None` for a node that is not an element).
     pub fn get(&self, node: NodeId) -> Option<&Arc<ComputedValues>> {
-        self.styles.get(node.index()).and_then(Option::as_ref)
+        self.styles.get(node.index())?.as_ref().map(|s| &s.style)
     }
 
     /// How many elements have computed values.
@@ -57,6 +70,7 @@ impl StyleMap {
 /// one, and any the caller adds), the user's and the author's sheets, the presentational
 /// hints, and the media.
 pub struct Stylist {
+    selector_steps: usize,
     user_agent: Vec<Arc<StyleSheet>>,
     user: Vec<Arc<StyleSheet>>,
     author: Vec<Arc<StyleSheet>>,
@@ -68,6 +82,7 @@ impl Stylist {
     /// A stylist with the UA style sheet and the HTML standard's presentational hints.
     pub fn new(media: MediaContext) -> Stylist {
         Stylist {
+            selector_steps: MAX_CASCADE_STEPS,
             user_agent: Vec::new(),
             user: Vec::new(),
             author: Vec::new(),
@@ -146,13 +161,15 @@ impl Stylist {
             let sheet_order = u32::try_from(if i >= hints_position { i + 1 } else { i }).unwrap_or(u32::MAX);
             rules.extend(effective.into_iter().map(|r| (r, *origin, sheet_order)));
         }
-        let cx = Cascade {
+        let mut cx = Cascade {
             doc,
             rules,
             hints: self.hints.as_ref(),
             hints_order: u32::try_from(hints_position).unwrap_or(u32::MAX),
             media: self.media,
             matching: MatchingContext { quirks_mode },
+            remaining: self.selector_steps,
+            truncated: false,
         };
         map.styles.resize(doc.len(), None);
         let initial = Arc::new(ComputedValues::initial());
@@ -169,12 +186,28 @@ impl Stylist {
                 .parent(node)
                 .and_then(|p| map.get(p).cloned())
                 .unwrap_or_else(|| initial.clone());
-            let style = cx.cascade(node, &parent, root_font_size, &|s| metrics.borrow_mut()(s));
+            // A branch update may reuse its own allowance. Other branches
+            // still hold their values and keep their charges.
+            if let Some(previous) = map.styles[node.index()].take() {
+                map.substitutions.remaining += previous.substitution_bytes;
+            }
+            let before = map.substitutions.remaining;
+            let style = cx.cascade(
+                node,
+                &parent,
+                root_font_size,
+                &|s| metrics.borrow_mut()(s),
+                &mut map.substitutions,
+            );
             if doc.parent(node) == Some(NodeId::DOCUMENT) {
                 root_font_size = style.font_size;
             }
-            map.styles[node.index()] = Some(Arc::new(style));
+            map.styles[node.index()] = Some(StyledElement {
+                style: Arc::new(style),
+                substitution_bytes: before - map.substitutions.remaining,
+            });
         }
+        map.selectors_truncated = cx.truncated || (root != NodeId::DOCUMENT && map.selectors_truncated);
     }
 }
 
@@ -186,6 +219,8 @@ struct Cascade<'a> {
     hints_order: u32,
     media: MediaContext,
     matching: MatchingContext,
+    remaining: usize,
+    truncated: bool,
 }
 
 /// A declaration that applies to the element, with what it ranks by: origin and
@@ -198,11 +233,12 @@ struct Applicable<'d> {
 
 impl Cascade<'_> {
     fn cascade(
-        &self,
+        &mut self,
         node: NodeId,
         parent: &ComputedValues,
         root_font_size: f32,
         metrics: &dyn Fn(&ComputedValues) -> FontUnitMetrics,
+        substitutions: &mut SubstitutionBudget,
     ) -> ComputedValues {
         let element = DomElement { doc: self.doc, node };
         let mut hints = Vec::new();
@@ -213,13 +249,25 @@ impl Cascade<'_> {
             .map(|css| parse_style_attribute(css, self.doc.quirks_mode()));
 
         let mut applicable: Vec<Applicable<'_>> = Vec::new();
-        for (index, (rule, origin, order)) in self.rules.iter().enumerate() {
-            let specificity = rule
-                .selectors
-                .iter()
-                .filter(|s| s.pseudo_element().is_none() && matches(s, element, &self.matching))
-                .map(|s| s.specificity)
-                .max();
+        'rules: for (index, (rule, origin, order)) in self.rules.iter().enumerate() {
+            let mut specificity = None;
+            for selector in &rule.selectors {
+                if self.remaining == 0 {
+                    self.truncated = true;
+                    break 'rules;
+                }
+                let allowance = self.remaining.min(MAX_SELECTOR_STEPS);
+                let mut left = allowance;
+                let found = search(selector, element, &self.matching, &mut left);
+                self.remaining -= allowance - left;
+                match found {
+                    None => self.truncated = true,
+                    Some(true) if selector.pseudo_element().is_none() => {
+                        specificity = specificity.max(Some(selector.specificity));
+                    }
+                    _ => {}
+                }
+            }
             let Some(specificity) = specificity else {
                 continue;
             };
@@ -264,10 +312,12 @@ impl Cascade<'_> {
         // the winner of each longhand, and the custom properties this element declares, in
         // cascade order
         let mut winners: Vec<Option<&PropertyDeclaration>> = vec![None; LonghandId::ALL.len()];
-        let mut declared: Vec<(&String, &Arc<Vec<crate::syntax::ComponentValue>>)> = Vec::new();
+        let mut declared = BTreeMap::new();
         for a in &applicable {
             match a.declaration {
-                PropertyDeclaration::Custom(name, value) => declared.push((name, value)),
+                PropertyDeclaration::Custom(name, value) => {
+                    declared.insert(name, value);
+                }
                 declaration => {
                     if let Some(id) = declaration.id() {
                         winners[id.index()] = Some(declaration);
@@ -279,26 +329,27 @@ impl Cascade<'_> {
         // not copied per element); one that does copies it, adds its own, and substitutes
         // those that refer to others once all are known (a cycle or a missing reference
         // makes the property invalid: removed). The parent's values are substituted already.
-        let custom = if declared.is_empty() {
+        let custom = if declared.is_empty()
+            || !substitutions.reserve_keys(parent.custom.keys().chain(declared.keys().copied()))
+        {
             parent.custom.clone()
         } else {
             let mut custom: BTreeMap<String, Arc<Vec<crate::syntax::ComponentValue>>> = (*parent.custom).clone();
             for (name, value) in &declared {
                 custom.insert((*name).clone(), (*value).clone());
             }
-            let pending: Vec<String> = declared
-                .iter()
+            // Resolve against the same unmodified map. Borrow names and
+            // collect the changes so we never clone a second map of keys.
+            let pending: Vec<_> = declared
+                .into_iter()
                 .filter(|(_, value)| crate::properties::contains_var(value))
-                .map(|(name, _)| (*name).clone())
+                .map(|(name, _)| (name, substitutions.substitute(&custom[name], &custom, 1)))
                 .collect();
-            if !pending.is_empty() {
-                let snapshot = custom.clone();
-                for name in pending {
-                    let value = snapshot[&name].clone();
-                    match substitute_variables(&value, &snapshot, 1) {
-                        Some(resolved) => custom.insert(name, Arc::new(resolved)),
-                        None => custom.remove(&name),
-                    };
+            for (name, resolved) in pending {
+                if let Some(value) = resolved {
+                    *custom.get_mut(name).unwrap() = Arc::new(value);
+                } else {
+                    custom.remove(name);
                 }
             }
             Arc::new(custom)
@@ -306,7 +357,7 @@ impl Cascade<'_> {
 
         let mut style = ComputedValues::initial();
         for &id in LonghandId::ALL {
-            if id.inherited() {
+            if id.inherited() && (id != LonghandId::FontFamily || substitutions.reserve_families(&parent.font_family)) {
                 style.copy_property(parent, id);
             }
         }
@@ -337,11 +388,12 @@ impl Cascade<'_> {
             },
             quirks_mode,
         };
-        let resolve = |declaration: &PropertyDeclaration, style: &ComputedValues| -> Option<PropertyDeclaration> {
+        let mut resolve = |declaration: &PropertyDeclaration, style: &ComputedValues| -> Option<PropertyDeclaration> {
             match declaration {
                 PropertyDeclaration::WithVariables { id, shorthand, value } => {
-                    resolve_with_variables(*id, *shorthand, value, &style.custom, quirks_mode)
+                    substitutions.resolve(*id, *shorthand, value, &style.custom, quirks_mode)
                 }
+                PropertyDeclaration::FontFamily(families) if !substitutions.reserve_families(families) => None,
                 other => Some(other.clone()),
             }
         };
@@ -359,6 +411,13 @@ impl Cascade<'_> {
             if let Some(declaration) = winners[id.index()].take()
                 && let Some(declaration) = resolve(declaration, &style)
             {
+                // The inherited font list was already budgeted above. A CSS-wide
+                // keyword, even via var(), must not bypass a refused copy.
+                if let PropertyDeclaration::CssWide(LonghandId::FontFamily, keyword) = &declaration
+                    && *keyword != CssWideKeyword::Initial
+                {
+                    continue;
+                }
                 style.apply(&declaration, &cx);
             }
         }
@@ -414,6 +473,29 @@ mod tests {
 
     fn author(css: &str) -> Arc<StyleSheet> {
         Arc::new(StyleSheet::parse(css, Origin::Author, None, QuirksMode::NoQuirks))
+    }
+
+    #[test]
+    fn selector_steps_are_shared_by_rules_and_elements() {
+        let (doc, ids) = page(&[("p", &[("class", "x")]), ("p", &[("class", "x")])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800.0, 600.0));
+        let classes = ".x".repeat(1800);
+        stylist.add_stylesheet(author(&format!(
+            "p{classes} {{ display: none }} p{classes} {{ color: red }}"
+        )));
+        // Both rules fit on the first p. Fewer than 1,800 steps remain
+        // on the second, even before accounting for the UA sheet.
+        stylist.selector_steps = 5000;
+        let mut map = StyleMap::default();
+        stylist.style_subtree(&doc, NodeId::DOCUMENT, &mut map);
+        assert!(map.selectors_truncated());
+        assert_eq!(map.len(), ids.len());
+        assert_eq!(map.get(ids[2]).unwrap().display, Display::None);
+        assert_ne!(map.get(ids[3]).unwrap().display, Display::None);
+        stylist.selector_steps = MAX_CASCADE_STEPS;
+        stylist.style_subtree(&doc, NodeId::DOCUMENT, &mut map);
+        assert!(!map.selectors_truncated());
+        assert_eq!(map.get(ids[3]).unwrap().display, Display::None);
     }
 
     #[test]
@@ -473,6 +555,51 @@ mod tests {
         assert!(!Arc::ptr_eq(&body.custom, &p.custom));
         assert_eq!(p.custom.len(), 2);
         assert!(!crate::properties::contains_var(&p.custom["--b"]));
+    }
+
+    #[test]
+    fn inherited_substituted_font_names_share_the_document_budget() {
+        let (doc, ids) = page(&[("p", &[]), ("p", &[]), ("p", &[("style", "font-family:inherit")])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800.0, 600.0));
+        stylist.add_stylesheet(author(&format!(
+            "body {{ --name: '{}'; font-family: var(--name) }}",
+            "x".repeat(4096)
+        )));
+        let mut map = StyleMap::default();
+        map.substitutions.remaining = 10 * 1024;
+        stylist.style_subtree(&doc, NodeId::DOCUMENT, &mut map);
+        let initial = ComputedValues::initial().font_family;
+        let families = |id: usize| &map.get(ids[id]).unwrap().font_family;
+        assert_ne!(families(1), &initial);
+        assert_eq!(families(2), families(1));
+        assert_eq!(families(3), &initial);
+        assert_eq!(families(4), &initial);
+    }
+
+    #[test]
+    fn substitution_bytes_are_shared_across_properties_and_elements() {
+        let (doc, ids) = page(&[("p", &[]), ("p", &[])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800.0, 600.0));
+        stylist.add_stylesheet(author(&format!(
+            "html {{ --big: '{}' }} p {{ --a: var(--big); --b: var(--big) }}",
+            "x".repeat(4096)
+        )));
+        // Three copies plus room for the keys and component slots.
+        // Four copies would fit if either property or element reset the cap.
+        let mut map = StyleMap::default();
+        map.substitutions.remaining = 14 * 1024;
+        stylist.style_subtree(&doc, NodeId::DOCUMENT, &mut map);
+        assert!(map.get(ids[2]).unwrap().custom.contains_key("--b"));
+        let last = &map.get(ids[3]).unwrap().custom;
+        assert!(last.contains_key("--a"));
+        assert!(!last.contains_key("--b"));
+        // Replacing one style frees its own charge, not its sibling's.
+        let left = map.substitutions.remaining;
+        stylist.style_subtree(&doc, ids[3], &mut map);
+        assert_eq!(map.substitutions.remaining, left);
+        let last = &map.get(ids[3]).unwrap().custom;
+        assert!(last.contains_key("--a"));
+        assert!(!last.contains_key("--b"));
     }
 
     #[test]

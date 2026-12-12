@@ -1600,57 +1600,198 @@ pub fn contains_var(value: &[ComponentValue]) -> bool {
 /// otherwise grow one value exponentially until memory runs out and the process aborts.
 pub const MAX_SUBSTITUTED_VALUES: usize = 1 << 16;
 
+/// Logical bytes per declaration. Each visited component
+/// costs its slot and UTF-8 payload. This counts work even in failed
+/// substitutions and does not try to predict allocator overhead.
+pub const MAX_SUBSTITUTED_BYTES: usize = 4 << 20;
+/// Shared by custom map copies, substitutions and owned font lists in a style map.
+pub const MAX_DOCUMENT_SUBSTITUTED_BYTES: usize = 32 << 20;
+
+#[derive(Clone, Debug)]
+pub(crate) struct SubstitutionBudget {
+    pub(crate) remaining: usize,
+}
+
+impl Default for SubstitutionBudget {
+    fn default() -> Self {
+        Self {
+            remaining: MAX_DOCUMENT_SUBSTITUTED_BYTES,
+        }
+    }
+}
+
+impl SubstitutionBudget {
+    // A substituted font-family is an owned list, unlike the other
+    // inherited longhands (fixed size or shared). Its names may be large.
+    pub(crate) fn reserve_families(&mut self, families: &[FontFamily]) -> bool {
+        if matches!(families, [FontFamily::Generic(_)]) {
+            return true; // Same storage as the initial value.
+        }
+        let Some(mut left) = self.remaining.checked_sub(size_of_val(families)) else {
+            return false;
+        };
+        for family in families {
+            if let FontFamily::Named(name) = family {
+                let Some(next) = left.checked_sub(name.len()) else {
+                    return false;
+                };
+                left = next;
+            }
+        }
+        self.remaining = left;
+        true
+    }
+
+    // Map copies share the values, but allocate new keys and entry slots.
+    pub(crate) fn reserve_keys<'a>(&mut self, names: impl Iterator<Item = &'a String>) -> bool {
+        for name in names {
+            let entry = size_of::<(String, Arc<Vec<ComponentValue>>)>();
+            let Some(left) = self.remaining.checked_sub(entry + name.len()) else {
+                return false;
+            };
+            self.remaining = left;
+        }
+        true
+    }
+
+    pub(crate) fn substitute(
+        &mut self,
+        value: &[ComponentValue],
+        custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
+        depth: usize,
+    ) -> Option<Vec<ComponentValue>> {
+        let allowance = self.remaining.min(MAX_SUBSTITUTED_BYTES);
+        let mut budget = ValueBudget {
+            values: MAX_SUBSTITUTED_VALUES,
+            bytes: allowance,
+        };
+        let mut out = Vec::new();
+        let result = substitute(value, custom, depth, &mut budget, &mut out);
+        self.remaining -= allowance - budget.bytes;
+        result.map(|()| out)
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        id: LonghandId,
+        shorthand: Option<ShorthandId>,
+        value: &[ComponentValue],
+        custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
+        quirks_mode: QuirksMode,
+    ) -> Option<PropertyDeclaration> {
+        let substituted = self.substitute(value, custom, 0)?;
+        let name = match shorthand {
+            Some(s) => s.name(),
+            None => id.name(),
+        };
+        parse_declaration(name, &substituted, quirks_mode)
+            .ok()?
+            .into_iter()
+            .find(|d| d.id() == Some(id))
+    }
+}
+
+struct ValueBudget {
+    values: usize,
+    bytes: usize,
+}
+
+fn payload_bytes(value: &ComponentValue) -> usize {
+    match value {
+        ComponentValue::Function { name, .. } => name.len(),
+        ComponentValue::Block { .. } => 0,
+        ComponentValue::Token(token) => match token {
+            Token::Ident(s)
+            | Token::Function(s)
+            | Token::AtKeyword(s)
+            | Token::String(s)
+            | Token::Url(s)
+            | Token::Hash { value: s, .. }
+            | Token::Dimension { unit: s, .. } => s.len(),
+            Token::BadString
+            | Token::BadUrl
+            | Token::Delim(_)
+            | Token::Number { .. }
+            | Token::Percentage(_)
+            | Token::Whitespace
+            | Token::Cdo
+            | Token::Cdc
+            | Token::Colon
+            | Token::Semicolon
+            | Token::Comma
+            | Token::LeftBracket
+            | Token::RightBracket
+            | Token::LeftParen
+            | Token::RightParen
+            | Token::LeftBrace
+            | Token::RightBrace => 0,
+        },
+    }
+}
+
 /// Replaces each `var(--name[, fallback])` in a value with the custom property's value, or
-/// its fallback; `None` when one has neither, or when the result would hold more than
-/// [`MAX_SUBSTITUTED_VALUES`] (the declaration is then invalid at computed-value time).
+/// its fallback. Missing values and expansions beyond [`MAX_SUBSTITUTED_VALUES`]
+/// or [`MAX_SUBSTITUTED_BYTES`] are invalid at computed-value time.
 pub fn substitute_variables(
     value: &[ComponentValue],
     custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
     depth: usize,
 ) -> Option<Vec<ComponentValue>> {
-    let mut budget = MAX_SUBSTITUTED_VALUES;
-    substitute(value, custom, depth, &mut budget)
+    SubstitutionBudget::default().substitute(value, custom, depth)
 }
 
 fn substitute(
     value: &[ComponentValue],
     custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
     depth: usize,
-    budget: &mut usize,
-) -> Option<Vec<ComponentValue>> {
+    budget: &mut ValueBudget,
+    out: &mut Vec<ComponentValue>,
+) -> Option<()> {
     if depth > 32 {
         return None;
     }
-    let mut out = Vec::with_capacity(value.len().min(*budget));
     for v in value {
-        // every value made costs one, the ones a replacement brings included
-        *budget = budget.checked_sub(1)?;
+        // Charge before cloning. Expand directly into the caller's output,
+        // without reserving a whole input vector for each nested var().
+        budget.values = budget.values.checked_sub(1)?;
+        budget.bytes = budget
+            .bytes
+            .checked_sub(size_of::<ComponentValue>() + payload_bytes(v))?;
         match v {
             ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("var") => {
                 let mut parts = args.splitn(2, |a| matches!(a, ComponentValue::Token(Token::Comma)));
                 let name = parts.next()?.iter().find_map(|a| match a {
-                    ComponentValue::Token(Token::Ident(n)) if n.starts_with("--") => Some(n.clone()),
+                    ComponentValue::Token(Token::Ident(n)) if n.starts_with("--") => Some(n),
                     _ => None,
                 })?;
-                let fallback = parts.next();
-                let replacement = match custom.get(&name) {
-                    Some(found) => substitute(found, custom, depth + 1, budget)?,
-                    None => substitute(fallback?, custom, depth + 1, budget)?,
+                // A name can itself be long and repeatedly looked up.
+                budget.bytes = budget.bytes.checked_sub(name.len())?;
+                let replacement = match custom.get(name) {
+                    Some(found) => found.as_slice(),
+                    None => parts.next()?,
                 };
-                out.extend(replacement);
+                substitute(replacement, custom, depth + 1, budget, out)?;
             }
-            ComponentValue::Function { name, args } => out.push(ComponentValue::Function {
-                name: name.clone(),
-                args: substitute(args, custom, depth + 1, budget)?,
-            }),
-            ComponentValue::Block { kind, contents } => out.push(ComponentValue::Block {
-                kind: *kind,
-                contents: substitute(contents, custom, depth + 1, budget)?,
-            }),
+            ComponentValue::Function { name, args } => {
+                let mut nested = Vec::new();
+                substitute(args, custom, depth + 1, budget, &mut nested)?;
+                out.push(ComponentValue::Function {
+                    name: name.clone(),
+                    args: nested,
+                });
+            }
+            ComponentValue::Block { kind, contents } => {
+                let mut nested = Vec::new();
+                substitute(contents, custom, depth + 1, budget, &mut nested)?;
+                out.push(ComponentValue::Block {
+                    kind: *kind,
+                    contents: nested,
+                });
+            }
             token => out.push(token.clone()),
         }
     }
-    Some(out)
+    Some(())
 }
 
 /// A `WithVariables` declaration once its variables are known: the declaration of its
@@ -1662,15 +1803,7 @@ pub fn resolve_with_variables(
     custom: &BTreeMap<String, Arc<Vec<ComponentValue>>>,
     quirks_mode: QuirksMode,
 ) -> Option<PropertyDeclaration> {
-    let substituted = substitute_variables(value, custom, 0)?;
-    let name = match shorthand {
-        Some(s) => s.name(),
-        None => id.name(),
-    };
-    parse_declaration(name, &substituted, quirks_mode)
-        .ok()?
-        .into_iter()
-        .find(|d| d.id() == Some(id))
+    SubstitutionBudget::default().resolve(id, shorthand, value, custom, quirks_mode)
 }
 
 #[cfg(test)]
@@ -1957,5 +2090,57 @@ mod tests {
             substitute_variables(&parse_component_values("var(--v30)"), &custom, 0),
             None
         );
+    }
+
+    #[test]
+    fn substitution_charges_utf8_payloads_before_copying() {
+        let text = "é".repeat(4096);
+        let mut custom = BTreeMap::new();
+        custom.insert(
+            "--a".to_owned(),
+            Arc::new(vec![ComponentValue::Token(Token::String(text.clone()))]),
+        );
+        let value = parse_component_values("var(--a)var(--a)");
+        let cost = 2 * (2 * size_of::<ComponentValue>() + "var".len() + "--a".len() + text.len());
+        let mut exact = SubstitutionBudget { remaining: cost };
+        assert_eq!(exact.substitute(&value, &custom, 0).unwrap().len(), 2);
+        assert_eq!(exact.remaining, 0);
+        let mut short = SubstitutionBudget { remaining: cost - 1 };
+        assert!(short.substitute(&value, &custom, 0).is_none());
+        // The first copy and both lookups were charged, the second
+        // string did not fit and its bytes were never spent.
+        assert_eq!(short.remaining, size_of::<ComponentValue>() + text.len() - 1);
+    }
+
+    #[test]
+    fn substitution_counts_nested_tokens_and_fallbacks() {
+        let value = parse_component_values("var(--x,[f(é @test url(img) #id 3px)])");
+        // var, block, f, five payload tokens and four spaces.
+        let cost = 12 * size_of::<ComponentValue>() + "var--xfétestimgidpx".len();
+        let mut budget = SubstitutionBudget { remaining: cost };
+        assert!(budget.substitute(&value, &BTreeMap::new(), 0).is_some());
+        assert_eq!(budget.remaining, 0);
+    }
+
+    #[test]
+    fn substitution_bytes_stop_doubling_before_the_component_limit() {
+        let mut custom = BTreeMap::new();
+        custom.insert(
+            "--v0".to_string(),
+            Arc::new(vec![ComponentValue::Token(Token::String("x".repeat(8192)))]),
+        );
+        for i in 1..=10 {
+            let doubled = format!("var(--v{0})var(--v{0})", i - 1);
+            custom.insert(format!("--v{i}"), Arc::new(parse_component_values(&doubled)));
+        }
+        let small = substitute_variables(&parse_component_values("var(--v8)"), &custom, 0).unwrap();
+        assert_eq!(small.len(), 256);
+        // 1,024 string tokens are within the value cap, but their payloads
+        // alone would copy 8 MiB. Keep the test bounded even if undone.
+        let large = parse_component_values("var(--v10)");
+        let mut budget = SubstitutionBudget::default();
+        assert!(budget.substitute(&large, &custom, 0).is_none());
+        let spent = MAX_DOCUMENT_SUBSTITUTED_BYTES - budget.remaining;
+        assert!((MAX_SUBSTITUTED_BYTES - 16 * 1024..=MAX_SUBSTITUTED_BYTES).contains(&spent));
     }
 }

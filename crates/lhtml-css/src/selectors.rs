@@ -1,5 +1,7 @@
 //! Selectors Level 4: parsing, specificity, and matching through an [`Element`] interface.
 
+use std::collections::HashSet;
+
 use lhtml_dom::{Document, Namespace, NodeData, NodeId, QuirksMode};
 
 use crate::syntax::{BlockKind, ComponentValue, Token};
@@ -391,6 +393,11 @@ fn parse_an_plus_b(values: &[ComponentValue]) -> Option<(i32, i32)> {
 /// through. [`DomElement`] implements it over `lhtml-dom`; a test, or Standardized HTML's
 /// translation, can implement it over something else.
 pub trait Element: Copy {
+    /// A key unique to this element within the tree, stable for one match.
+    /// Implementations without keys still have the same work limit.
+    fn matching_key(&self) -> Option<usize> {
+        None
+    }
     fn local_name(&self) -> &str;
     fn namespace(&self) -> Namespace;
     fn id(&self) -> Option<&str>;
@@ -441,6 +448,10 @@ impl<'a> DomElement<'a> {
 }
 
 impl Element for DomElement<'_> {
+    fn matching_key(&self) -> Option<usize> {
+        Some(self.node.index())
+    }
+
     fn local_name(&self) -> &str {
         &self.element().name.local
     }
@@ -508,51 +519,86 @@ pub struct MatchingContext {
     pub quirks_mode: QuirksMode,
 }
 
+/// Simple tests and structural pseudo-class sibling visits, including nested selectors.
+pub const MAX_SELECTOR_STEPS: usize = 1 << 16;
+/// All selectors, rules and elements in one styling pass share this allowance.
+pub const MAX_CASCADE_STEPS: usize = 1 << 24;
+
 /// Whether the selector matches the element (its pseudo-element, if it has one, aside).
+/// An incomplete search at [`MAX_SELECTOR_STEPS`] does not match.
 pub fn matches<E: Element>(selector: &Selector, element: E, cx: &MatchingContext) -> bool {
-    matches_from(selector, 0, element, cx)
+    let mut left = MAX_SELECTOR_STEPS;
+    search(selector, element, cx, &mut left).unwrap_or(false)
 }
 
-fn matches_from<E: Element>(selector: &Selector, i: usize, element: E, cx: &MatchingContext) -> bool {
-    if !selector.compounds[i].iter().all(|s| matches_simple(s, element, cx)) {
-        return false;
-    }
-    let Some(combinator) = selector.combinators.get(i) else {
-        return true;
+/// None means the search was incomplete. In particular, :not() cannot turn
+/// an incomplete search into a successful match.
+pub(crate) fn search<E: Element>(
+    selector: &Selector,
+    element: E,
+    cx: &MatchingContext,
+    left: &mut usize,
+) -> Option<bool> {
+    let mut compound_matches = |i: usize, e: E| {
+        for simple in &selector.compounds[i] {
+            *left = left.checked_sub(1)?;
+            if !matches_simple(simple, e, cx, left)? {
+                return Some(false);
+            }
+        }
+        Some(true)
     };
-    match combinator {
-        Combinator::Child => element
-            .parent_element()
-            .is_some_and(|p| matches_from(selector, i + 1, p, cx)),
-        Combinator::Descendant => {
-            let mut ancestor = element.parent_element();
-            while let Some(a) = ancestor {
-                if matches_from(selector, i + 1, a, cx) {
-                    return true;
-                }
-                ancestor = a.parent_element();
-            }
-            false
+    // The common case needs neither a work list nor a memo table.
+    if !compound_matches(0, element)? {
+        return Some(false);
+    }
+    let Some(&first) = selector.combinators.first() else {
+        return Some(true);
+    };
+    let step = |e: E, via| match via {
+        Combinator::Child | Combinator::Descendant => e.parent_element(),
+        Combinator::NextSibling | Combinator::SubsequentSibling => e.prev_sibling_element(),
+    };
+    let mut pending = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(e) = step(element, first) {
+        pending.push((1, e));
+    }
+    while let Some((i, e)) = pending.pop() {
+        if let Some(key) = e.matching_key()
+            && !seen.insert((i, key))
+        {
+            continue;
         }
-        Combinator::NextSibling => element
-            .prev_sibling_element()
-            .is_some_and(|s| matches_from(selector, i + 1, s, cx)),
-        Combinator::SubsequentSibling => {
-            let mut sibling = element.prev_sibling_element();
-            while let Some(s) = sibling {
-                if matches_from(selector, i + 1, s, cx) {
-                    return true;
-                }
-                sibling = s.prev_sibling_element();
-            }
-            false
+        // A state has at most two edges. Advancing one candidate at a time
+        // memoizes the rest of a descendant / sibling scan as well.
+        let via = selector.combinators[i - 1];
+        if matches!(via, Combinator::Descendant | Combinator::SubsequentSibling)
+            && let Some(next) = step(e, via)
+        {
+            pending.push((i, next));
+        }
+        if !compound_matches(i, e)? {
+            continue;
+        }
+        let Some(&via) = selector.combinators.get(i) else {
+            return Some(true);
+        };
+        if let Some(next) = step(e, via) {
+            pending.push((i + 1, next));
         }
     }
+    Some(false)
 }
 
-fn matches_simple<E: Element>(simple: &SimpleSelector, element: E, cx: &MatchingContext) -> bool {
+fn matches_simple<E: Element>(
+    simple: &SimpleSelector,
+    element: E,
+    cx: &MatchingContext,
+    left: &mut usize,
+) -> Option<bool> {
     let case_sensitive = cx.quirks_mode != QuirksMode::Quirks;
-    match simple {
+    Some(match simple {
         SimpleSelector::Universal | SimpleSelector::PseudoElement(_) => true,
         SimpleSelector::Type(name) => {
             if element.namespace() == Namespace::Html {
@@ -590,44 +636,51 @@ fn matches_simple<E: Element>(simple: &SimpleSelector, element: E, cx: &Matching
                 AttrOperator::Substring => !value.is_empty() && actual.contains(&value),
             }
         }),
-        SimpleSelector::PseudoClass(class) => matches_pseudo_class(class, element, cx),
-    }
+        SimpleSelector::PseudoClass(class) => matches_pseudo_class(class, element, cx, left)?,
+    })
 }
 
-fn matches_pseudo_class<E: Element>(class: &PseudoClass, element: E, cx: &MatchingContext) -> bool {
+fn matches_pseudo_class<E: Element>(
+    class: &PseudoClass,
+    element: E,
+    cx: &MatchingContext,
+    left: &mut usize,
+) -> Option<bool> {
     let same_type = |e: &E| e.local_name() == element.local_name() && e.namespace() == element.namespace();
-    let count_before = |filter: &dyn Fn(&E) -> bool| {
+    let count_before = |filter: &dyn Fn(&E) -> bool, left: &mut usize| {
         let mut n: i32 = 0;
         let mut s = element.prev_sibling_element();
         while let Some(e) = s {
+            *left = left.checked_sub(1)?;
             if filter(&e) {
                 n += 1;
             }
             s = e.prev_sibling_element();
         }
-        n
+        Some(n)
     };
-    let none_after = |filter: &dyn Fn(&E) -> bool| {
+    let none_after = |filter: &dyn Fn(&E) -> bool, left: &mut usize| {
         let mut s = element.next_sibling_element();
         while let Some(e) = s {
+            *left = left.checked_sub(1)?;
             if filter(&e) {
-                return false;
+                return Some(false);
             }
             s = e.next_sibling_element();
         }
-        true
+        Some(true)
     };
-    match class {
+    Some(match class {
         PseudoClass::Root => element.is_root(),
         PseudoClass::Empty => element.is_empty(),
         PseudoClass::FirstChild => element.prev_sibling_element().is_none(),
         PseudoClass::LastChild => element.next_sibling_element().is_none(),
         PseudoClass::OnlyChild => element.prev_sibling_element().is_none() && element.next_sibling_element().is_none(),
-        PseudoClass::FirstOfType => count_before(&same_type) == 0,
-        PseudoClass::LastOfType => none_after(&same_type),
-        PseudoClass::OnlyOfType => count_before(&same_type) == 0 && none_after(&same_type),
+        PseudoClass::FirstOfType => count_before(&same_type, left)? == 0,
+        PseudoClass::LastOfType => none_after(&same_type, left)?,
+        PseudoClass::OnlyOfType => count_before(&same_type, left)? == 0 && none_after(&same_type, left)?,
         PseudoClass::NthChild(a, b) => {
-            let index = count_before(&|_: &E| true) + 1;
+            let index = count_before(&|_: &E| true, left)? + 1;
             match *a {
                 0 => index == *b,
                 a => {
@@ -638,10 +691,17 @@ fn matches_pseudo_class<E: Element>(class: &PseudoClass, element: E, cx: &Matchi
         }
         PseudoClass::Link | PseudoClass::AnyLink => element.is_link(),
         PseudoClass::Visited => false,
-        PseudoClass::Not(list) => !list.iter().any(|s| matches(s, element, cx)),
-        PseudoClass::Is(list) | PseudoClass::Where(list) => list.iter().any(|s| matches(s, element, cx)),
+        PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+            let negate = matches!(class, PseudoClass::Not(_));
+            for selector in list {
+                if search(selector, element, cx, left)? {
+                    return Some(!negate);
+                }
+            }
+            negate
+        }
         state => element.has_state(state),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -691,6 +751,47 @@ mod tests {
         );
         d.append_child(ul, second);
         (d, ul, first, second)
+    }
+
+    #[test]
+    fn failing_descendant_and_sibling_searches_visit_each_state_once() {
+        for via in [" ", " ~ "] {
+            let mut doc = Document::new(Url::parse("file:///t.html").unwrap());
+            let mut parent = NodeId::DOCUMENT;
+            let mut node = parent;
+            for _ in 0..20 {
+                node = doc.create_element(lhtml_dom::QualName::html("p"), Vec::new());
+                doc.append_child(parent, node);
+                if via == " " {
+                    parent = node;
+                }
+            }
+            let subject = DomElement { doc: &doc, node };
+            let cx = MatchingContext::default();
+            let tail = format!("{via}p").repeat(9);
+            let failing = selector(&format!("missing{tail}"));
+            let bound = 20 * failing.compounds.len();
+            let mut left = bound;
+            assert_eq!(search(&failing, subject, &cx, &mut left), Some(false), "{via:?}");
+            // One subject, then 19 + 18 + ... + 11 earlier candidates.
+            assert_eq!(bound - left, 136);
+            assert!(matches(&selector(&format!("p{tail}")), subject, &cx));
+        }
+    }
+
+    #[test]
+    fn incomplete_nested_search_cannot_satisfy_negation() {
+        let (doc, _, _, node) = page();
+        let subject = DomElement { doc: &doc, node };
+        let cx = MatchingContext::default();
+        let s = selector("li:not(:is(:where(li:nth-child(3))))");
+        // Two type tests, four pseudo-classes and one sibling.
+        let mut exact = 7;
+        assert_eq!(search(&s, subject, &cx, &mut exact), Some(true));
+        assert_eq!(exact, 0);
+        let mut short = 6;
+        assert_eq!(search(&s, subject, &cx, &mut short), None);
+        assert_eq!(short, 0);
     }
 
     #[test]
