@@ -6,8 +6,8 @@
 //! - The painting order: for each stacking context, its root's background and border, the
 //!   backgrounds and borders of its in-flow block-level descendants in tree order, then
 //!   their inline content line by line (inline boxes' backgrounds and borders, text, and
-//!   atomic inlines painted whole, as if each made a stacking context), then the stacking
-//!   contexts inside it (elements with `opacity` below 1) as groups.
+//!   atomic inlines painted whole), then positioned descendants and opacity groups in
+//!   tree order.
 //! - Turning computed styles into display items: background colours with their corner
 //!   radii (CSS Backgrounds 3, 5.5, overlapping curves scaled down), borders (`currentcolor`
 //!   resolved), text runs (split by font, with the list's font table), images (the image
@@ -26,8 +26,8 @@
 //! - Fetch or decode: images are named by URL in the image table; whoever draws gets
 //!   their pixels.
 //!
-//! Not yet: clipping (`overflow` is not in the registry), transforms, z-index and
-//! positioned elements, and `opacity` on inline boxes (their content is not grouped yet).
+//! Not yet: clipping, transforms, z-index and `opacity` on ordinary inline boxes
+//! (their content is not grouped yet).
 
 #![forbid(unsafe_code)]
 
@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 pub use lhtml_display_list as display_list;
 
-use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Visibility};
+use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Position, Visibility};
 use lhtml_css::{ComputedValues, Rgba};
 use lhtml_display_list::{
     BorderStyle, Color, DisplayItem, DisplayList, Fingerprint, FontDescriptor, FontIndex, FontSource, FontStyle,
@@ -43,7 +43,7 @@ use lhtml_display_list::{
     MAX_LAYERS, MAX_RUN_GLYPHS, Point, Radii, Rect, Sides, Size, TextRun,
 };
 use lhtml_dom::NodeId;
-use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment, TextFragment};
+use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, TextFragment};
 use lhtml_text::{FaceSource, FontId, TextSystem};
 
 /// Paints a laid-out document. `text` is the text system layout shaped with: the font
@@ -177,7 +177,36 @@ fn radii(style: &ComputedValues, border_box: &Rect) -> Option<Radii> {
 }
 
 fn makes_stacking_context(b: &BoxFragment) -> bool {
-    b.style.opacity < 1.0
+    b.style.opacity < 1.0 && (b.kind != FragmentKind::Inline || positioned(b))
+}
+
+fn positioned(b: &BoxFragment) -> bool {
+    matches!(b.style.position, Position::Relative | Position::Sticky)
+}
+
+fn deferred(b: &BoxFragment) -> bool {
+    positioned(b) || makes_stacking_context(b)
+}
+
+/// CSS 2.2 Appendix E, step 8. Walk lines as well as blocks to keep tree
+/// order across their boundaries. A positioned box with auto z-index and an
+/// atomic inline both leave their positioned descendants in this context.
+/// A true stacking context collects its own descendants when it paints.
+fn collect_layers<'a>(children: &'a [Fragment], ox: f32, oy: f32, layers: &mut Vec<(&'a BoxFragment, f32, f32)>) {
+    for child in children {
+        match child {
+            Fragment::Box(b) => {
+                if deferred(b) {
+                    layers.push((b, ox, oy));
+                }
+                if !makes_stacking_context(b) {
+                    collect_layers(&b.children, ox + b.content.x, oy + b.content.y, layers);
+                }
+            }
+            Fragment::Line(line) => collect_layers(&line.children, ox + line.rect.x, oy + line.rect.y, layers),
+            Fragment::Text(_) => {}
+        }
+    }
 }
 
 struct Painter<'a> {
@@ -229,47 +258,47 @@ impl Painter<'_> {
         self.list.push(DisplayItem::PushStackingContext { z_index: 0, opacity });
         self.open += 1;
         self.layers += usize::from(counted);
+        let mut layers = Vec::new();
+        collect_layers(&b.children, ox + b.content.x, oy + b.content.y, &mut layers);
         self.whole(b, ox, oy);
+        for (inner, x, y) in layers {
+            if makes_stacking_context(inner) {
+                self.group(inner, x, y);
+            } else {
+                self.whole(inner, x, y);
+            }
+        }
         self.layers -= usize::from(counted);
         self.open -= 1;
         self.list.push(DisplayItem::PopStackingContext);
     }
 
-    /// A box and everything in it, in Appendix E's order (a stacking context's steps, also
-    /// used for atomic inlines, which paint as if they made one).
+    /// A box and its in-flow contents. The enclosing group handles deferred descendants.
     fn whole(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
-        let mut later = Vec::new();
         self.decorations(b, ox, oy);
         let (cx, cy) = (ox + b.content.x, oy + b.content.y);
-        self.block_decorations(&b.children, cx, cy, &mut later);
+        if b.kind == FragmentKind::Inline {
+            self.line_contents(&b.children, cx, cy);
+            return;
+        }
+        self.block_decorations(&b.children, cx, cy);
         if b.kind == FragmentKind::Replaced {
             self.replaced(b, ox, oy);
         }
         self.inline_content(&b.children, cx, cy);
-        for (inner, x, y) in later {
-            self.group(inner, x, y);
-        }
     }
 
-    /// Step 4: block-level descendants' backgrounds and borders, in tree order; stacking
-    /// contexts inside are kept for step 8.
-    fn block_decorations<'f>(
-        &mut self,
-        children: &'f [Fragment],
-        ox: f32,
-        oy: f32,
-        later: &mut Vec<(&'f BoxFragment, f32, f32)>,
-    ) {
+    /// Step 4: in-flow block-level descendants' backgrounds and borders, in tree order.
+    fn block_decorations(&mut self, children: &[Fragment], ox: f32, oy: f32) {
         for child in children {
             let Fragment::Box(b) = child else {
                 continue;
             };
-            if makes_stacking_context(b) {
-                later.push((b, ox, oy));
+            if deferred(b) {
                 continue;
             }
             self.decorations(b, ox, oy);
-            self.block_decorations(&b.children, ox + b.content.x, oy + b.content.y, later);
+            self.block_decorations(&b.children, ox + b.content.x, oy + b.content.y);
         }
     }
 
@@ -278,7 +307,7 @@ impl Painter<'_> {
         for child in children {
             match child {
                 Fragment::Box(b) => {
-                    if makes_stacking_context(b) {
+                    if deferred(b) {
                         continue;
                     }
                     if b.kind == FragmentKind::Replaced {
@@ -286,20 +315,18 @@ impl Painter<'_> {
                     }
                     self.inline_content(&b.children, ox + b.content.x, oy + b.content.y);
                 }
-                Fragment::Line(line) => self.line(line, ox + line.rect.x, oy + line.rect.y),
+                Fragment::Line(line) => self.line_contents(&line.children, ox + line.rect.x, oy + line.rect.y),
                 Fragment::Text(t) => self.text_fragment(t, ox, oy),
             }
         }
     }
 
-    fn line(&mut self, line: &LineFragment, lx: f32, ly: f32) {
-        for child in &line.children {
+    fn line_contents(&mut self, children: &[Fragment], lx: f32, ly: f32) {
+        for child in children {
             match child {
-                Fragment::Box(b) if b.kind == FragmentKind::Inline => self.decorations(b, lx, ly),
-                Fragment::Box(b) if makes_stacking_context(b) => self.group(b, lx, ly),
-                Fragment::Box(b) => self.whole(b, lx, ly),
+                Fragment::Box(b) if !deferred(b) => self.whole(b, lx, ly),
                 Fragment::Text(t) => self.text_fragment(t, lx, ly),
-                Fragment::Line(_) => {}
+                _ => {}
             }
         }
     }
@@ -577,6 +604,38 @@ mod tests {
             FontSource::Builtin("fixed".into())
         );
         assert_eq!(run.glyphs[0].id, 'a' as u32);
+    }
+
+    #[test]
+    fn positioned_auto_paints_after_flow_in_tree_order() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0;font-size:10px'>\
+             <div style='position:relative;left:3px;background-color:#123456'>\
+             <span style='position:sticky;left:5px'>nested</span>after</div>\
+             <div style='opacity:0.5'><span style='position:relative'>inside</span>base</div>\
+             <div style='background-color:#abcdef'>flow</div>",
+        );
+        assert_eq!(list.validate(), Ok(()));
+        assert_eq!(
+            kinds(&list),
+            [
+                "Push 1",
+                "Rect #abcdef",
+                "Text flow",
+                "Rect #123456",
+                "Text after",
+                "Text nested",
+                "Push 0.5",
+                "Text base",
+                "Text inside",
+                "Pop",
+                "Pop",
+            ]
+        );
+        let DisplayItem::Text(run) = &list.items[5] else {
+            panic!("expected nested text");
+        };
+        assert_eq!(run.origin, Point { x: 8.0, y: 8.0 });
     }
 
     #[test]

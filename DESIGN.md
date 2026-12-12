@@ -354,6 +354,12 @@ layout anchors those subtrees at the appropriate edge, including on continuation
 inline-block comes from its last in-flow line box when overflow is visible. With no such line or other
 overflow values, layout uses the bottom margin edge (CSS 2.2 §10.8.1).
 
+Relative offsets are a separate pass over completed fragments, before scrollable overflow is measured.
+Inline pieces that move own their children, rebased into the piece's content coordinates. Other inline
+pieces keep the flat representation. Each stacking context collects positioned and translucent descendants
+in tree order, including those in lines. Auto z-index leaves descendants in the enclosing context. Reuse
+of already translated fragments would add offsets twice, so positioned documents get a fresh layout.
+
 ## Text
 
 `lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses

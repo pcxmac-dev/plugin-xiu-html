@@ -286,6 +286,10 @@ lengths and percentages of the element's line height. Middle uses half an em for
 use baseline. Single-keyword `overflow` selects the inline-block baseline. Clipping, scrolling and table-cell
 alignment remain unimplemented.
 
+Relative positioning supports LTR offsets, including percentages against definite containing block sizes.
+A vertical percentage against auto height acts as auto. Sticky computes as sticky and uses relative offsets
+in layout because the renderer has no scroll container.
+
 **[Offline WPT box-model results (T34)](WPT.md).** The parser suites stop at tokens and the DOM. T34 covers the offline WPT
 inventory and the first box-model reftests for dimensions, padding, borders and margins. T35 tracks WPT revisions
 per renderer minor version. The layout and text items recorded in [GAPS.md](GAPS.md) include:

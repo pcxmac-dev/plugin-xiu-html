@@ -27,12 +27,9 @@
 //!
 //! # State of this crate (0.2.0)
 //!
-//! Normal flow only, left to right. 0.2.0 added the incremental relayout of a changed
-//! subtree (`layout_changed`, with the block measurements it reuses). Tables, flex and grid containers are laid out as
-//! blocks until their layouts come; there are no floats or positioning (their properties
-//! are not in the registry yet); an inline box holding a block becomes a block instead of
-//! being split around it. Bidi reordering and `text-align: justify` wait for the text work in T33. Each of these is a
-//! step of O14, checked against WPT's reftests as it lands.
+//! Left-to-right flow. Incremental relayout reuses unchanged block measurements on
+//! normal-flow pages. Tables, flex and grid containers are laid out as blocks, and an
+//! inline box holding a block becomes a block instead of being split around it.
 
 #![forbid(unsafe_code)]
 
@@ -40,6 +37,7 @@ mod box_tree;
 mod flow;
 mod fragment;
 mod inline;
+mod positioned;
 
 use lhtml_css::ComputedValues;
 use lhtml_css::properties::{FontFamily, FontOpticalSizing, GenericFamily};

@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use lhtml_css::properties::{Display, WhiteSpace};
+use lhtml_css::properties::{Display, Position, WhiteSpace};
 use lhtml_css::{ComputedValues, LonghandId, StyleMap};
 use lhtml_dom::{Document, NodeData, NodeId};
 
@@ -174,6 +174,12 @@ impl BoxTree {
 
     pub fn is_empty(&self) -> bool {
         self.boxes.is_empty()
+    }
+
+    pub(crate) fn has_positioned_boxes(&self) -> bool {
+        self.boxes
+            .iter()
+            .any(|b| matches!(b.style.position, Position::Relative | Position::Sticky))
     }
 
     /// The tree as indented text, one box per line (for the CLI and tests), walked with a

@@ -19,15 +19,15 @@ use crate::{Edges, Rect, Size};
 pub enum FragmentKind {
     Block,
     AnonymousBlock,
-    /// One line's piece of an inline box: only its background and borders (its content
-    /// follows it in the line).
+    /// One line's piece of an inline box. Positioned pieces own their content,
+    /// otherwise the content follows the fragment in the line.
     Inline,
     InlineBlock,
     Replaced,
 }
 
 /// A box after layout.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoxFragment {
     pub kind: FragmentKind,
     pub node: Option<NodeId>,
@@ -58,7 +58,7 @@ impl BoxFragment {
 }
 
 /// One line box.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LineFragment {
     /// Relative to the block container's content box.
     pub rect: Rect,
@@ -70,7 +70,7 @@ pub struct LineFragment {
 }
 
 /// A piece of text on one line, in one style.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment {
     /// The text node it came from.
     pub node: Option<NodeId>,
@@ -87,7 +87,7 @@ pub struct TextFragment {
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fragment {
     Box(BoxFragment),
     Line(LineFragment),
@@ -95,7 +95,7 @@ pub enum Fragment {
 }
 
 /// A document after layout.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FragmentTree {
     /// The root element's fragment.
     pub root: Option<BoxFragment>,

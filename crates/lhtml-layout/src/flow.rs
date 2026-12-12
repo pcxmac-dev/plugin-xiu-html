@@ -48,7 +48,10 @@ pub fn layout_changed(
 ) -> FragmentTree {
     let mut reusable = HashMap::new();
     measurements.reused = 0;
-    if let Some((old, dirty)) = previous {
+    // Reusable fragments already include their final offsets. Replaying the
+    // positioning pass on them would translate unchanged descendants twice.
+    let positioned = tree.has_positioned_boxes();
+    if let Some((old, dirty)) = previous.filter(|_| !positioned) {
         let mut stack: Vec<_> = old.root.take().into_iter().collect();
         while let Some(fragment) = stack.pop() {
             if let Some(node) = fragment.node
@@ -96,6 +99,9 @@ pub fn layout_changed(
     let (mut fragment, margins) = cx.block_level(root, icb, true);
     // the root's margins collapse with nothing: its border box sits below its top margin
     fragment.content.y += margins.start.solve();
+    if positioned {
+        cx.position_box(&mut fragment, icb);
+    }
     let mut extent = fragment.margin_box();
     overflow(&fragment.children, fragment.content.x, fragment.content.y, &mut extent);
     // positions are sums of clamped lengths: finite, though they may pass MAX_LENGTH

@@ -809,8 +809,8 @@ impl Layout<'_> {
                     x += inline_edges(&tree.get(b).style, cb_width).1;
                     if let Some(at) = stack.iter().rposition(|entry| entry.0 == b) {
                         let (b, index, start, starts_here, baseline) = stack.remove(at);
-                        children[index] =
-                            Fragment::Box(self.inline_fragment(b, start, x, (starts_here, true), baseline, cb_width));
+                        let piece = self.inline_fragment(b, start, x, (starts_here, true), baseline, cb_width);
+                        crate::positioned::finish_inline(&mut children, index, piece);
                     }
                     last_text = None;
                 }
@@ -864,9 +864,9 @@ impl Layout<'_> {
         }
         // inline boxes still open go on to the next line
         *open = stack.iter().map(|entry| entry.0).collect();
-        for (b, index, start, starts_here, baseline) in stack {
-            children[index] =
-                Fragment::Box(self.inline_fragment(b, start, x, (starts_here, false), baseline, cb_width));
+        for (b, index, start, starts_here, baseline) in stack.into_iter().rev() {
+            let piece = self.inline_fragment(b, start, x, (starts_here, false), baseline, cb_width);
+            crate::positioned::finish_inline(&mut children, index, piece);
         }
         LineFragment {
             rect: Rect::new(0.0, 0.0, cb_width, height),

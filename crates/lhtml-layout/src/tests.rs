@@ -461,3 +461,55 @@ fn vertical_align_moves_inline_subtrees_and_uses_own_line_height() {
     assert_eq!(by_id(&laid, "t").y, 0.0);
     assert_eq!(by_id(&laid, "p").y, 40.0);
 }
+
+#[test]
+fn relative_offsets_move_subtrees_after_normal_flow() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div style='width:200px;height:80px'>\
+         <div id=a style='position:relative;left:10%;right:9px;top:25%;bottom:8px'>\
+         <div id=b style='height:15px;position:sticky;right:5%;top:25%;bottom:4px'></div></div>\
+         <div id=c style='height:3px;left:10px'></div>\
+         <div style='height:80px'><span id=d style='position:relative;bottom:25%;right:10%'>x<br>\
+         <img id=i style='position:relative;width:10px;height:8px;left:5%'></span></div></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(20., 20., 200., 15.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(10., 16., 200., 15.));
+    assert_eq!(by_id(&laid, "c"), Rect::new(0., 15., 200., 3.));
+    assert_eq!(by_id(&laid, "d"), Rect::new(-20., -2., 10., 10.));
+    assert_eq!(by_id(&laid, "i"), Rect::new(-10., 8., 10., 8.));
+}
+
+/// Change one leaf, leaving a sibling eligible for reuse. Compare every
+/// fragment, including its descendants and the scrollable extent.
+fn compare_relayout(html: &str, change: &str) {
+    let mut doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
+    let stylist = Stylist::new(MediaContext::screen(800., 600.));
+    let viewport = Viewport {
+        width: 800.,
+        height: 600.,
+    };
+    let mut text = FixedTextSystem::new();
+    let mut measurements = BlockMeasurements::default();
+    let tree = build_box_tree(&doc, &stylist.style_document(&doc), &NoImages);
+    let mut old = layout_changed(&tree, viewport, &mut text, &mut measurements, None);
+    let node = doc
+        .descendants(NodeId::DOCUMENT)
+        .find(|&n| doc.attr(n, "id") == Some("dirty"))
+        .unwrap();
+    doc.set_attribute(node, "style", change);
+    let dirty = doc.ancestors(node).chain([node]).collect();
+    let tree = build_box_tree(&doc, &stylist.style_document(&doc), &NoImages);
+    let changed = layout_changed(&tree, viewport, &mut text, &mut measurements, Some((&mut old, &dirty)));
+    let full = layout(&tree, viewport, &mut text);
+    assert_eq!(changed, full);
+}
+
+#[test]
+fn relative_relayout_does_not_double_offset_a_sibling() {
+    compare_relayout(
+        "<!doctype html><body><div id=dirty></div>\
+         <div><div style='position:relative;left:17px;top:4px'>unchanged</div></div>",
+        "height:30px",
+    );
+}

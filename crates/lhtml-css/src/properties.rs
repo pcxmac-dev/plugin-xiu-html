@@ -60,6 +60,15 @@ impl Display {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BorderStyle {
     None,
     Hidden,
@@ -416,25 +425,44 @@ longhands! {
     /// `display`
     Display("display", display: Display => Display,
         inherited: false, initial: Display::Inline, parse: parse_display, compute: keep);
+    /// `position`
+    Position("position", position: Position => Position,
+        inherited: false, initial: Position::Static, parse: parse_position, compute: keep);
+    /// `top`
+    Top("top", top: LengthPercentageOrAuto => ComputedLengthOrAuto,
+        inherited: false, initial: ComputedLengthOrAuto::Auto,
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
+    /// `right`
+    Right("right", right: LengthPercentageOrAuto => ComputedLengthOrAuto,
+        inherited: false, initial: ComputedLengthOrAuto::Auto,
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
+    /// `bottom`
+    Bottom("bottom", bottom: LengthPercentageOrAuto => ComputedLengthOrAuto,
+        inherited: false, initial: ComputedLengthOrAuto::Auto,
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
+    /// `left`
+    Left("left", left: LengthPercentageOrAuto => ComputedLengthOrAuto,
+        inherited: false, initial: ComputedLengthOrAuto::Auto,
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
     /// `overflow`
     Overflow("overflow", overflow: Overflow => Overflow,
         inherited: false, initial: Overflow::Visible, parse: parse_overflow, compute: keep);
     /// `margin-top`
     MarginTop("margin-top", margin_top: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
-        parse: parse_margin, compute: compute_or_auto);
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
     /// `margin-right`
     MarginRight("margin-right", margin_right: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
-        parse: parse_margin, compute: compute_or_auto);
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
     /// `margin-bottom`
     MarginBottom("margin-bottom", margin_bottom: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
-        parse: parse_margin, compute: compute_or_auto);
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
     /// `margin-left`
     MarginLeft("margin-left", margin_left: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
-        parse: parse_margin, compute: compute_or_auto);
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
     /// `padding-top`
     PaddingTop("padding-top", padding_top: LengthPercentage => ComputedLength,
         inherited: false, initial: ComputedLength::ZERO, parse: parse_padding, compute: compute_length_percentage);
@@ -747,7 +775,20 @@ fn parse_display(input: &mut ValueParser<'_>) -> Option<Display> {
     )
 }
 
-fn parse_margin(input: &mut ValueParser<'_>) -> Option<LengthPercentageOrAuto> {
+fn parse_position(input: &mut ValueParser<'_>) -> Option<Position> {
+    keyword_of(
+        input,
+        &[
+            ("static", Position::Static),
+            ("relative", Position::Relative),
+            ("absolute", Position::Absolute),
+            ("fixed", Position::Fixed),
+            ("sticky", Position::Sticky),
+        ],
+    )
+}
+
+fn parse_length_percentage_or_auto(input: &mut ValueParser<'_>) -> Option<LengthPercentageOrAuto> {
     if input.keyword("auto") {
         return Some(LengthPercentageOrAuto::Auto);
     }
@@ -1202,7 +1243,7 @@ impl ShorthandId {
         match self {
             ShorthandId::Margin => four(
                 input,
-                parse_margin,
+                parse_length_percentage_or_auto,
                 [D::MarginTop, D::MarginRight, D::MarginBottom, D::MarginLeft],
             ),
             ShorthandId::Padding => four(
@@ -1607,6 +1648,43 @@ mod tests {
             assert_eq!(LonghandId::from_name(id.name()), Some(*id));
         }
         assert_eq!(LonghandId::from_name("MARGIN-TOP"), Some(LonghandId::MarginTop));
+    }
+
+    #[test]
+    fn position_and_offsets_compute_without_inheriting() {
+        use ComputedLengthOrAuto::{Auto, Length};
+        let initial = ComputedValues::initial();
+        assert_eq!(initial.position, Position::Static);
+        assert_eq!([initial.top, initial.right, initial.bottom, initial.left], [Auto; 4]);
+        for id in [L::Position, L::Top, L::Right, L::Bottom, L::Left] {
+            assert!(!id.inherited());
+        }
+        for (css, expected) in [
+            ("static", Position::Static),
+            ("relative", Position::Relative),
+            ("absolute", Position::Absolute),
+            ("fixed", Position::Fixed),
+            ("STICKY", Position::Sticky),
+        ] {
+            assert_eq!(compute(&parse("position", css).unwrap()).position, expected);
+        }
+        assert!(parse("position", "auto").is_err());
+        assert_eq!(
+            compute(&parse("top", "-0.5em").unwrap()).top,
+            Length(ComputedLength::Px(-8.0))
+        );
+        assert_eq!(
+            compute(&parse("right", "-25%").unwrap()).right,
+            Length(ComputedLength::Percent(-0.25))
+        );
+        assert_eq!(
+            compute(&parse("bottom", "0").unwrap()).bottom,
+            Length(ComputedLength::ZERO)
+        );
+        assert_eq!(compute(&parse("left", "auto").unwrap()).left, Auto);
+        for value in ["4", "none", "10px 20px"] {
+            assert!(parse("left", value).is_err());
+        }
     }
 
     #[test]
