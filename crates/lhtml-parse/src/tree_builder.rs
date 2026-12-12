@@ -10,6 +10,8 @@
 //! foster parenting and foreign-content rules. A fragment supplies a detached context element
 //! for its initial mode and adjusted current node. See CONFORMANCE.md for measured coverage.
 
+#[cfg(test)]
+mod attribute_limits;
 mod foreign;
 mod formatting;
 mod fragment;
@@ -399,6 +401,16 @@ fn element_slots(name: &QualName) -> usize {
     1 + usize::from(name.ns == Namespace::Html && name.local == "template")
 }
 
+fn attribute_bytes(attrs: &[Attribute]) -> usize {
+    attrs
+        .iter()
+        .map(|a| {
+            let prefix = a.name.prefix.as_ref().map_or(0, |p| p.len() + 1);
+            prefix + a.name.local.len() + a.value.len()
+        })
+        .sum()
+}
+
 impl TreeBuilder {
     pub fn new(mut doc: Document, options: TreeBuilderOptions) -> TreeBuilder {
         doc.set_tree_builder_options(options);
@@ -406,6 +418,7 @@ impl TreeBuilder {
             .filter_map(|i| doc.node_id(i))
             .map(|id| match doc.data(id) {
                 lhtml_dom::NodeData::Text(text) | lhtml_dom::NodeData::Comment(text) => text.len(),
+                lhtml_dom::NodeData::Element(element) => attribute_bytes(&element.attrs),
                 _ => 0,
             })
             .sum();
@@ -456,7 +469,7 @@ impl TreeBuilder {
         in_form: bool,
     ) -> TreeBuilder {
         let mut builder = TreeBuilder::new(doc, options);
-        if !builder.fits(element_slots(&context) + 1, 0) {
+        if !builder.fits(element_slots(&context) + 1, attribute_bytes(&attrs)) {
             return builder;
         }
         if in_form || (context.ns == Namespace::Html && context.local == "form") {
@@ -700,9 +713,26 @@ impl TreeBuilder {
         self.limit_reached
     }
 
-    /// Charge an insertion before allocating or extending anything. Once one fails, the
-    /// partial tree is final, including during implied insertions for the same token.
-    fn fits(&mut self, nodes: usize, bytes: usize) -> bool {
+    pub(crate) fn remaining_text_bytes(&self) -> usize {
+        self.options.limits.max_text_bytes.saturating_sub(self.text_bytes)
+    }
+
+    pub(crate) fn attribute_budget_exhausted(&mut self, position: SourcePosition) {
+        self.position = position;
+        if self.mode == InsertionMode::InTableText {
+            self.flush_table_text(&mut None);
+        }
+        if self.limit_reached.is_none() {
+            self.stop_for_text_limit();
+        }
+    }
+
+    fn stop_for_text_limit(&mut self) {
+        self.limit_reached = Some(crate::TreeLimit::TextBytes);
+        self.error("tree text byte limit reached");
+    }
+
+    fn can_fit(&mut self, nodes: usize, bytes: usize) -> bool {
         if self.limit_reached.is_some() {
             return false;
         }
@@ -711,20 +741,34 @@ impl TreeBuilder {
             self.limit_reached = Some(crate::TreeLimit::Nodes);
             self.error("tree node limit reached");
         } else if self.text_bytes.saturating_add(bytes) > limits.max_text_bytes {
-            self.limit_reached = Some(crate::TreeLimit::TextBytes);
-            self.error("tree text byte limit reached");
+            self.stop_for_text_limit();
         } else {
-            self.text_bytes += bytes;
             return true;
         }
         false
+    }
+
+    /// Charge before committing the insertion. A rejected insertion leaves the prefix intact.
+    fn fits(&mut self, nodes: usize, bytes: usize) -> bool {
+        if !self.can_fit(nodes, bytes) {
+            return false;
+        }
+        self.text_bytes += bytes;
+        true
+    }
+
+    fn merge_attributes(&mut self, id: NodeId, mut attrs: Vec<Attribute>) {
+        self.doc.element(id).unwrap().retain_missing_attributes(&mut attrs);
+        if self.fits(0, attribute_bytes(&attrs)) {
+            self.doc.element_mut(id).unwrap().attrs.extend(attrs);
+        }
     }
 
     fn insert_element(&mut self, name: QualName, mut attrs: Vec<Attribute>) -> Option<NodeId> {
         if matches!(name.ns, Namespace::MathMl | Namespace::Svg) {
             foreign::adjust_attributes(name.ns, &mut attrs);
         }
-        if !self.fits(element_slots(&name), 0) {
+        if !self.fits(element_slots(&name), attribute_bytes(&attrs)) {
             return None;
         }
         let (parent, before) = self.insertion_location(None);
@@ -1295,7 +1339,7 @@ impl TreeBuilder {
                 if !self.template_on_stack()
                     && let Some(&html) = self.open.first()
                 {
-                    self.doc.add_missing_attributes(html, tag.attrs);
+                    self.merge_attributes(html, tag.attrs);
                 }
             }
             "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template"
@@ -1307,7 +1351,7 @@ impl TreeBuilder {
                     && self.doc.is_html_element(body, "body")
                 {
                     self.frameset_ok = false;
-                    self.doc.add_missing_attributes(body, tag.attrs);
+                    self.merge_attributes(body, tag.attrs);
                 }
             }
             "frameset" => self.frameset_in_body(tag),

@@ -10,6 +10,8 @@
 //! state U+0000 reaches tree construction, which ignores it in HTML body text and replaces it
 //! in foreign text. Script data supports escaped and double-escaped text.
 
+use std::collections::HashSet;
+
 use lhtml_dom::Attribute;
 
 use crate::entities::{match_named, numeric_value};
@@ -149,6 +151,17 @@ enum Markup {
     Skip,
 }
 
+#[cfg(not(test))]
+type AttributeNames = HashSet<String>;
+#[cfg(test)]
+type AttributeNames = HashSet<tests::CountedName, std::hash::BuildHasherDefault<std::hash::DefaultHasher>>;
+
+struct TagAttributes {
+    names: AttributeNames,
+    longest_name: usize,
+    bytes_left: usize,
+}
+
 fn is_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{c}' | ' ')
 }
@@ -230,24 +243,34 @@ impl Tokenizer {
 
     /// The next token; [`Token::Eof`] at the end, and again after it.
     pub fn next_token(&mut self) -> Token {
+        self.next_token_with_attribute_budget(usize::MAX)
+            .expect("unlimited attribute budget")
+    }
+
+    /// As in `next_token`, stopping within a tag if its attributes exceed the
+    /// tree builder's remaining UTF-8 byte budget. A partial tag is never emitted.
+    pub(crate) fn next_token_with_attribute_budget(&mut self, remaining: usize) -> Option<Token> {
         let token = match self.state {
-            TokenizerState::PlainText => self.plaintext(),
-            TokenizerState::CdataSection => self.cdata_section().unwrap_or_else(|| self.data()),
-            TokenizerState::RcData => self.raw_text(true),
-            TokenizerState::RawText => self.raw_text(false),
+            TokenizerState::PlainText => Some(self.plaintext()),
+            TokenizerState::CdataSection => match self.cdata_section() {
+                Some(token) => Some(token),
+                None => self.data(remaining),
+            },
+            TokenizerState::RcData => self.raw_text(true, remaining),
+            TokenizerState::RawText => self.raw_text(false, remaining),
             TokenizerState::ScriptData
             | TokenizerState::ScriptDataEscaped
             | TokenizerState::ScriptDataEscapedDash
             | TokenizerState::ScriptDataEscapedDashDash
             | TokenizerState::ScriptDataDoubleEscaped
             | TokenizerState::ScriptDataDoubleEscapedDash
-            | TokenizerState::ScriptDataDoubleEscapedDashDash => self.script_data(),
-            _ => self.data(),
-        };
+            | TokenizerState::ScriptDataDoubleEscapedDashDash => self.script_data(remaining),
+            _ => self.data(remaining),
+        }?;
         if let Token::StartTag(tag) = &token {
             self.last_start_tag = Some(tag.name.clone());
         }
-        token
+        Some(token)
     }
 
     // ---- reading the input ----
@@ -332,7 +355,7 @@ impl Tokenizer {
 
     // ---- the states ----
 
-    fn data(&mut self) -> Token {
+    fn data(&mut self, remaining: usize) -> Option<Token> {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             match c {
@@ -344,16 +367,16 @@ impl Tokenizer {
                         .peek(1)
                         .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '!' | '/' | '?')) =>
                 {
-                    return Token::Characters(text);
+                    return Some(Token::Characters(text));
                 }
-                '<' => match self.markup() {
-                    Markup::Token(token) => return token,
+                '<' => match self.markup(remaining)? {
+                    Markup::Token(token) => return Some(token),
                     Markup::Text(chars) => text.push_str(chars),
                     Markup::Skip => {}
                 },
                 '&' => {
                     self.bump();
-                    self.character_reference(false, &mut text);
+                    self.text_reference(&mut text);
                 }
                 '\0' => {
                     // emitted as it is: the tree builder drops it in HTML content and makes
@@ -368,11 +391,11 @@ impl Tokenizer {
                 }
             }
         }
-        if text.is_empty() {
+        Some(if text.is_empty() {
             Token::Eof
         } else {
             Token::Characters(text)
-        }
+        })
     }
 
     fn plaintext(&mut self) -> Token {
@@ -389,7 +412,7 @@ impl Tokenizer {
 
     /// RCDATA and RAWTEXT: text up to the appropriate end tag (the last start
     /// tag's name), which is then tokenized in the data state.
-    fn raw_text(&mut self, character_references: bool) -> Token {
+    fn raw_text(&mut self, character_references: bool, remaining: usize) -> Option<Token> {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             if c == '<' && self.at_appropriate_end_tag() {
@@ -398,24 +421,24 @@ impl Tokenizer {
             }
             if c == '&' && character_references {
                 self.bump();
-                self.character_reference(false, &mut text);
+                self.text_reference(&mut text);
             } else {
                 text.push(self.bump_replacing_null().expect("peeked text character"));
             }
         }
         if !text.is_empty() {
-            Token::Characters(text)
+            Some(Token::Characters(text))
         } else if self.state == TokenizerState::Data {
-            self.data()
+            self.data(remaining)
         } else {
-            Token::Eof
+            Some(Token::Eof)
         }
     }
 
     /// Script data, including comment-like escapes (HTML 13.2.5.4, 13.2.5.15-32).
     /// A delimited `<script` in escaped text starts a double escape. Its closing
     /// `</script` is still text, even when it looks like the appropriate end tag.
-    fn script_data(&mut self) -> Token {
+    fn script_data(&mut self, remaining: usize) -> Option<Token> {
         use TokenizerState::{
             ScriptData, ScriptDataDoubleEscaped as Double, ScriptDataDoubleEscapedDash as DoubleDash,
             ScriptDataDoubleEscapedDashDash as DoubleDashDash, ScriptDataEscaped as Escaped,
@@ -427,9 +450,9 @@ impl Tokenizer {
             if c == '<' && !double && self.at_appropriate_end_tag() {
                 self.state = TokenizerState::Data;
                 return if text.is_empty() {
-                    self.data()
+                    self.data(remaining)
                 } else {
-                    Token::Characters(text)
+                    Some(Token::Characters(text))
                 };
             }
             if self.state == ScriptData && c == '<' && self.lookahead("<!--") {
@@ -473,11 +496,11 @@ impl Tokenizer {
             self.error(ParseErrorCode::EofInScriptHtmlCommentLikeText);
             self.state = ScriptData;
         }
-        if text.is_empty() {
+        Some(if text.is_empty() {
             Token::Eof
         } else {
             Token::Characters(text)
-        }
+        })
     }
 
     fn at_appropriate_end_tag(&self) -> bool {
@@ -501,8 +524,8 @@ impl Tokenizer {
     }
 
     /// At a `<`: a tag, a comment, a DOCTYPE, or text.
-    fn markup(&mut self) -> Markup {
-        match self.peek(1) {
+    fn markup(&mut self, remaining: usize) -> Option<Markup> {
+        Some(match self.peek(1) {
             Some('!') => {
                 self.bump_n(2);
                 self.markup_declaration().map_or(Markup::Skip, Markup::Token)
@@ -510,7 +533,7 @@ impl Tokenizer {
             Some('/') => {
                 self.bump_n(2);
                 match self.peek(0) {
-                    Some(c) if c.is_ascii_alphabetic() => Markup::Token(self.tag(true)),
+                    Some(c) if c.is_ascii_alphabetic() => Markup::Token(self.tag(true, remaining)?),
                     Some('>') => {
                         self.error(ParseErrorCode::MissingEndTagName);
                         self.bump();
@@ -528,7 +551,7 @@ impl Tokenizer {
             }
             Some(c) if c.is_ascii_alphabetic() => {
                 self.bump();
-                Markup::Token(self.tag(false))
+                Markup::Token(self.tag(false, remaining)?)
             }
             Some('?') => {
                 self.bump();
@@ -545,12 +568,17 @@ impl Tokenizer {
                 self.error_on_current_input(ParseErrorCode::InvalidFirstCharacterOfTagName);
                 Markup::Text("<")
             }
-        }
+        })
     }
 
     /// A start or end tag, from its name's first character.
-    fn tag(&mut self, end: bool) -> Token {
+    fn tag(&mut self, end: bool, remaining: usize) -> Option<Token> {
         let mut tag = Tag::default();
+        let mut attributes = TagAttributes {
+            names: AttributeNames::default(),
+            longest_name: 0,
+            bytes_left: remaining,
+        };
         while let Some(c) = self.peek(0) {
             if is_space(c) || c == '/' || c == '>' {
                 break;
@@ -563,7 +591,7 @@ impl Tokenizer {
             match self.peek(0) {
                 None => {
                     self.error(ParseErrorCode::EofInTag);
-                    return Token::Eof;
+                    return Some(Token::Eof);
                 }
                 Some('>') => break,
                 Some('/') => {
@@ -576,7 +604,7 @@ impl Tokenizer {
                         self.error_on_current_input(ParseErrorCode::UnexpectedSolidusInTag);
                     }
                 }
-                Some(_) => self.attribute(&mut tag.attrs),
+                Some(_) => self.attribute(&mut tag.attrs, &mut attributes)?,
             }
         }
         if end {
@@ -589,11 +617,17 @@ impl Tokenizer {
             }
         }
         self.bump(); // The '>' that triggered tag emission.
-        if end { Token::EndTag(tag) } else { Token::StartTag(tag) }
+        Some(if end { Token::EndTag(tag) } else { Token::StartTag(tag) })
     }
 
     /// One attribute: its name, then `=` and a quoted or unquoted value if there is one.
-    fn attribute(&mut self, attrs: &mut Vec<Attribute>) {
+    fn attribute(&mut self, attrs: &mut Vec<Attribute>, tag: &mut TagAttributes) -> Option<()> {
+        // A duplicate costs no bytes, even if the first spelling used up the budget.
+        // Beyond the longest stored name a candidate can only be a new attribute.
+        let name_limit = tag.bytes_left.max(tag.longest_name);
+        if name_limit == 0 {
+            return None;
+        }
         let mut name = String::new();
         if self.peek(0) == Some('=') {
             self.error(ParseErrorCode::UnexpectedEqualsSignBeforeAttributeName);
@@ -608,16 +642,29 @@ impl Tokenizer {
                 self.error(ParseErrorCode::UnexpectedCharacterInAttributeName);
             }
             let c = self.bump_replacing_null().expect("peeked attribute name character");
+            if c.len_utf8() > name_limit - name.len() {
+                return None;
+            }
             name.push(c.to_ascii_lowercase());
         }
         // The attribute name state checks for a duplicate upon leaving the state.
         // A discarded attribute's value is still tokenized and may report later errors.
-        let duplicate = attrs.iter().any(|a| a.name.local == name);
+        let duplicate = !tag.names.insert(name.as_str().into());
         if duplicate {
             self.error(ParseErrorCode::DuplicateAttribute);
+        } else {
+            tag.bytes_left = tag.bytes_left.checked_sub(name.len())?;
+            tag.longest_name = tag.longest_name.max(name.len());
         }
         self.skip_spaces();
         let mut value = String::new();
+        let mut append = |c: char| {
+            if !duplicate {
+                tag.bytes_left = tag.bytes_left.checked_sub(c.len_utf8())?;
+                value.push(c);
+            }
+            Some(())
+        };
         if self.peek(0) == Some('=') {
             self.bump();
             self.skip_spaces();
@@ -634,8 +681,8 @@ impl Tokenizer {
                                 }
                                 break;
                             }
-                            Some('&') => self.character_reference(true, &mut value),
-                            Some(c) => value.push(c),
+                            Some('&') => self.character_reference(true, &mut append)?,
+                            Some(c) => append(c)?,
                         }
                     }
                 }
@@ -647,12 +694,12 @@ impl Tokenizer {
                         }
                         if c == '&' {
                             self.bump();
-                            self.character_reference(true, &mut value);
+                            self.character_reference(true, &mut append)?;
                         } else {
                             if matches!(c, '"' | '\'' | '<' | '=' | '`') {
                                 self.error(ParseErrorCode::UnexpectedCharacterInUnquotedAttributeValue);
                             }
-                            value.push(self.bump_replacing_null().expect("peeked attribute value character"));
+                            append(self.bump_replacing_null().expect("peeked attribute value character"))?;
                         }
                     }
                 }
@@ -661,6 +708,7 @@ impl Tokenizer {
         if !duplicate {
             attrs.push(Attribute::new(name, value));
         }
+        Some(())
     }
 
     /// After `<!`: a comment, a DOCTYPE, or a bogus comment.
@@ -933,8 +981,17 @@ impl Tokenizer {
         }
     }
 
-    /// After `&`: a character reference's text, or `&` itself when there is none.
-    fn character_reference(&mut self, in_attribute: bool, out: &mut String) {
+    fn text_reference(&mut self, out: &mut String) {
+        self.character_reference(false, |c| {
+            out.push(c);
+            Some(())
+        })
+        .expect("unlimited text output");
+    }
+
+    /// After `&`: emit the reference, or its original spelling. The attribute sink
+    /// can stop even in the middle of an unknown name in the ambiguous ampersand state.
+    fn character_reference(&mut self, in_attribute: bool, mut emit: impl FnMut(char) -> Option<()>) -> Option<()> {
         match self.peek(0) {
             Some('#') => {
                 self.bump();
@@ -950,11 +1007,12 @@ impl Tokenizer {
                 }
                 if digits == 0 {
                     self.error_on_current_input(ParseErrorCode::AbsenceOfDigitsInNumericCharacterReference);
-                    out.push_str("&#");
+                    emit('&')?;
+                    emit('#')?;
                     if let Some(x) = prefix {
-                        out.push(x);
+                        emit(x)?;
                     }
-                    return;
+                    return Some(());
                 }
                 if self.peek(0) == Some(';') {
                     self.bump();
@@ -971,7 +1029,7 @@ impl Tokenizer {
                     }
                     _ => {}
                 }
-                out.push(numeric_value(number));
+                emit(numeric_value(number))?;
             }
             Some(c) if c.is_ascii_alphanumeric() => {
                 let rest = &self.input[self.pos..];
@@ -980,22 +1038,23 @@ impl Tokenizer {
                         let next = rest.get(m.len).copied();
                         if in_attribute && !m.semicolon && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric()) {
                             // historical: left as written inside an attribute value
-                            out.push('&');
-                            return;
+                            return emit('&');
                         }
                         self.bump_n(m.len);
                         if !m.semicolon {
                             self.error(ParseErrorCode::MissingSemicolonAfterCharacterReference);
                         }
-                        out.push_str(m.value);
+                        for c in m.value.chars() {
+                            emit(c)?;
+                        }
                     }
                     None => {
-                        out.push('&');
+                        emit('&')?;
                         // Ambiguous ampersand state: emit the name as it is consumed.
                         // A following semicolon gets the diagnostic at its own position.
                         while let Some(c) = self.peek(0).filter(char::is_ascii_alphanumeric) {
                             self.bump();
-                            out.push(c);
+                            emit(c)?;
                         }
                         if self.peek(0) == Some(';') {
                             self.error(ParseErrorCode::UnknownNamedCharacterReference);
@@ -1003,14 +1062,88 @@ impl Tokenizer {
                     }
                 }
             }
-            _ => out.push('&'),
+            _ => emit('&')?,
         }
+        Some(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+
+    // Count the operations actually performed by the index, including rehashes and
+    // collision comparisons. A fixed hash seed makes the work bound reproducible.
+    thread_local! { static NAME_OPERATIONS: Cell<usize> = const { Cell::new(0) }; }
+    #[derive(Eq)]
+    pub(super) struct CountedName(String);
+
+    impl From<&str> for CountedName {
+        fn from(name: &str) -> Self {
+            Self(name.to_owned())
+        }
+    }
+
+    impl Hash for CountedName {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            NAME_OPERATIONS.set(NAME_OPERATIONS.get() + 1);
+            self.0.hash(state);
+        }
+    }
+
+    impl PartialEq for CountedName {
+        fn eq(&self, other: &Self) -> bool {
+            NAME_OPERATIONS.set(NAME_OPERATIONS.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    #[test]
+    fn distinct_attribute_names_take_linear_work() {
+        for count in [64, 128, 256] {
+            let mut html = String::from("<div");
+            for i in 0..count {
+                use std::fmt::Write;
+                write!(&mut html, " a{i:03}=v").unwrap();
+            }
+            html.push('>');
+            NAME_OPERATIONS.set(0);
+            let Token::StartTag(tag) = Tokenizer::new(&html).next_token() else {
+                panic!("expected div");
+            };
+            assert_eq!(tag.attrs.len(), count);
+            let work = NAME_OPERATIONS.get();
+            assert!(
+                (count..8 * count).contains(&work),
+                "{count} names needed {work} operations"
+            );
+        }
+    }
+
+    #[test]
+    fn attribute_budget_stops_at_the_first_excess_byte() {
+        for (html, budget, suffix) in [
+            ("<i abcdef='v'>", 2, "def='v'>"),
+            ("<i a='abcdef'>", 3, "def'>"),
+            ("<i a=&unknown;>", 3, "known;>"),
+            ("<i a=&#x100;more>", 2, "more>"),
+            ("<i a='&acE;more'>", 4, "more'>"),
+        ] {
+            let mut t = Tokenizer::new(html);
+            assert_eq!(t.next_token_with_attribute_budget(budget), None, "{html}");
+            assert_eq!(t.input[t.pos..].iter().collect::<String>(), suffix);
+        }
+
+        let mut t = Tokenizer::new("<i A='&amp;' a='&unknown;' a=unused>");
+        assert_eq!(t.next_token_with_attribute_budget(2), Some(start("i", &[("a", "&")])));
+        assert!(
+            t.take_errors()
+                .iter()
+                .any(|e| e.code == ParseErrorCode::UnknownNamedCharacterReference)
+        );
+    }
 
     fn tokens(input: &str) -> Vec<Token> {
         let mut t = Tokenizer::new(input);

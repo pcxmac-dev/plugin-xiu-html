@@ -57,7 +57,12 @@ impl TreeBuilder {
             .map(|(pos, _)| pos);
         if let Some(start) = start {
             for pos in start..self.formatting.len() {
-                let element = self.doc.element(self.formatting[pos].unwrap()).unwrap();
+                let old = self.formatting[pos].unwrap();
+                let bytes = attribute_bytes(&self.doc.element(old).unwrap().attrs);
+                if !self.can_fit(1, bytes) {
+                    return;
+                }
+                let element = self.doc.element(old).unwrap();
                 let Some(id) = self.insert_element(element.name.clone(), element.attrs.clone()) else {
                     return;
                 };
@@ -215,19 +220,24 @@ impl TreeBuilder {
             let common = self.open[stack_pos - 1];
             let (parent, before) = self.insertion_location(Some(common));
             // Only the first three nodes examined by the inner loop can be cloned.
-            let wrappers = self.open[stack_pos + 1..block_pos]
+            let mut wrappers = 0;
+            let mut bytes = attribute_bytes(&self.doc.element(formatting).unwrap().attrs);
+            for &id in self.open[stack_pos + 1..block_pos]
                 .iter()
                 .rev()
                 .take(3)
                 .filter(|&&id| self.formatting.iter().rev().any(|&entry| entry == Some(id)))
-                .count();
+            {
+                wrappers += 1;
+                bytes += attribute_bytes(&self.doc.element(id).unwrap().attrs);
+            }
             if block_pos >= MAX_TREE_DEPTH || !self.adoption_depth_fits(block, parent, wrappers) {
                 self.open.remove_at(stack_pos, &self.doc);
                 self.remove_formatting(list_pos);
                 return;
             }
             // Reserve every clone before detaching the block or modifying either list.
-            if !self.fits(wrappers + 1, 0) {
+            if !self.fits(wrappers + 1, bytes) {
                 return;
             }
             let tail = self.open[block_pos + 1..].to_vec();

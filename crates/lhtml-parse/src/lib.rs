@@ -235,7 +235,10 @@ fn run(
     builder.errors.set_limit(options.max_errors);
     while builder.limit_reached().is_none() {
         tokenizer.set_cdata_allowed(builder.adjusted_current_node_is_foreign());
-        let token = tokenizer.next_token();
+        let Some(token) = tokenizer.next_token_with_attribute_budget(builder.remaining_text_bytes()) else {
+            builder.attribute_budget_exhausted(tokenizer.position());
+            break;
+        };
         let at_end = token == Token::Eof;
         if let Some(state) = builder.process(token, tokenizer.position()) {
             tokenizer.set_state(state);

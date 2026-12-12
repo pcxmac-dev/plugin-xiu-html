@@ -102,7 +102,7 @@ impl TreeBuilder {
         let mut pending = vec![(first, parent, depth)];
         while let Some((source, parent, depth)) = pending.pop() {
             let (nodes, bytes) = match self.doc.data(source) {
-                NodeData::Element(e) => (element_slots(&e.name), 0),
+                NodeData::Element(e) => (element_slots(&e.name), attribute_bytes(&e.attrs)),
                 NodeData::Text(s) | NodeData::Comment(s) => (1, s.len()),
                 _ => continue,
             };

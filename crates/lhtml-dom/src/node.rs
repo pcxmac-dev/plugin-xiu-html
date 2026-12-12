@@ -155,6 +155,18 @@ pub struct Element {
 }
 
 impl Element {
+    /// Keep the first new occurrence of each attribute, in source order, for a merge.
+    pub fn retain_missing_attributes(&self, attrs: &mut Vec<Attribute>) {
+        if attrs.is_empty() {
+            return;
+        }
+        let mut seen: std::collections::HashSet<_> = self.attrs.iter().map(|a| &a.name).collect();
+        // Decide before moving the attributes so the index can borrow all names.
+        let keep: Vec<_> = attrs.iter().map(|a| seen.insert(&a.name)).collect();
+        let mut keep = keep.into_iter();
+        attrs.retain(|_| keep.next().unwrap());
+    }
+
     /// The value of the attribute in no namespace with this local name.
     pub fn attr(&self, local: &str) -> Option<&str> {
         self.attrs

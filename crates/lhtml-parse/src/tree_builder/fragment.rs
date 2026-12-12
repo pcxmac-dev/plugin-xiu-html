@@ -119,7 +119,7 @@ impl TreeBuilder {
         Step::Reprocess(token)
     }
 
-    fn flush_table_text(&mut self, switch: &mut Option<TokenizerState>) {
+    pub(super) fn flush_table_text(&mut self, switch: &mut Option<TokenizerState>) {
         let pending = std::mem::take(&mut self.pending_table_text);
         self.text_bytes -= pending.len();
         self.mode = self.original_mode;

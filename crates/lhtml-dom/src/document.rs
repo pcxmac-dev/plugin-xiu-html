@@ -10,7 +10,7 @@ use crate::node::{Attribute, Doctype, Element, Namespace, Node, NodeData, NodeId
 pub struct TreeLimits {
     /// All arena nodes, including the document (the minimum effective limit is one).
     pub max_nodes: usize,
-    /// UTF-8 content bytes in text and comment nodes, including merged text.
+    /// UTF-8 bytes in text, comments, attribute qualified names and attribute values.
     pub max_text_bytes: usize,
 }
 
@@ -419,13 +419,10 @@ impl Document {
 
     /// Gives an element each attribute it does not already have (a second `<html>` or
     /// `<body>` start tag in the body).
-    pub fn add_missing_attributes(&mut self, id: NodeId, attrs: Vec<Attribute>) {
+    pub fn add_missing_attributes(&mut self, id: NodeId, mut attrs: Vec<Attribute>) {
         if let Some(element) = self.element_mut(id) {
-            for attr in attrs {
-                if !element.attrs.iter().any(|a| a.name == attr.name) {
-                    element.attrs.push(attr);
-                }
-            }
+            element.retain_missing_attributes(&mut attrs);
+            element.attrs.extend(attrs);
         }
     }
 
@@ -620,7 +617,15 @@ mod tests {
     fn attributes_are_added_only_when_missing() {
         let mut d = doc();
         let body = d.create_element(QualName::html("body"), vec![Attribute::new("class", "a")]);
-        d.add_missing_attributes(body, vec![Attribute::new("class", "b"), Attribute::new("id", "x")]);
+        d.add_missing_attributes(
+            body,
+            vec![
+                Attribute::new("class", "b"),
+                Attribute::new("id", "x"),
+                Attribute::new("id", "y"),
+            ],
+        );
+        assert_eq!(d.element(body).unwrap().attrs.len(), 2);
         assert_eq!(d.attr(body, "class"), Some("a"));
         assert_eq!(d.attr(body, "id"), Some("x"));
         d.set_attribute(body, "class", "c");

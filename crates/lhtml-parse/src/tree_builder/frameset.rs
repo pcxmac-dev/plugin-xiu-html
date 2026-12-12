@@ -7,7 +7,7 @@ impl TreeBuilder {
         if self.frameset_ok
             && let Some(&body) = self.open.get(1)
             && self.doc.is_html_element(body, "body")
-            && self.fits(1, 0)
+            && self.can_fit(1, attribute_bytes(&tag.attrs))
         {
             self.doc.detach(body);
             self.open.truncate(1, &self.doc);
