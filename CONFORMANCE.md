@@ -92,7 +92,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/noscript01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
 | upstream/tree-construction/pending-spec-changes.dat | tree-errors | 2 | 1 | 0 | 66.7% |
-| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 25 | 8 | 0 | 75.8% |
+| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 33 | 0 | 0 | 100.0% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
@@ -104,7 +104,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tables01.dat | tree-errors | 16 | 3 | 0 | 84.2% |
 | upstream/tree-construction/template.dat | tree-errors | 109 | 3 | 0 | 97.3% |
 | upstream/tree-construction/tests1.dat | tree-errors | 108 | 4 | 0 | 96.4% |
-| upstream/tree-construction/tests10.dat | tree-errors | 46 | 8 | 0 | 85.2% |
+| upstream/tree-construction/tests10.dat | tree-errors | 47 | 7 | 0 | 87.0% |
 | upstream/tree-construction/tests11.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests12.dat | tree-errors | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | tree-errors | 7 | 0 | 0 | 100.0% |
@@ -132,7 +132,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tricky01.dat | tree-errors | 8 | 1 | 0 | 88.9% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | tree-errors | 49 | 3 | 0 | 94.2% |
-| upstream/tree-construction/webkit02.dat | tree-errors | 42 | 6 | 1 | 85.7% |
+| upstream/tree-construction/webkit02.dat | tree-errors | 43 | 5 | 1 | 87.8% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
 | upstream/tokenizer/domjs.test | tokens | 59 | 0 | 0 | 100.0% |

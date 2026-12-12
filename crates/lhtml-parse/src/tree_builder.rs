@@ -1677,6 +1677,9 @@ impl TreeBuilder {
     fn foreign_content(&mut self, token: Token) -> Step {
         match token {
             Token::Characters(text) => {
+                for _ in text.matches('\0') {
+                    self.error("U+0000 in foreign content");
+                }
                 if self.frameset_ok && text.chars().any(|c| c != '\0' && !is_space(c)) {
                     self.frameset_ok = false;
                 }
@@ -1721,7 +1724,11 @@ impl TreeBuilder {
                 let foreign = self.open.last_foreign(&tag.name);
                 let html = self.open.last_boundary(Boundary::Html);
                 if foreign > html {
-                    self.open.truncate(foreign.unwrap(), &self.doc);
+                    let pos = foreign.unwrap();
+                    if pos + 1 != self.open.len() {
+                        self.error("foreign end tag closes elements left open");
+                    }
+                    self.open.truncate(pos, &self.doc);
                 } else if html.is_some() {
                     return self.in_body_end(tag, &mut None);
                 }
@@ -1756,6 +1763,20 @@ mod tests {
             let result = parse_str(&format!("<!doctype html>{input}"), url.clone(), &Default::default());
             assert_eq!(result.errors.len(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn foreign_ancestor_ends_and_null_characters_are_diagnosed() {
+        let parsed = parse_str(
+            "<!doctype html><svg><g>\0\0</svg>",
+            Url::parse("about:blank").unwrap(),
+            &Default::default(),
+        );
+        assert_eq!(parsed.errors.len(), 5);
+        assert_eq!(
+            parsed.document.text_content(parsed.document.body().unwrap()),
+            "\u{fffd}\u{fffd}"
+        );
     }
 
     #[test]
