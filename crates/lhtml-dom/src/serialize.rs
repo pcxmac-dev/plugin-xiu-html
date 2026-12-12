@@ -258,16 +258,19 @@ impl Document {
             NodeData::Document | NodeData::DocumentFragment => stack.push(HtmlStep::Children(id)),
             NodeData::Doctype(doctype) => {
                 out.push_str("<!DOCTYPE");
+                let public = !doctype.public_id.is_empty() && representable_identifier(&doctype.public_id);
+                let system = !doctype.system_id.is_empty() && representable_identifier(&doctype.system_id);
                 if representable_doctype_name(&doctype.name) {
                     out.push(' ');
                     out.push_str(&doctype.name);
+                } else if public || system {
+                    out.push_str(" html");
                 }
-                let public = !doctype.public_id.is_empty() && representable_identifier(&doctype.public_id);
                 if public {
                     out.push_str(" PUBLIC");
                     write_identifier(&doctype.public_id, out);
                 }
-                if !doctype.system_id.is_empty() && representable_identifier(&doctype.system_id) {
+                if system {
                     if !public {
                         out.push_str(" SYSTEM");
                     }
@@ -442,12 +445,13 @@ mod tests {
     }
 
     #[test]
-    fn trusted_dump_omits_unrepresentable_doctype_names() {
+    fn trusted_dump_preserves_doctype_identifiers_with_a_representable_name() {
         for (name, public_id, system_id, expected) in [
             ("html><script>x</script", "", "", "<!DOCTYPE>"),
-            ("html x", "ok", "", r#"<!DOCTYPE PUBLIC "ok">"#),
-            ("", "", "ok", r#"<!DOCTYPE SYSTEM "ok">"#),
-            ("html\0", "pub", "sys", r#"<!DOCTYPE PUBLIC "pub" "sys">"#),
+            ("html x", "ok", "", r#"<!DOCTYPE html PUBLIC "ok">"#),
+            ("", "", "ok", r#"<!DOCTYPE html SYSTEM "ok">"#),
+            ("html\0", "pub", "sys", r#"<!DOCTYPE html PUBLIC "pub" "sys">"#),
+            ("HTML", "", "", "<!DOCTYPE HTML>"),
         ] {
             let mut doc = Document::new(Url::parse("file:///page.html").unwrap());
             let id = doc.create_doctype(Doctype {
@@ -457,7 +461,11 @@ mod tests {
             });
             doc.append_child(NodeId::DOCUMENT, id);
             assert_eq!(doc.to_html(NodeId::DOCUMENT), expected, "{name:?}");
-            assert_eq!(doc.serialize_for_reparse(NodeId::DOCUMENT), Err(id), "{name:?}");
+            if name == "HTML" {
+                assert_eq!(doc.serialize_for_reparse(NodeId::DOCUMENT).unwrap(), expected);
+            } else {
+                assert_eq!(doc.serialize_for_reparse(NodeId::DOCUMENT), Err(id), "{name:?}");
+            }
         }
     }
 
