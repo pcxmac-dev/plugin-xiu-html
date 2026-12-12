@@ -3,6 +3,21 @@
 use super::*;
 use lhtml_dom::NodeData;
 
+// A single select defaults to one row. Parse the HTML non-negative integer
+// prefix only until it exceeds one, so even an arbitrarily large size fits.
+fn has_multiple_rows(size: &str) -> bool {
+    let value = size.trim_start_matches(is_space);
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    let mut rows = 0;
+    for digit in digits.bytes().take_while(u8::is_ascii_digit) {
+        rows = 10 * rows + (digit - b'0');
+        if rows > 1 {
+            return true;
+        }
+    }
+    false
+}
+
 impl TreeBuilder {
     pub(super) fn update_selectedcontent(&mut self) {
         // Find targets in tree order before creating any copies. Count a template's
@@ -82,12 +97,8 @@ impl TreeBuilder {
                 pending.push((child, disabled));
             }
         }
-        let size = self
-            .doc
-            .attr(select, "size")
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(1);
-        selected.or(first_enabled.filter(|_| size <= 1))
+        let multiple_rows = self.doc.attr(select, "size").is_some_and(has_multiple_rows);
+        selected.or(first_enabled.filter(|_| !multiple_rows))
     }
 
     fn copy_option_children(&mut self, option: NodeId, target: NodeId, depth: usize) {
@@ -201,6 +212,31 @@ mod tests {
                 .find(|&n| doc.is_html_element(n, "selectedcontent"))
                 .unwrap();
             assert_eq!(doc.text_content(target), want, "{input}");
+        }
+    }
+
+    #[test]
+    fn implicit_selection_uses_the_html_size_prefix() {
+        for (size, want) in [
+            ("2abc", "fallback"),
+            ("2 0", "fallback"),
+            ("4294967296", "fallback"),
+            (" \t\n\x0c+0002tail", "fallback"),
+            ("00001tail", "first"),
+            ("0", "first"),
+            ("-0", "first"),
+            ("-2", "first"),
+            ("+ 2", "first"),
+            ("\u{a0}2", "first"),
+            ("\x0b2", "first"),
+        ] {
+            let input = format!("<select size='{size}'><button><selectedcontent>fallback</button><option>first");
+            let doc = render(&input, &ParseOptions::default()).document;
+            let target = doc
+                .descendants(NodeId::DOCUMENT)
+                .find(|&n| doc.is_html_element(n, "selectedcontent"))
+                .unwrap();
+            assert_eq!(doc.text_content(target), want, "{size:?}");
         }
     }
 }
