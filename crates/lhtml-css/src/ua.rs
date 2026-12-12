@@ -174,8 +174,6 @@ mod tests {
                 "border-spacing",
                 "border-collapse",
                 "text-indent",
-                "vertical-align",
-                "overflow",
                 "object-fit",
             ]
         );

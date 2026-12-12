@@ -281,6 +281,11 @@ At base `d8284ef`, the runner found 417 failing upstream tree dumps. Each tree i
 
 ## Layout and text
 
+Inline boxes, inline-blocks and images support `vertical-align` baseline, top, bottom, text-top, text-bottom,
+lengths and percentages of the element's line height. Middle uses half an em for x-height. Sub and super
+use baseline. Single-keyword `overflow` selects the inline-block baseline. Clipping, scrolling and table-cell
+alignment remain unimplemented.
+
 **[Offline WPT box-model results (T34)](WPT.md).** The parser suites stop at tokens and the DOM. T34 covers the offline WPT
 inventory and the first box-model reftests for dimensions, padding, borders and margins. T35 tracks WPT revisions
 per renderer minor version. The layout and text items recorded in [GAPS.md](GAPS.md) include:

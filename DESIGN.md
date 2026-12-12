@@ -346,6 +346,14 @@ and repaints; parsing and fetching are never repeated. What is kept grows behind
 query changes its answer, the box tree when the styles stand, shaped text (it does not depend on the width), and
 fragments of subtrees whose containing block keeps its width.
 
+## Positioning, floats and vertical-align (T34b)
+
+Inline layout measures the strut and baseline-relative descendants together. Each top- or bottom-aligned
+subtree has its own baseline and contributes its total height to the line. Once the line height is known,
+layout anchors those subtrees at the appropriate edge, including on continuation lines. The baseline of an
+inline-block comes from its last in-flow line box when overflow is visible. With no such line or other
+overflow values, layout uses the bottom margin edge (CSS 2.2 §10.8.1).
+
 ## Text
 
 `lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses

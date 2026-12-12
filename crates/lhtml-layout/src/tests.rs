@@ -285,16 +285,37 @@ fn lines_align_and_break_where_told() {
 }
 
 #[test]
+fn inline_block_exports_only_its_last_visible_overflow_line_baseline() {
+    // CSS 2.2 §10.8.1. The last line's baseline is 2 + 10 + 8 = 20px.
+    // Empty and non-visible overflow boxes use the bottom margin edge at
+    // 2 + 30 + 2 + 4 = 38px. The baseline-aligned image marks that edge.
+    let style = "display:inline-block;height:30px;padding:2px;margin-bottom:4px";
+    for overflow in ["hidden", "auto", "scroll"] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0;font-size:10px'>\
+             <span id=a style='{style}'><div>x<br>y</div></span><span id=b style='{style}'></span>\
+             <span id=c style='{style};overflow:{overflow}'>x<br>y</span><img id=d style='width:1px;height:1px'>"
+        ));
+        let baseline = by_id(&laid, "d").bottom();
+        assert_eq!(baseline, 38.0);
+        assert_eq!(by_id(&laid, "a").y + 20.0, baseline);
+        assert_eq!(by_id(&laid, "b").bottom() + 4.0, baseline);
+        assert_eq!(by_id(&laid, "c").bottom() + 4.0, baseline, "{overflow}");
+    }
+}
+
+#[test]
 fn inline_blocks_shrink_to_fit_and_sit_on_the_baseline() {
     let laid = lay_out(
         "<!doctype html><body style='margin:0;font-size:10px'>\
          <div>a<span id=ib style='display:inline-block;padding:2px'>bb cc</span></div>",
     );
-    // max-content is "bb cc" (50px); its margin box's bottom sits on the line's baseline
+    // max-content is "bb cc" (50px). Its inner line shares the outer baseline.
     let ib = by_id(&laid, "ib");
     assert_eq!((ib.x, ib.width, ib.height), (10.0, 54.0, 14.0));
     let line = lines(&laid)[0].0;
-    assert_eq!(line.height, 14.0 + 2.0);
+    assert_eq!(line.height, 14.0);
+    assert_eq!(ib.y, 0.0);
 }
 
 #[test]
@@ -408,4 +429,35 @@ fn a_deeper_tree_than_the_parser_makes_is_flattened() {
     let dump = boxes.dump(&doc);
     assert!(dump.contains("Text \"a\""), "the text past the limit is kept");
     assert!(!dump.contains("hidden"), "display: none still hides");
+}
+
+#[test]
+fn vertical_align_anchors_atomic_margin_boxes_after_sizing_the_line() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <img id=a style='vertical-align:top;width:1px;height:1px'>\
+         <span id=b style='display:inline-block;vertical-align:bottom;height:30px;margin:2px 0 4px'></span>\
+         <img id=c style='vertical-align:bottom;width:1px;height:5px'>\
+         <img id=d style='width:1px;height:6px'>",
+    );
+    assert_eq!(lines(&laid)[0].0.height, 36.0);
+    assert_eq!(by_id(&laid, "a").y, 0.0);
+    assert_eq!(by_id(&laid, "b").y, 2.0);
+    assert_eq!(by_id(&laid, "c").y, 31.0);
+    assert_eq!(by_id(&laid, "d").y, 2.0);
+}
+
+#[test]
+fn vertical_align_moves_inline_subtrees_and_uses_own_line_height() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <img style='vertical-align:top;width:1px;height:40px'>\
+         <span id=s style='vertical-align:bottom'>x<img id=i style='height:12px;width:1px'></span>\
+         <span id=t style='vertical-align:top'>a<br>b</span>\
+         <img id=p style='line-height:20px;vertical-align:25%;height:3px;width:1px'>",
+    );
+    assert_eq!(by_id(&laid, "s").y, 30.0);
+    assert_eq!(by_id(&laid, "i").y, 26.0);
+    assert_eq!(by_id(&laid, "t").y, 0.0);
+    assert_eq!(by_id(&laid, "p").y, 40.0);
 }

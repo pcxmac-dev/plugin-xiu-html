@@ -129,6 +129,16 @@ pub enum OverflowWrap {
     Anywhere,
 }
 
+/// Single-value overflow, used by the inline-block baseline rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    Scroll,
+    Auto,
+    Clip,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Visibility {
     Visible,
@@ -186,6 +196,21 @@ pub enum ComputedLineHeight {
     Normal,
     Number(f32),
     Px(f32),
+}
+
+/// CSS 2.2 §10.8.1. A percentage uses the element's own line height, including
+/// font metrics for `normal`, so it stays a fraction until layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VerticalAlign<L = ComputedLength> {
+    Baseline,
+    Sub,
+    Super,
+    Top,
+    TextTop,
+    Middle,
+    Bottom,
+    TextBottom,
+    Length(L),
 }
 
 /// A specified corner radius: horizontal and vertical.
@@ -391,6 +416,9 @@ longhands! {
     /// `display`
     Display("display", display: Display => Display,
         inherited: false, initial: Display::Inline, parse: parse_display, compute: keep);
+    /// `overflow`
+    Overflow("overflow", overflow: Overflow => Overflow,
+        inherited: false, initial: Overflow::Visible, parse: parse_overflow, compute: keep);
     /// `margin-top`
     MarginTop("margin-top", margin_top: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
@@ -516,6 +544,9 @@ longhands! {
     /// `line-height`
     LineHeight("line-height", line_height: LineHeight => ComputedLineHeight,
         inherited: true, initial: ComputedLineHeight::Normal, parse: parse_line_height, compute: compute_line_height);
+    /// `vertical-align`
+    VerticalAlign("vertical-align", vertical_align: VerticalAlign<LengthPercentage> => VerticalAlign,
+        inherited: false, initial: VerticalAlign::Baseline, parse: parse_vertical_align, compute: compute_vertical_align);
     /// Extra advance per typographic character, in px.
     LetterSpacing("letter-spacing", letter_spacing: Length => f32,
         inherited: true, initial: 0.0, parse: parse_letter_spacing, compute: compute_length);
@@ -657,6 +688,21 @@ fn compute_line_height(value: &LineHeight, cx: &ComputeContext<'_>) -> ComputedL
             ComputedLineHeight::Px(clamp_length(cx.lengths.font_size * p))
         }
         LineHeight::Length(LengthPercentage::Length(l)) => ComputedLineHeight::Px(l.to_px(&cx.lengths)),
+    }
+}
+
+fn compute_vertical_align(value: &VerticalAlign<LengthPercentage>, cx: &ComputeContext<'_>) -> VerticalAlign {
+    use VerticalAlign::*;
+    match *value {
+        Baseline => Baseline,
+        Sub => Sub,
+        Super => Super,
+        Top => Top,
+        TextTop => TextTop,
+        Middle => Middle,
+        Bottom => Bottom,
+        TextBottom => TextBottom,
+        Length(length) => Length(length.compute(&cx.lengths)),
     }
 }
 
@@ -922,6 +968,25 @@ fn parse_line_height(input: &mut ValueParser<'_>) -> Option<LineHeight> {
     input.non_negative_length_percentage().map(LineHeight::Length)
 }
 
+fn parse_vertical_align(input: &mut ValueParser<'_>) -> Option<VerticalAlign<LengthPercentage>> {
+    if let Some(length) = input.length_percentage() {
+        return Some(VerticalAlign::Length(length));
+    }
+    keyword_of(
+        input,
+        &[
+            ("baseline", VerticalAlign::Baseline),
+            ("sub", VerticalAlign::Sub),
+            ("super", VerticalAlign::Super),
+            ("top", VerticalAlign::Top),
+            ("text-top", VerticalAlign::TextTop),
+            ("middle", VerticalAlign::Middle),
+            ("bottom", VerticalAlign::Bottom),
+            ("text-bottom", VerticalAlign::TextBottom),
+        ],
+    )
+}
+
 fn parse_letter_spacing(input: &mut ValueParser<'_>) -> Option<Length> {
     if input.keyword("normal") {
         return Some(Length::px(0.0));
@@ -982,6 +1047,19 @@ fn parse_word_break(input: &mut ValueParser<'_>) -> Option<WordBreak> {
             ("normal", WordBreak::Normal),
             ("break-all", WordBreak::BreakAll),
             ("keep-all", WordBreak::KeepAll),
+        ],
+    )
+}
+
+fn parse_overflow(input: &mut ValueParser<'_>) -> Option<Overflow> {
+    keyword_of(
+        input,
+        &[
+            ("visible", Overflow::Visible),
+            ("hidden", Overflow::Hidden),
+            ("scroll", Overflow::Scroll),
+            ("auto", Overflow::Auto),
+            ("clip", Overflow::Clip),
         ],
     )
 }
@@ -1529,6 +1607,31 @@ mod tests {
             assert_eq!(LonghandId::from_name(id.name()), Some(*id));
         }
         assert_eq!(LonghandId::from_name("MARGIN-TOP"), Some(LonghandId::MarginTop));
+    }
+
+    #[test]
+    fn vertical_align_computes_signed_lengths_and_preserves_percentages() {
+        use VerticalAlign::*;
+        assert_eq!(ComputedValues::initial().vertical_align, Baseline);
+        assert!(!L::VerticalAlign.inherited());
+        for (css, expected) in [
+            ("baseline", Baseline),
+            ("sub", Sub),
+            ("super", Super),
+            ("TOP", Top),
+            ("text-top", TextTop),
+            ("middle", Middle),
+            ("bottom", Bottom),
+            ("text-bottom", TextBottom),
+            ("0", Length(ComputedLength::ZERO)),
+            ("-0.5em", Length(ComputedLength::Px(-8.0))),
+            ("25%", Length(ComputedLength::Percent(0.25))),
+        ] {
+            assert_eq!(compute(&parse("vertical-align", css).unwrap()).vertical_align, expected);
+        }
+        for css in ["auto", "2", "top bottom"] {
+            assert!(parse("vertical-align", css).is_err(), "{css}");
+        }
     }
 
     #[test]

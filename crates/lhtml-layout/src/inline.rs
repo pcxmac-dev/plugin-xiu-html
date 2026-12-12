@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{ComputedLineHeight, OverflowWrap, TextAlign, WhiteSpace, WordBreak};
+use lhtml_css::properties::{ComputedLineHeight, OverflowWrap, TextAlign, VerticalAlign, WhiteSpace, WordBreak};
 use lhtml_text::unicode::{
     break_all_opportunities, grapheme_boundaries, keep_all_opportunities, normal_opportunities, script_runs,
 };
@@ -649,6 +649,106 @@ impl Layout<'_> {
         widths
     }
 
+    /// CSS 2.2 §10.8.1. Each top/bottom-aligned subtree has its own baseline.
+    /// Measure it independently of the parent, including baseline-relative
+    /// descendants, then anchor the entire subtree to the completed line.
+    fn alignment(
+        &mut self,
+        block: &Arc<ComputedValues>,
+        open: &[BoxId],
+        spec: &LineSpec,
+        atomics: &[Option<BoxFragment>],
+    ) -> (f32, f32, Vec<f32>) {
+        struct Extent {
+            above: f32,
+            below: f32,
+            bottom: bool,
+        }
+        let tree = self.tree;
+        let (above, below) = self.line_parts(block);
+        let mut groups = vec![Extent {
+            above,
+            below,
+            bottom: false,
+        }];
+        let mut parents = vec![(0, 0.0, block)];
+        let mut positions = Vec::with_capacity(open.len() + spec.pieces.len());
+        for piece in open
+            .iter()
+            .copied()
+            .map(Piece::Start)
+            .chain(spec.pieces.iter().copied())
+        {
+            let &(parent, offset, parent_style) = parents.last().unwrap();
+            let (style, above, below) = match piece {
+                Piece::Start(b) => {
+                    let style = &tree.get(b).style;
+                    let (a, b) = self.line_parts(style);
+                    (style, a, b)
+                }
+                Piece::Atomic(i) => {
+                    let fragment = atomics[i].as_ref().unwrap();
+                    let height = fragment.margin_box().height;
+                    let baseline = atomic_baseline(fragment);
+                    (&fragment.style, baseline, height - baseline)
+                }
+                Piece::End(_) => {
+                    parents.pop();
+                    positions.push((parent, offset));
+                    continue;
+                }
+                Piece::Text { id, .. } => {
+                    // Text shares its parent's style. Its shift is already included.
+                    let (a, b) = self.line_parts(&tree.get(id).style);
+                    groups[parent].above = groups[parent].above.max(a - offset);
+                    groups[parent].below = groups[parent].below.max(b + offset);
+                    positions.push((parent, offset));
+                    continue;
+                }
+            };
+            let (group, dy) = match style.vertical_align {
+                VerticalAlign::Top | VerticalAlign::Bottom => {
+                    groups.push(Extent {
+                        above,
+                        below,
+                        bottom: style.vertical_align == VerticalAlign::Bottom,
+                    });
+                    (groups.len() - 1, 0.0)
+                }
+                align => {
+                    let dy = offset
+                        + match align {
+                            VerticalAlign::Length(length) => {
+                                let (a, b) = self.line_parts(style);
+                                -length.resolve(Some(a + b))
+                            }
+                            VerticalAlign::TextTop => above - self.font_info(parent_style).ascent,
+                            VerticalAlign::TextBottom => self.font_info(parent_style).descent - below,
+                            // As for ex lengths, approximate the x-height by half an em.
+                            VerticalAlign::Middle => (above - below) * 0.5 - parent_style.font_size * 0.25,
+                            _ => 0.0,
+                        };
+                    groups[parent].above = groups[parent].above.max(above - dy);
+                    groups[parent].below = groups[parent].below.max(below + dy);
+                    (parent, dy)
+                }
+            };
+            if matches!(piece, Piece::Start(_)) {
+                parents.push((group, dy, style));
+            }
+            positions.push((group, dy));
+        }
+        let height = groups.iter().map(|g| g.above + g.below).fold(0.0, f32::max);
+        let baselines = positions
+            .into_iter()
+            .map(|(index, shift)| {
+                let g = &groups[index];
+                (if g.bottom { height - g.below } else { g.above }) + shift
+            })
+            .collect();
+        (groups[0].above, height, baselines)
+    }
+
     /// Places one line's pieces: the line's height from the strut and everything on it,
     /// its content aligned, inline boxes' fragments before what they hold.
     fn build_line(
@@ -660,28 +760,8 @@ impl Layout<'_> {
         cb_width: f32,
     ) -> LineFragment {
         let tree = self.tree;
-        // the line's extent above and below its baseline (vertical-align: baseline throughout)
-        let (mut above, mut below) = self.line_parts(block_style);
-        let mut extend = |(a, b): (f32, f32)| {
-            above = f32::max(above, a);
-            below = f32::max(below, b);
-        };
-        for &b in open.iter() {
-            extend(self.line_parts(&tree.get(b).style));
-        }
-        for piece in &spec.pieces {
-            match *piece {
-                Piece::Start(b) => extend(self.line_parts(&tree.get(b).style)),
-                Piece::Text { id, .. } => extend(self.line_parts(&tree.get(id).style)),
-                Piece::Atomic(i) => {
-                    if let Some(fragment) = &atomics[i] {
-                        extend((fragment.margin_box().height, 0.0));
-                    }
-                }
-                Piece::End(_) => {}
-            }
-        }
-        let baseline = above;
+        let (baseline, height, baselines) = self.alignment(block_style, open, spec, atomics);
+        let mut positions = baselines.into_iter();
         let free = cb_width - spec.width;
         let mut x = if free > 0.0 {
             match block_style.text_align {
@@ -695,8 +775,9 @@ impl Layout<'_> {
         let mut children: Vec<Fragment> = Vec::new();
         // inline boxes open on this line: the box, its fragment's index, its start, and
         // whether it starts on this line
-        let mut stack: Vec<(BoxId, usize, f32, bool)> = Vec::new();
+        let mut stack: Vec<(BoxId, usize, f32, bool, f32)> = Vec::new();
         for &b in open.iter() {
+            let baseline = positions.next().unwrap();
             children.push(Fragment::Box(self.inline_fragment(
                 b,
                 x,
@@ -705,11 +786,11 @@ impl Layout<'_> {
                 baseline,
                 cb_width,
             )));
-            stack.push((b, children.len() - 1, x, false));
+            stack.push((b, children.len() - 1, x, false, baseline));
         }
         // the text fragment being extended: its box, its index, its text's start in the box
         let mut last_text: Option<(BoxId, usize, usize)> = None;
-        for piece in &spec.pieces {
+        for (piece, baseline) in spec.pieces.iter().zip(positions) {
             match *piece {
                 Piece::Start(b) => {
                     children.push(Fragment::Box(self.inline_fragment(
@@ -720,14 +801,14 @@ impl Layout<'_> {
                         baseline,
                         cb_width,
                     )));
-                    stack.push((b, children.len() - 1, x, true));
+                    stack.push((b, children.len() - 1, x, true, baseline));
                     x += inline_edges(&tree.get(b).style, cb_width).0;
                     last_text = None;
                 }
                 Piece::End(b) => {
                     x += inline_edges(&tree.get(b).style, cb_width).1;
                     if let Some(at) = stack.iter().rposition(|entry| entry.0 == b) {
-                        let (b, index, start, starts_here) = stack.remove(at);
+                        let (b, index, start, starts_here, baseline) = stack.remove(at);
                         children[index] =
                             Fragment::Box(self.inline_fragment(b, start, x, (starts_here, true), baseline, cb_width));
                     }
@@ -772,9 +853,8 @@ impl Layout<'_> {
                 Piece::Atomic(i) => {
                     if let Some(mut fragment) = atomics[i].take() {
                         let margin_box = fragment.margin_box();
-                        // an atomic inline's bottom margin edge sits on the baseline
                         fragment.content.x += x;
-                        fragment.content.y += baseline - margin_box.height;
+                        fragment.content.y += baseline - atomic_baseline(&fragment);
                         x += margin_box.width;
                         children.push(Fragment::Box(fragment));
                     }
@@ -784,12 +864,12 @@ impl Layout<'_> {
         }
         // inline boxes still open go on to the next line
         *open = stack.iter().map(|entry| entry.0).collect();
-        for (b, index, start, starts_here) in stack {
+        for (b, index, start, starts_here, baseline) in stack {
             children[index] =
                 Fragment::Box(self.inline_fragment(b, start, x, (starts_here, false), baseline, cb_width));
         }
         LineFragment {
-            rect: Rect::new(0.0, 0.0, cb_width, above + below),
+            rect: Rect::new(0.0, 0.0, cb_width, height),
             baseline,
             children,
         }
@@ -899,6 +979,23 @@ impl Layout<'_> {
         max = max.max(line - hang);
         (min, max.max(min))
     }
+}
+
+/// CSS 2.2 §10.8.1. An inline-block exports the baseline of its last
+/// in-flow line box if overflow is visible. Otherwise, as for replaced
+/// elements, use the bottom margin edge.
+fn atomic_baseline(fragment: &BoxFragment) -> f32 {
+    if fragment.style.overflow != lhtml_css::properties::Overflow::Visible {
+        return fragment.margin_box().height;
+    }
+    fn last_line(children: &[Fragment]) -> Option<f32> {
+        children.iter().rev().find_map(|child| match child {
+            Fragment::Line(line) => Some(line.rect.y + line.baseline),
+            Fragment::Box(b) => last_line(&b.children).map(|y| b.content.y + y),
+            Fragment::Text(_) => None,
+        })
+    }
+    last_line(&fragment.children).map_or_else(|| fragment.margin_box().height, |y| fragment.content.y + y)
 }
 
 /// The inline boxes still open after a line that is dropped.
