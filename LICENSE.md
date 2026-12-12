@@ -2,7 +2,7 @@
 
 ## This repository's code
 
-This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the twelve `lhtml-*`
+This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the thirteen `lhtml-*`
 crates (their Rust and their tests), their original test fixtures, the manifests, the CI workflow
 and the documents. The full text is in [LICENSE](LICENSE). You may use, copy, modify and distribute it for any purpose,
 with or without a fee, and nothing is asked of you in return: no notice to keep, no credit to give, no conditions. It
@@ -68,7 +68,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 Because they hold these portions, `lhtml-css` and `lhtml-parse` declare `0BSD AND BSD-3-Clause` in their manifests (as
 encoding_rs, below, does for the Encoding Standard's data), so a tool that reads `cargo metadata` finds the notice's
-duty; the other ten crates declare `0BSD`.
+duty. The other eleven crates, including `lhtml-reftest`, declare `0BSD`.
 
 **Written by us from the standards, no text copied.** The rest of the parser, the CSS engine, the encoding sniffing and
 the image sniffing implement the WHATWG HTML, Encoding and MIME Sniffing Standards and the W3C's CSS specifications in
@@ -147,6 +147,39 @@ Build tools, not shipped: the Rust toolchain (MIT OR Apache-2.0) and the 15 crat
 At run time the text system reads the fonts installed on the user's machine (none is shipped; each is under its maker's
 terms there). CI only: `.github/workflows/ci.yml` runs GitHub's `actions/checkout`, `actions/cache` (both MIT) and the
 Rust toolchain on GitHub's runners.
+
+## Page reftests through xiu-draw
+
+The unpublished `lhtml-reftest` crate uses the pinned Xiu drawer to test the engine's display lists. Its dev-dependencies
+add 101 packages to the lock, including Liminal's three Xiu crates and the platform-specific dependencies of wgpu 30.
+The additional workspace entry is the reftest crate itself. The engine, CLI and WASM build compile none of these 102
+packages. The copied references and comparison helpers are Liminal's own 0BSD work.
+
+The manifest licences below come from `cargo metadata --offline --locked`. Each family is covered by liminal-xiu's
+licence inventory at `f171231`. The third-party entries include the build tools and target-specific crates that Cargo
+locks even when the local tests do not use them.
+
+| Manifest licence | Selected licence | Packages added to the lock |
+| --- | --- | --- |
+| 0BSD | 0BSD | `lhtml-reftest 0.4.2`, `xiu-core 0.23.4`, `xiu-draw 0.23.4`, `xiu-glyphs 0.23.4` |
+| MIT OR Apache-2.0 | MIT | `allocator-api2 0.2.22`, `android_system_properties 0.1.7`, `ash 0.38.0+1.3.281`, `bumpalo 3.20.4`, `document-features 0.2.12`, `etagere 0.3.1`, `euclid 0.22.14`, `futures-core 0.3.34`, `futures-task 0.3.34`, `futures-util 0.3.34` |
+| MIT OR Apache-2.0 | MIT | `gpu-allocator 0.28.0`, `half 2.7.1`, `hashbrown 0.16.1`, `hashbrown 0.17.2`, `jni-sys 0.3.1`, `jni-sys 0.4.1`, `jni-sys-macros 0.4.1`, `js-sys 0.3.107`, `litrs 1.1.0`, `lock_api 0.4.14` |
+| MIT OR Apache-2.0 | MIT | `naga 30.0.2`, `naga-types 30.0.2`, `ndk-sys 0.6.0+11769913`, `num-traits 0.2.19`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `pkg-config 0.3.34`, `presser 0.3.1`, `profiling 1.0.18`, `raw-window-metal 1.1.0` |
+| MIT OR Apache-2.0 | MIT | `renderdoc-sys 1.1.0`, `static_assertions 1.1.0`, `syn 2.0.119`, `unicode-width 0.2.3`, `wasm-bindgen 0.2.130`, `wasm-bindgen-futures 0.4.80`, `wasm-bindgen-macro 0.2.130`, `wasm-bindgen-macro-support 0.2.130`, `wasm-bindgen-shared 0.2.130`, `web-sys 0.3.107` |
+| MIT OR Apache-2.0 | MIT | `wgpu 30.0.2`, `wgpu-core 30.0.2`, `wgpu-core-deps-emscripten 30.0.2`, `wgpu-core-deps-wasm 30.0.2`, `wgpu-core-deps-windows-linux-android 30.0.2`, `wgpu-hal 30.0.2`, `wgpu-naga-bridge 30.0.2`, `wgpu-types 30.0.2`, `windows 0.62.2`, `windows-collections 0.3.2` |
+| MIT OR Apache-2.0 | MIT | `windows-core 0.62.2`, `windows-future 0.3.2`, `windows-implement 0.60.2`, `windows-interface 0.59.3`, `windows-numerics 0.3.1`, `windows-result 0.4.1`, `windows-strings 0.5.1`, `windows-threading 0.2.1` |
+| Apache-2.0 OR MIT | MIT | `autocfg 1.5.1`, `bit-set 0.10.0`, `bit-vec 0.9.1`, `equivalent 1.0.3`, `indexmap 2.15.0`, `pin-project-lite 0.2.19`, `portable-atomic 1.15.0`, `portable-atomic-util 0.2.8` |
+| MIT/Apache-2.0 | MIT | `khronos-egl 6.0.0` |
+| Apache-2.0/MIT | MIT | `pollster 0.4.0`, `rustc-hash 1.1.0` |
+| MIT | MIT | `cfg_aliases 0.2.2`, `crunchy 0.2.4`, `dlib 0.5.3`, `objc2 0.6.5`, `objc2-encode 4.1.0`, `objc2-foundation 0.3.2`, `ordered-float 5.4.0`, `redox_syscall 0.5.18`, `slab 0.4.12`, `tokio 1.54.2` |
+| MIT | MIT | `wayland-sys 0.31.11`, `xml-rs 0.8.29` |
+| Apache-2.0 | Apache-2.0 | `codespan-reporting 0.13.1`, `gl_generator 0.14.0`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `spirv 0.4.0+sdk-1.4.341.0` |
+| Zlib OR Apache-2.0 OR MIT | MIT | `dispatch2 0.3.1`, `objc2-core-foundation 0.3.2`, `objc2-metal 0.3.2`, `objc2-quartz-core 0.3.2` |
+| MIT OR Apache-2.0 OR Zlib | MIT | `glow 0.17.0`, `raw-window-handle 0.6.2` |
+| BSD-2-Clause OR Apache-2.0 OR MIT | MIT | `zerocopy 0.8.66`, `zerocopy-derive 0.8.66` |
+| Unlicense OR MIT | MIT | `termcolor 1.4.1`, `winapi-util 0.1.11` |
+| ISC | ISC | `libloading 0.8.9` |
+| Zlib | Zlib | `foldhash 0.2.0` |
 
 ## Data terms
 

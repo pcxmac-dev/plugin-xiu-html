@@ -1,0 +1,18 @@
+[package]
+name = "lhtml-reftest"
+description = "Fixed-font page reftests through Xiu's offscreen drawer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+lhtml-cli = { path = "../lhtml-cli" }
+lhtml-engine.workspace = true
+lhtml-display-list.workspace = true
+lhtml-image.workspace = true
+png.workspace = true
+sha2.workspace = true
+wgpu = { version = "30.0.2", default-features = false }
+xiu-draw = { git = "https://github.com/pcxmac-dev/liminal-xiu", rev = "f171231f026a7c0b8d744fd721ae42decec5a67f" }

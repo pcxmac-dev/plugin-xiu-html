@@ -392,6 +392,27 @@ a page's, since such a list is as untrusted as a page.
 `xiu-html render` and `raster` draw a display list with tiny-skia on the CPU, for looking at pages and for the
 engine's own reftests (layout and paint, the same on every machine with the fixed font). It is not Xiu's renderer:
 every border style is drawn solid, a rounded border only when its four sides match, and glyphs are not rotated by a
-transform. Results per operating system and graphics backend (Vulkan, OpenGL), which the baseline's §4 and T33 ask
-for, come only from Xiu's wgpu drawer (an offscreen snapshot, for example), so T34 runs reftests through both. Its
-tests call the library and start no process.
+transform. For the per-platform Vulkan and OpenGL results in the baseline's §4 and T33, T34 uses `lhtml-reftest`
+to draw the same fixed-font hello and login pages offscreen with Xiu and compare them with the CLI's tiny-skia PNGs
+and Xiu's lavapipe goldens. Both sets of tests call the libraries in process.
+
+## Reftests through Xiu's drawer (T32 D1h)
+
+The unpublished `lhtml-reftest` crate pins `xiu-draw` to a liminal-xiu revision as a dev-dependency.
+The workspace patches the drawer's Git dependency on `lhtml-display-list` to the local crate, so the drawer accepts
+the same `DisplayList` type the engine produces. This follows liminal-xiu's patch of `xiu-scheme` for
+`plugin-xiu-demos`. Cargo skips dev-dependencies when resolving a Git dependency, which breaks the loop between
+the repositories (T32D critic issue 12).
+
+Format changes land in three steps.
+
+1. Land the format change in plugin-xiu-html.
+2. Update the `lhtml-display-list` revision in liminal-xiu, update the drawer and re-bless its goldens on lavapipe.
+3. Bump the `xiu-draw` revision in plugin-xiu-html and copy the goldens, binary fixtures and test support files
+   from that revision. The fixture guard checks the engine's output against the lists used for the bless.
+
+`xiu-draw` keeps a wildcard arm on every format enum it matches so an appended variant still compiles with the
+workspace patch. The drawer skips an unknown display item and counts it in `DrawReport`.
+
+Before part E, verify that liminal-xiu still resolves offline after bumping its `lhtml-display-list` dependency to
+a plugin-xiu-html revision containing `lhtml-reftest`. Cargo parses every manifest in a Git source.

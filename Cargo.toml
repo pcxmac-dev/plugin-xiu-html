@@ -13,6 +13,7 @@ members = [
     "crates/lhtml-resource",
     "crates/lhtml-engine",
     "crates/lhtml-cli",
+    "crates/lhtml-reftest",
 ]
 
 [workspace.package]
@@ -78,3 +79,9 @@ lto = "thin"
 # font files are hashed when a face is first used (a CJK face is 20 MB): fast in test builds too
 [profile.dev.package.sha2]
 opt-level = 3
+
+# xiu-draw (crates/lhtml-reftest's dev-dependency) names lhtml-display-list by a commit of this repository: built
+# here it gets this workspace's crate instead, so the drawer takes the very DisplayList the engine makes (one copy in
+# the build). DESIGN.md "Reftests through Xiu's drawer" gives the bump order for a format change.
+[patch."https://github.com/pcxmac-dev/plugin-xiu-html"]
+lhtml-display-list = { path = "crates/lhtml-display-list" }
