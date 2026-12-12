@@ -1327,10 +1327,10 @@ pass	upstream/tree-construction/tests20.dat#51
 pass	upstream/tree-construction/tests20.dat#52
 pass	upstream/tree-construction/tests20.dat#53
 pass	upstream/tree-construction/tests20.dat#54
-fail	upstream/tree-construction/tests20.dat#55
-fail	upstream/tree-construction/tests20.dat#56
-fail	upstream/tree-construction/tests20.dat#57
-fail	upstream/tree-construction/tests20.dat#58
+pass	upstream/tree-construction/tests20.dat#55
+pass	upstream/tree-construction/tests20.dat#56
+pass	upstream/tree-construction/tests20.dat#57
+pass	upstream/tree-construction/tests20.dat#58
 pass	upstream/tree-construction/tests20.dat#59
 pass	upstream/tree-construction/tests20.dat#6
 pass	upstream/tree-construction/tests20.dat#60

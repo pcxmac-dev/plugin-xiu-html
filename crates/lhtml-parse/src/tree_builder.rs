@@ -98,6 +98,16 @@ fn is_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{c}' | '\r' | ' ')
 }
 
+fn html_integration_point(element: &Element) -> bool {
+    match (element.name.ns, element.name.local.as_str()) {
+        (Namespace::Svg, "foreignObject" | "desc" | "title") => true,
+        (Namespace::MathMl, "annotation-xml") => element.attr("encoding").is_some_and(|encoding| {
+            encoding.eq_ignore_ascii_case("text/html") || encoding.eq_ignore_ascii_case("application/xhtml+xml")
+        }),
+        _ => false,
+    }
+}
+
 /// Splits a character token into its leading whitespace and the rest.
 fn split_leading_space(text: &str) -> (&str, &str) {
     let end = text.find(|c: char| !is_space(c)).unwrap_or(text.len());
@@ -581,7 +591,7 @@ impl TreeBuilder {
         let local = element.name.local.as_str();
         match element.name.ns {
             Namespace::Html => false,
-            Namespace::Svg if matches!(local, "foreignObject" | "desc" | "title") => {
+            _ if html_integration_point(element) => {
                 !matches!(token, Token::StartTag(_) | Token::Characters(_) | Token::Eof)
             }
             Namespace::MathMl if matches!(local, "mi" | "mo" | "mn" | "ms" | "mtext") => match token {
@@ -1197,7 +1207,12 @@ impl TreeBuilder {
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
             Token::StartTag(tag) => return self.in_body_start(tag, switch),
             Token::EndTag(tag) => return self.in_body_end(tag, switch),
-            Token::Eof => self.open = OpenElements::default(),
+            Token::Eof => {
+                if self.open.iter().any(|&id| self.doc.element(id).unwrap().name.ns != Namespace::Html) {
+                    self.error("foreign element left open at end of file");
+                }
+                self.open = OpenElements::default();
+            }
         }
         Step::Done
     }
@@ -1566,10 +1581,9 @@ impl TreeBuilder {
             {
                 self.error("HTML tag in foreign content");
                 while let Some(element) = self.current().and_then(|c| self.doc.element(c)) {
-                    let integration = matches!(
+                    let integration = html_integration_point(element) || matches!(
                         (element.name.ns, element.name.local.as_str()),
-                        (Namespace::Svg, "foreignObject" | "desc" | "title")
-                            | (Namespace::MathMl, "mi" | "mo" | "mn" | "ms" | "mtext")
+                        (Namespace::MathMl, "mi" | "mo" | "mn" | "ms" | "mtext")
                     );
                     if element.name.ns == Namespace::Html || integration {
                         break;
@@ -1601,7 +1615,7 @@ impl TreeBuilder {
                     return self.in_body_end(tag, &mut None);
                 }
             }
-            Token::Eof => self.open = OpenElements::default(),
+            Token::Eof => return self.by_mode(token, &mut None),
         }
         Step::Done
     }
@@ -1696,6 +1710,14 @@ mod tests {
         assert_eq!(
             dump("<template><b>x</b></template>"),
             "| <html>\n|   <head>\n|     <template>\n|       content\n|         <b>\n|           \"x\"\n|   <body>\n"
+        );
+    }
+
+    #[test]
+    fn annotation_encoding_keeps_html_descendants_inside_mathml() {
+        assert_eq!(
+            dump("<math><annotation-xml encoding='TEXT/html'><span>x"),
+            "| <html>\n|   <head>\n|   <body>\n|     <math math>\n|       <math annotation-xml>\n|         encoding=\"TEXT/html\"\n|         <span>\n|           \"x\"\n"
         );
     }
 
