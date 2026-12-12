@@ -565,8 +565,8 @@ impl TreeBuilder {
             | InsertionMode::InRow
             | InsertionMode::InCell
             | InsertionMode::InCaption
-            | InsertionMode::InTableText => self.fragment_table_mode(token, switch),
-            InsertionMode::InTemplate if self.context.is_some() => self.fragment_table_mode(token, switch),
+            | InsertionMode::InTableText
+            | InsertionMode::InTemplate => self.fragment_table_mode(token, switch),
             InsertionMode::Initial => self.initial(token),
             InsertionMode::BeforeHtml => self.before_html(token),
             InsertionMode::BeforeHead => self.before_head(token),
@@ -579,8 +579,7 @@ impl TreeBuilder {
             InsertionMode::InFrameset | InsertionMode::AfterFrameset | InsertionMode::AfterAfterFrameset => {
                 self.frameset_mode(token, switch)
             }
-            // the stub handles every other mode as "in body"
-            _ => self.in_body(token, switch),
+            InsertionMode::InBody => self.in_body(token, switch),
         }
     }
 
@@ -1009,7 +1008,12 @@ impl TreeBuilder {
                 }
                 "template" => {
                     if self.template_on_stack() {
-                        self.generate_implied_end_tags(None);
+                        while self.current_is(IMPLIED_END) || self.current_is(TABLE_PARTS) {
+                            self.open.pop(&self.doc);
+                        }
+                        if !self.current_is(&["template"]) {
+                            self.error("elements left open in template");
+                        }
                         self.pop_until(&["template"]);
                         self.clear_formatting();
                         self.mode = self.template_modes.pop().map_or(InsertionMode::InBody, |t| t.resume);
@@ -1207,9 +1211,28 @@ impl TreeBuilder {
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
             Token::StartTag(tag) => return self.in_body_start(tag, switch),
             Token::EndTag(tag) => return self.in_body_end(tag, switch),
+            Token::Eof if self.template_on_stack() => {
+                // EOF closes each real template before it can complete its containing document.
+                while self.template_on_stack() {
+                    self.error("end of file in template");
+                    self.pop_until(&["template"]);
+                    self.clear_formatting();
+                    self.mode = self.template_modes.pop().unwrap().resume;
+                }
+                return Step::Reprocess(Token::Eof);
+            }
             Token::Eof => {
-                if self.open.iter().any(|&id| self.doc.element(id).unwrap().name.ns != Namespace::Html) {
-                    self.error("foreign element left open at end of file");
+                if self.open.iter().any(|&id| {
+                    let name = &self.doc.element(id).unwrap().name;
+                    let local = name.local.as_str();
+                    name.ns != Namespace::Html
+                        || !(IMPLIED_END.contains(&local)
+                            || matches!(
+                                local,
+                                "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "body" | "html"
+                            ))
+                }) {
+                    self.error("elements left open at end of file");
                 }
                 self.open = OpenElements::default();
             }
@@ -1222,7 +1245,9 @@ impl TreeBuilder {
         match name.as_str() {
             "html" => {
                 self.error("a second html");
-                if let Some(&html) = self.open.first() {
+                if !self.template_on_stack()
+                    && let Some(&html) = self.open.first()
+                {
                     self.doc.add_missing_attributes(html, tag.attrs);
                 }
             }
@@ -1230,7 +1255,8 @@ impl TreeBuilder {
             | "title" => return self.in_head(Token::StartTag(tag), switch),
             "body" => {
                 self.error("a second body");
-                if let Some(&body) = self.open.get(1)
+                if !self.template_on_stack()
+                    && let Some(&body) = self.open.get(1)
                     && self.doc.is_html_element(body, "body")
                 {
                     self.frameset_ok = false;
@@ -1581,10 +1607,11 @@ impl TreeBuilder {
             {
                 self.error("HTML tag in foreign content");
                 while let Some(element) = self.current().and_then(|c| self.doc.element(c)) {
-                    let integration = html_integration_point(element) || matches!(
-                        (element.name.ns, element.name.local.as_str()),
-                        (Namespace::MathMl, "mi" | "mo" | "mn" | "ms" | "mtext")
-                    );
+                    let integration = html_integration_point(element)
+                        || matches!(
+                            (element.name.ns, element.name.local.as_str()),
+                            (Namespace::MathMl, "mi" | "mo" | "mn" | "ms" | "mtext")
+                        );
                     if element.name.ns == Namespace::Html || integration {
                         break;
                     }
@@ -1718,6 +1745,14 @@ mod tests {
         assert_eq!(
             dump("<math><annotation-xml encoding='TEXT/html'><span>x"),
             "| <html>\n|   <head>\n|   <body>\n|     <math math>\n|       <math annotation-xml>\n|         encoding=\"TEXT/html\"\n|         <span>\n|           \"x\"\n"
+        );
+    }
+
+    #[test]
+    fn document_template_keeps_table_cells_and_closes_at_eof() {
+        assert_eq!(
+            dump("<template><td>a<td>b"),
+            "| <html>\n|   <head>\n|     <template>\n|       content\n|         <td>\n|           \"a\"\n|         <td>\n|           \"b\"\n|   <body>\n"
         );
     }
 

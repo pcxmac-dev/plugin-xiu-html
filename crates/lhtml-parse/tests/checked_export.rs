@@ -264,6 +264,21 @@ fn colgroup_ignores_doctype_and_merges_html_start_tag() {
 }
 
 #[test]
+fn colgroup_inside_template_ignores_attributes_of_html_start_tag() {
+    let parsed = parse_fragment(
+        QualName::html("table"),
+        "<template><colgroup><html lang=en><col>",
+        Url::parse("about:blank").unwrap(),
+        &Default::default(),
+    );
+    assert_eq!(parsed.document.attr(parsed.root, "lang"), None);
+    assert_eq!(
+        parsed.document.to_html(parsed.root),
+        "<template><colgroup><col></colgroup></template>"
+    );
+}
+
+#[test]
 fn checked_fragment_inherits_quirks_mode() {
     let doc = parse_page("<div><p><table></table></p></div>");
     assert_eq!(

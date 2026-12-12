@@ -151,6 +151,7 @@ impl TreeBuilder {
                     || (self.mode == InCell && (SECTIONS.contains(&end) || end == "tr"))
                 {
                     if !end.is_empty() && !self.in_scope(&[end], Boundary::Table) {
+                        self.error("table end tag outside table scope");
                         return Step::Done;
                     }
                     if self.close_table_part(names, next) {
@@ -174,7 +175,7 @@ impl TreeBuilder {
                 }
                 Token::Comment(_) | Token::Eof => return self.in_body(token, switch),
                 Token::Doctype(_) => self.error("unexpected DOCTYPE"),
-                _ if end == "col" => (),
+                _ if end == "col" => self.error("unexpected col end tag"),
                 _ if self.current_is(&["colgroup"]) => {
                     self.open.pop(&self.doc);
                     self.mode = InTable;
@@ -182,7 +183,7 @@ impl TreeBuilder {
                         return Step::Reprocess(token);
                     }
                 }
-                _ => (),
+                _ => self.error("no open column group"),
             },
             InRow if CELLS.contains(&start) => {
                 if let Token::StartTag(tag) = token {
@@ -286,6 +287,8 @@ impl TreeBuilder {
                             return self.foster_body(token, switch);
                         }
                     }
+                } else {
+                    self.error("unexpected table end tag");
                 }
             }
         }
