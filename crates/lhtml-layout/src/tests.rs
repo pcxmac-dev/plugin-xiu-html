@@ -719,3 +719,17 @@ fn floats_fit_beside_an_existing_line_and_lower_an_oversized_word() {
     assert_eq!(by_id(&laid, "b"), Rect::new(80., 0., 20., 15.));
     assert_eq!(lines(&laid)[1].0, Rect::new(0., 40., 100., 10.));
 }
+
+#[test]
+fn min_height_separates_only_when_it_constrains_auto_height() {
+    for (child, parent, next) in [(49, 50., 54.), (50, 50., 60.), (80, 80., 90.)] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0'>\
+             <div id=p style='min-height:50px;margin-bottom:4px'>\
+             <div style='height:{child}px;margin-bottom:10px'></div></div>\
+             <div id=n style='height:1px'></div>"
+        ));
+        assert_eq!(by_id(&laid, "p").height, parent);
+        assert_eq!(by_id(&laid, "n").y, next);
+    }
+}

@@ -637,7 +637,7 @@ harness	/css/CSS2/margin-padding-clear/margin-collapse-022.xht	harness:headers
 harness	/css/CSS2/margin-padding-clear/margin-collapse-025.xht	harness:headers
 harness	/css/CSS2/margin-padding-clear/margin-collapse-026.xht	harness:headers
 harness	/css/CSS2/margin-padding-clear/margin-collapse-028.xht	harness:headers
-fail	/css/CSS2/margin-padding-clear/margin-collapse-037.xht	fail:==/css/CSS2/margin-padding-clear/margin-collapse-037-ref.xht
+pass	/css/CSS2/margin-padding-clear/margin-collapse-037.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-collapse-038.xht	-
 fail	/css/CSS2/margin-padding-clear/margin-collapse-039.xht	fail:==/css/CSS2/reference/ref-filled-green-100px-square.xht
 unsupported	/css/CSS2/margin-padding-clear/margin-collapse-040.xht	xhtml-needs-xml-parser:tree-differs
@@ -1551,7 +1551,7 @@ pass	/css/CSS2/normal-flow/min-height-percentage-001.xht	-
 pass	/css/CSS2/normal-flow/min-height-percentage-002.xht	-
 pass	/css/CSS2/normal-flow/min-height-percentage-003.xht	-
 harness	/css/CSS2/normal-flow/min-height-separates-margin-dynamic.html	harness:script
-fail	/css/CSS2/normal-flow/min-height-separates-margin.html	fail:==/css/reference/ref-filled-green-100px-square-only.html
+pass	/css/CSS2/normal-flow/min-height-separates-margin.html	-
 pass	/css/CSS2/normal-flow/min-width-001.xht	-
 pass	/css/CSS2/normal-flow/min-width-002.xht	-
 pass	/css/CSS2/normal-flow/min-width-003.xht	-

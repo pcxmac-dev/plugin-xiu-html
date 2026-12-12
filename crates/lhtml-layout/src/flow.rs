@@ -537,10 +537,14 @@ impl Layout<'_> {
                 flow_end = CollapsedMargin::default();
             }
         }
-        let end_collapses =
-            !establishes_bfc && padding.bottom == 0.0 && border.bottom == 0.0 && height.is_none() && min_height <= 0.0;
-        if end_collapses {
-            margins.end.adjoin(flow_end);
+        // CSS 2.2 §§8.3.1 and 10.7. Determine the tentative auto height
+        // without an adjoining child margin. A binding minimum separates
+        // the edges, but that margin cannot then enlarge the minimum.
+        let adjoining = !establishes_bfc && padding.bottom == 0.0 && border.bottom == 0.0 && height.is_none();
+        if adjoining {
+            if min_height <= 0. || content_height.min(max_height) >= min_height {
+                margins.end.adjoin(flow_end);
+            }
         } else {
             content_height += flow_end.solve();
         }
