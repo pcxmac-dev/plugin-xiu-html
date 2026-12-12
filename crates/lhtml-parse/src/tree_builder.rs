@@ -352,6 +352,8 @@ pub struct TreeBuilder {
     frameset_ok: bool,
     base_seen: bool,
     ignore_lf: bool,
+    foster: bool,
+    pending_table_text: String,
     errors: Vec<ParseError>,
     position: SourcePosition,
     /// The fragment case's context element (made in the document, never inserted).
@@ -404,6 +406,8 @@ impl TreeBuilder {
             frameset_ok: true,
             base_seen: false,
             ignore_lf: false,
+            foster: false,
+            pending_table_text: String::new(),
             errors: Vec::new(),
             position: SourcePosition::default(),
             context: None,
@@ -546,11 +550,8 @@ impl TreeBuilder {
             | InsertionMode::InRow
             | InsertionMode::InCell
             | InsertionMode::InCaption
-            | InsertionMode::InTemplate
-                if self.context.is_some() =>
-            {
-                self.fragment_table_mode(token, switch)
-            }
+            | InsertionMode::InTableText => self.fragment_table_mode(token, switch),
+            InsertionMode::InTemplate if self.context.is_some() => self.fragment_table_mode(token, switch),
             InsertionMode::Initial => self.initial(token),
             InsertionMode::BeforeHtml => self.before_html(token),
             InsertionMode::BeforeHead => self.before_head(token),
@@ -619,6 +620,34 @@ impl TreeBuilder {
         parent
     }
 
+    /// HTML 13.2.6.1: prefer the innermost template over the last table.
+    fn insertion_location(&self) -> (NodeId, Option<NodeId>) {
+        if self.foster && self.current_is(&["table", "tbody", "tfoot", "thead", "tr"]) {
+            let table = self.open.last_html("table");
+            if let Some(template) = self.open.last_html("template")
+                && Some(template) > table
+            {
+                return (
+                    self.doc
+                        .element(self.open[template])
+                        .unwrap()
+                        .template_contents
+                        .unwrap(),
+                    None,
+                );
+            }
+            if let Some(pos) = table {
+                let table = self.open[pos];
+                if let Some(parent) = self.doc.parent(table) {
+                    return (parent, Some(table));
+                }
+                return (self.open[pos - 1], None);
+            }
+            return (self.open[0], None);
+        }
+        (self.insertion_parent(), None)
+    }
+
     pub fn limit_reached(&self) -> Option<crate::TreeLimit> {
         self.limit_reached
     }
@@ -647,9 +676,9 @@ impl TreeBuilder {
         if !self.fits(element_slots(&name), 0) {
             return None;
         }
-        let parent = self.insertion_parent();
+        let (parent, before) = self.insertion_location();
         let id = self.doc.create_element(name, attrs);
-        self.doc.append_child(parent, id);
+        self.doc.insert_before(parent, id, before);
         self.open.push(id, &self.doc);
         Some(id)
     }
@@ -670,16 +699,20 @@ impl TreeBuilder {
     }
 
     fn insert_text(&mut self, text: &str) {
-        let parent = self.insertion_parent();
-        if text.is_empty() || parent == NodeId::DOCUMENT {
+        if text.is_empty() {
             return;
         }
-        let merges = self
-            .doc
-            .last_child(parent)
-            .is_some_and(|id| self.doc.text(id).is_some());
+        let (parent, before) = self.insertion_location();
+        if parent == NodeId::DOCUMENT {
+            return;
+        }
+        let prev = match before {
+            Some(reference) => self.doc.prev_sibling(reference),
+            None => self.doc.last_child(parent),
+        };
+        let merges = prev.is_some_and(|id| self.doc.text(id).is_some());
         if self.fits(usize::from(!merges), text.len()) {
-            self.doc.append_text(parent, text);
+            self.doc.insert_text_before(parent, text, before);
         }
     }
 
@@ -1238,9 +1271,7 @@ impl TreeBuilder {
                     self.close_p();
                 }
                 self.insert_html(tag);
-                if self.context.is_some() {
-                    self.mode = InsertionMode::InTable;
-                }
+                self.mode = InsertionMode::InTable;
                 self.frameset_ok = false;
             }
             "area" | "br" | "embed" | "img" | "keygen" | "wbr" => {

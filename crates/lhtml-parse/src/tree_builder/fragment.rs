@@ -13,7 +13,7 @@ impl TreeBuilder {
             "frameset",
         ];
         let open = names.iter().filter_map(|n| self.open.last_html(n)).max();
-        let id = open.map(|i| self.open[i]).or(self.context).unwrap();
+        let id = open.map(|i| self.open[i]).or(self.context).unwrap_or(self.open[0]);
         let name = &self.doc.element(id).unwrap().name;
         self.mode = if name.ns == Namespace::Html {
             match name.local.as_str() {
@@ -79,7 +79,44 @@ impl TreeBuilder {
         Step::Reprocess(token)
     }
 
+    fn in_table_text(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
+        if let Token::Characters(mut text) = token {
+            text.retain(|c| {
+                if c == '\0' {
+                    self.error("U+0000 in table text");
+                }
+                c != '\0'
+            });
+            // Charge buffered bytes immediately. Flush releases that charge just before
+            // normal text insertion charges the same bytes against the finished tree.
+            if self.fits(0, text.len()) {
+                self.pending_table_text.push_str(&text);
+            }
+            return Step::Done;
+        }
+        let pending = std::mem::take(&mut self.pending_table_text);
+        self.text_bytes -= pending.len();
+        self.mode = self.original_mode;
+        if pending.chars().all(is_space) {
+            self.insert_text(&pending);
+        } else {
+            self.error("non-whitespace text in table");
+            self.foster_body(Token::Characters(pending), switch);
+        }
+        Step::Reprocess(token)
+    }
+
+    fn foster_body(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
+        self.foster = true;
+        let step = self.in_body(token, switch);
+        self.foster = false;
+        step
+    }
+
     pub(super) fn fragment_table_mode(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
+        if self.mode == InTableText {
+            return self.in_table_text(token, switch);
+        }
         let (start, end) = match &token {
             Token::StartTag(tag) => (tag.name.as_str(), ""),
             Token::EndTag(tag) => ("", tag.name.as_str()),
@@ -214,10 +251,72 @@ impl TreeBuilder {
                         }
                     }
                 } else if !TABLE_PARTS.contains(&end) {
-                    return self.in_body(token, switch);
+                    match token {
+                        Token::Characters(_) if self.current_is(&["table", "tbody", "tfoot", "thead", "tr"]) => {
+                            self.original_mode = self.mode;
+                            self.mode = InTableText;
+                            return Step::Reprocess(token);
+                        }
+                        Token::Comment(_) | Token::Doctype(_) | Token::Eof => return self.in_body(token, switch),
+                        Token::StartTag(ref tag) if matches!(tag.name.as_str(), "style" | "script") => {
+                            return self.in_head(token, switch);
+                        }
+                        Token::StartTag(tag)
+                            if tag.name == "input"
+                                && tag.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")) =>
+                        {
+                            self.error("hidden input in table");
+                            self.insert_void(tag);
+                        }
+                        Token::StartTag(tag) if tag.name == "form" => {
+                            self.error("form in table");
+                            if !self.form_open && !self.template_on_stack() && self.insert_html(tag).is_some() {
+                                self.form_open = true;
+                                self.open.pop(&self.doc);
+                            }
+                        }
+                        _ => {
+                            self.error("unexpected token in table");
+                            return self.foster_body(token, switch);
+                        }
+                    }
                 }
             }
         }
         Step::Done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use url::Url;
+
+    #[test]
+    fn foster_text_waits_for_the_whole_run_and_merges_before_the_table() {
+        let mut builder = TreeBuilder::new(Document::new(Url::parse("about:blank").unwrap()), Default::default());
+        let start = |name: &str| {
+            Token::StartTag(Tag {
+                name: name.into(),
+                ..Default::default()
+            })
+        };
+        for token in [
+            start("body"),
+            Token::Characters("before".into()),
+            start("table"),
+            Token::Characters("  ".into()),
+            Token::Characters("word".into()),
+            start("tbody"),
+            Token::Characters("  ".into()),
+            Token::Eof,
+        ] {
+            builder.process(token, Default::default());
+        }
+        let (doc, _) = builder.finish();
+        assert_eq!(
+            doc.to_html(doc.body().unwrap()),
+            "before  word<table><tbody>  </tbody></table>"
+        );
     }
 }

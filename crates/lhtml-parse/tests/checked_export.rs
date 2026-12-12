@@ -176,13 +176,14 @@ fn reparse_checks_structure_even_when_the_markup_is_unambiguous() {
 
 #[test]
 fn browser_tree_construction_outside_the_local_parser_is_checked() {
-    for html in [
-        "<table>misplaced text</table>",
-        "<div><template shadowrootmode=open>x</template></div>",
-    ] {
-        let doc = parse_page(html);
-        assert!(doc.to_html_checked(ROOT).is_err(), "{html}");
-    }
+    let mut doc = parse_page("<table>misplaced text</table>");
+    assert!(doc.to_html_checked(ROOT).is_ok());
+    let table = find(&doc, "table");
+    doc.append_text(table, "host-inserted table text");
+    assert!(doc.to_html_checked(ROOT).is_err());
+
+    let doc = parse_page("<div><template shadowrootmode=open>x</template></div>");
+    assert!(doc.to_html_checked(ROOT).is_err());
     let doc = parse_page("<table><tr><td>x</td></tr></table><template><b>y</b></template>");
     assert!(doc.to_html_checked(ROOT).is_ok());
 }
