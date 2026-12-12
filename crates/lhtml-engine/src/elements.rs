@@ -899,6 +899,7 @@ pub(super) fn paint(
     ui: &mut Elements,
     tree: &mut lhtml_layout::FragmentTree,
     text: &dyn lhtml_text::TextSystem,
+    backgrounds: &[Option<lhtml_layout::ImageInfo>],
 ) -> (lhtml_display_list::DisplayList, Vec<lhtml_paint::LimitReached>) {
     use lhtml_display_list::{BorderStyle, Color, DisplayItem, MAX_ITEMS, Sides};
     let mut path = Vec::new();
@@ -918,7 +919,7 @@ pub(super) fn paint(
         b.content.y += top - bounds.y;
         popup = Some(b);
     }
-    let (mut list, limits) = lhtml_paint::paint_with_overlay(tree, text, popup.as_ref());
+    let (mut list, limits) = lhtml_paint::paint_with_backgrounds(tree, text, popup.as_ref(), backgrounds);
     if !ui.is_empty() {
         ui.hits.clear();
         ui.name_bytes = 0;

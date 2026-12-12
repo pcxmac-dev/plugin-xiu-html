@@ -217,7 +217,7 @@ pub(crate) fn layout_with_budget(
     // the canvas takes the root's background, or the body's when the root's is transparent
     let root_box = tree.get(root);
     let root_background = root_box.style.resolve_color(root_box.style.background_color);
-    if root_background.a > 0 {
+    if root_background.a > 0 || root_box.style.background_image.is_some() {
         result.canvas_background = root_background;
         result.canvas_background_node = root_box.node;
     } else if let Some(body) = tree.body() {

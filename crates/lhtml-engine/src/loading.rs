@@ -29,7 +29,8 @@ fn over_budget() -> String {
 /// key and value, and the node's ImageInfo. Allow four more for a request
 /// snapshot, layout box, fragment and display list. The same allowance covers
 /// pending indexes, diagnostics and sheet bases. Count an initiator in the
-/// shared request and one in a snapshot. Never refund on refusal or completion.
+/// shared request and one in a snapshot. CSS bindings share the initiator
+/// with their sheet. Never refund on refusal or completion.
 fn request_bytes(url: &Url, initiator: &Url) -> u64 {
     10 * url.as_str().len() as u64 + 2 * initiator.as_str().len() as u64
 }
@@ -64,8 +65,9 @@ struct SheetSlot {
 
 enum Target {
     Sheet(SheetSlot),
-    /// An `img`; an image a style sheet names has no target (nothing draws it yet).
-    Image(Option<NodeId>),
+    Image(NodeId),
+    /// This binding is filled at discovery and never kept as a pending target.
+    StyleImage(Arc<std::sync::OnceLock<usize>>),
 }
 
 #[derive(Clone)]
@@ -86,14 +88,18 @@ pub struct Loading<'p> {
     /// How many outstanding requests are for style sheets ([`Loading::styles_ready`]).
     pending_styles: usize,
     next_request: u64,
-    /// Whether a `data:` URL is decoded here; the synchronous load leaves it to its resolver,
-    /// whose policy decides (`PolicyResolver` decodes it after asking).
-    decode_data: bool,
+    /// A host supplies a policy at discovery. In a synchronous load only
+    /// the resolver can authorize a fetch, including a data URL.
+    host_policy: bool,
     cache: HashMap<ResourceRequest, Result<Asset, String>>,
     sheets: BTreeMap<Vec<usize>, SheetEntry>,
     sheet_count: usize,
     image_urls: HashSet<Url>,
-    style_image_urls: HashSet<Url>,
+    /// Count even refused URLs. Bind only after approval.
+    style_image_urls: HashMap<Url, Option<(usize, Arc<Url>)>>,
+    /// Bind only the approved request's reply. A different initiator may
+    /// have its own request for the same URL with a different policy result.
+    style_replies: HashMap<u64, usize>,
     /// The sheets whose image references were discovered, by their address (each is held by
     /// `cache` or `sheets` for the load's life, so an address is never reused).
     sheets_with_images: HashSet<usize>,
@@ -122,12 +128,13 @@ impl<'p> Loading<'p> {
             pending_by_url: HashMap::new(),
             pending_styles: 0,
             next_request: 0,
-            decode_data,
+            host_policy: decode_data,
             cache: HashMap::new(),
             sheets: BTreeMap::new(),
             sheet_count: 0,
             image_urls: HashSet::new(),
-            style_image_urls: HashSet::new(),
+            style_image_urls: HashMap::new(),
+            style_replies: HashMap::new(),
             sheets_with_images: HashSet::new(),
             budget: MAX_LOAD_BYTES.saturating_sub(document_bytes),
             urls_full: false,
@@ -136,7 +143,7 @@ impl<'p> Loading<'p> {
         };
         let doc = &load.session.as_ref().unwrap().document;
         let base = doc.base_url().clone();
-        let initiator = doc.url().clone();
+        let initiator = Arc::new(doc.url().clone());
         let nodes: Vec<_> = doc.descendants(NodeId::DOCUMENT).collect();
         for (index, node) in nodes.into_iter().enumerate() {
             let doc = &load.session.as_ref().unwrap().document;
@@ -168,7 +175,7 @@ impl<'p> Loading<'p> {
                         &mut load.budget,
                     );
                     load.sheet_count += 1;
-                    load.add_sheet(slot, Arc::new(sheet));
+                    load.add_sheet(slot, Arc::new(sheet), &initiator);
                 }
             } else {
                 let (reference, target) = if doc.is_html_element(node, "link") {
@@ -186,7 +193,7 @@ impl<'p> Loading<'p> {
                 } else if doc.is_html_element(node, "img") {
                     (
                         doc.attr(node, "src").filter(|s| !s.trim().is_empty()),
-                        Target::Image(Some(node)),
+                        Target::Image(node),
                     )
                 } else {
                     continue;
@@ -235,7 +242,7 @@ impl<'p> Loading<'p> {
         changed
     }
 
-    fn discover(&mut self, base: &Url, reference: &str, target: Target, initiator: &Url) {
+    fn discover(&mut self, base: &Url, reference: &str, target: Target, initiator: &Arc<Url>) {
         // Even a refused or normalized-short address can require copying the base.
         if !self.reserve_urls(base.as_str().len() as u64) {
             return;
@@ -271,54 +278,76 @@ impl<'p> Loading<'p> {
                 self.sheet_count += 1;
                 Destination::Style
             }
-            Target::Image(node) => {
-                // one request per image URL the sheets name, whichever sheet named it first
-                // (its initiator): 256 sheets naming the same 256 images ask for 256
-                if node.is_none() && self.style_image_urls.contains(&url) {
-                    return;
-                }
-                let (urls, limit) = if node.is_some() {
-                    (&mut self.image_urls, MAX_IMAGES)
-                } else {
-                    (&mut self.style_image_urls, MAX_STYLE_IMAGES)
-                };
-                if urls.len() >= limit && !urls.contains(&url) {
+            Target::Image(_) => {
+                if self.image_urls.len() >= MAX_IMAGES && !self.image_urls.contains(&url) {
                     self.missing(url.as_str(), "too many images");
                     return;
                 }
-                urls.insert(url.clone());
+                self.image_urls.insert(url.clone());
+                Destination::Image
+            }
+            Target::StyleImage(_) => {
+                if self.style_image_urls.len() >= MAX_STYLE_IMAGES && !self.style_image_urls.contains_key(&url) {
+                    self.missing(url.as_str(), "too many images");
+                    return;
+                }
+                self.style_image_urls.entry(url.clone()).or_default();
                 Destination::Image
             }
         };
         let request = ResourceRequest {
             url,
             destination,
-            initiator: Some(initiator.clone()),
+            initiator: Some(initiator.as_ref().clone()),
         };
         if let Decision::Deny(reason) = self.policy.decide(&request) {
             self.missing(request.url.as_str(), &format!("denied: {reason}"));
-        } else if let Some(asset) = self.cache.get(&request).cloned() {
+            return;
+        }
+        if let Target::StyleImage(binding) = &target {
+            let entry = self.style_image_urls.get_mut(&request.url).unwrap();
+            if let Some((index, source)) = entry {
+                // A resolver's earlier approval covers only the same initiator.
+                // Leave other aliases unbound without scheduling another fetch.
+                if self.host_policy || source == initiator {
+                    let _ = binding.set(*index);
+                }
+                return;
+            }
+            let images = &mut self.session.as_mut().unwrap().backgrounds;
+            let index = images.len();
+            images.push(None);
+            *entry = Some((index, initiator.clone()));
+            let _ = binding.set(index);
+        }
+        if let Some(asset) = self.cache.get(&request).cloned() {
             self.apply(&request, target, &asset);
-        } else if let Some((_, targets)) = self.targets.get_mut(&request) {
-            if !matches!(target, Target::Image(None)) {
-                targets.push(target);
+        } else if let Some((seq, targets)) = self.targets.get_mut(&request) {
+            match target {
+                Target::StyleImage(binding) => {
+                    self.style_replies.insert(*seq, *binding.get().unwrap());
+                }
+                target => targets.push(target),
             }
         } else if self.budget == 0 {
             self.missing(request.url.as_str(), &over_budget());
         } else {
-            let targets = match target {
-                Target::Image(None) => Vec::new(),
-                target => vec![target],
-            };
             let seq = self.next_request;
             self.next_request += 1;
+            let targets = match target {
+                Target::StyleImage(binding) => {
+                    self.style_replies.insert(seq, *binding.get().unwrap());
+                    Vec::new()
+                }
+                target => vec![target],
+            };
             let request = Arc::new(request);
             self.targets.insert(request.clone(), (seq, targets));
             self.pending_by_url.entry(request.url.clone()).or_default().push(seq);
             self.pending_styles += usize::from(request.destination == Destination::Style);
             self.pending.insert(seq, request.clone());
             // a `data:` URL is its own reply: decoded here, never sent to the host
-            if self.decode_data && request.url.scheme() == "data" {
+            if self.host_policy && request.url.scheme() == "data" {
                 let reply = resource::decode_data_url_limited(&request.url, self.reply_limit());
                 self.supply_request(&request, reply);
             }
@@ -375,6 +404,7 @@ impl<'p> Loading<'p> {
 
     /// The budget is spent: every outstanding request is refused, in discovery order.
     fn refuse_pending(&mut self) {
+        self.style_replies.clear();
         let refused: Result<Asset, String> = Err(over_budget());
         let requests: Vec<_> = std::mem::take(&mut self.pending).into_values().collect();
         for request in requests {
@@ -389,7 +419,7 @@ impl<'p> Loading<'p> {
         }
     }
 
-    fn add_sheet(&mut self, mut slot: SheetSlot, sheet: Arc<StyleSheet>) {
+    fn add_sheet(&mut self, mut slot: SheetSlot, sheet: Arc<StyleSheet>, initiator: &Arc<Url>) {
         let base = sheet.base_url.as_ref().unwrap();
         for (index, reference) in sheet.import_references.iter().enumerate() {
             if self.sheet_count >= MAX_STYLE_SHEETS {
@@ -403,7 +433,7 @@ impl<'p> Loading<'p> {
             }
             let mut child = slot.clone();
             child.path.push(index);
-            self.discover(base, reference, Target::Sheet(child), base);
+            self.discover(base, reference, Target::Sheet(child), initiator);
         }
         // a sheet linked many times names its images once
         if self.sheets_with_images.insert(Arc::as_ptr(&sheet) as usize) {
@@ -419,8 +449,8 @@ impl<'p> Loading<'p> {
                 };
                 self.missing(base.as_str(), &reason);
             }
-            for reference in &sheet.image_references {
-                self.discover(base, reference, Target::Image(None), base);
+            for (reference, slot) in sheet.image_references.iter().zip(&sheet.image_slots) {
+                self.discover(base, reference, Target::StyleImage(slot.clone()), initiator);
             }
         }
         slot.path.push(usize::MAX);
@@ -458,6 +488,10 @@ impl<'p> Loading<'p> {
     }
 
     pub fn supply_request(&mut self, request: &ResourceRequest, reply: Result<Resource, ResourceError>) -> bool {
+        let slot = self
+            .targets
+            .get(request)
+            .and_then(|(seq, _)| self.style_replies.remove(seq));
         let Some(targets) = self.take_pending(request) else {
             return false;
         };
@@ -519,6 +553,11 @@ impl<'p> Loading<'p> {
             Ok(Asset::Image(info))
         });
         self.budget -= spent;
+        if let Some(index) = slot
+            && let Ok(Asset::Image(info)) = &asset
+        {
+            session.backgrounds[index] = Some(info.clone());
+        }
         self.cache.insert(request.clone(), asset.clone());
         if let Err(reason) = &asset
             && targets.is_empty()
@@ -540,11 +579,15 @@ impl<'p> Loading<'p> {
         match (target, asset) {
             (_, Err(reason)) => self.missing(request.url.as_str(), reason),
             (Target::Sheet(mut slot), Ok(Asset::Sheet(sheet))) => {
-                slot.ancestors.push(Arc::new(request.url.clone()));
-                self.add_sheet(slot, sheet.clone());
+                let initiator = Arc::new(request.url.clone());
+                slot.ancestors.push(initiator.clone());
+                self.add_sheet(slot, sheet.clone(), &initiator);
             }
-            (Target::Image(Some(node)), Ok(Asset::Image(info))) => {
+            (Target::Image(node), Ok(Asset::Image(info))) => {
                 self.session.as_mut().unwrap().images.0.insert(node, info.clone());
+            }
+            (Target::StyleImage(binding), Ok(Asset::Image(info))) => {
+                self.session.as_mut().unwrap().backgrounds[*binding.get().unwrap()] = Some(info.clone());
             }
             _ => {}
         }
@@ -610,6 +653,19 @@ mod tests {
     }
 
     #[test]
+    fn inline_sheet_resolves_against_base_but_keeps_document_initiator() {
+        let engine = Engine::with_fixed_font();
+        let load = begin(
+            &engine,
+            "<base href='assets/'><style>body{background:url(a.png)}</style>",
+        );
+        let requests = load.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url, url("assets/a.png"));
+        assert_eq!(requests[0].initiator, Some(url("index.html")));
+    }
+
+    #[test]
     fn expanded_addresses_share_the_load_budget_even_when_denied() {
         let engine = Engine::with_fixed_font();
         for (root, allowed) in [("file:///site/", true), ("https://example.test/", false)] {
@@ -626,9 +682,9 @@ mod tests {
                         media: None,
                     })
                 } else {
-                    Target::Image(None)
+                    Target::StyleImage(Arc::default())
                 };
-                load.discover(&base, name, target, &base);
+                load.discover(&base, name, target, &Arc::new(base.clone()));
             }
             let diagnostics = &load.session.as_ref().unwrap().rendered.diagnostics;
             let pending_bytes: usize = load.pending.values().map(|request| request.url.as_str().len()).sum();

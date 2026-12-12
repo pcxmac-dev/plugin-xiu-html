@@ -1,13 +1,13 @@
 //! Style sheets: their origin, their rules and the declaration blocks the cascade reads.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use lhtml_dom::QuirksMode;
 use url::Url;
 
 use crate::media::{MediaContext, evaluate};
-use crate::properties::{DeclarationError, PropertyDeclaration, parse_declaration};
+use crate::properties::{BackgroundImage, DeclarationError, PropertyDeclaration, parse_declaration};
 use crate::selectors::{Selector, parse_selector_list};
 use crate::syntax::{
     ComponentValue, Declaration, Rule, Token, declarations, parse_declaration_list, parse_stylesheet, rules,
@@ -110,7 +110,7 @@ pub const MAX_URL_BYTES: usize = 1024 * 1024;
 pub const MAX_SHEET_URL_BYTES: u64 = 8 * 1024 * 1024;
 
 struct SheetUrls {
-    seen_images: HashSet<String>,
+    seen_images: HashMap<String, Arc<OnceLock<usize>>>,
     remaining: u64,
 }
 
@@ -140,6 +140,9 @@ pub struct StyleSheet {
     /// Image references in background and list-style declarations, each once, in the order
     /// first named, at most [`MAX_IMAGE_REFERENCES`].
     pub image_references: Vec<String>,
+    /// One shared index per retained spelling, in the same order. The loader
+    /// binds these to its bounded image table when it discovers the sheet.
+    pub image_slots: Vec<Arc<OnceLock<usize>>>,
     /// Properties the sheet uses that the registry does not have yet: what the next
     /// properties to add are chosen from, beside the tests (D13).
     pub unknown_properties: Vec<String>,
@@ -164,7 +167,7 @@ impl StyleSheet {
     ) -> StyleSheet {
         let allowance = (*remaining).min(MAX_SHEET_URL_BYTES);
         let mut urls = SheetUrls {
-            seen_images: HashSet::new(),
+            seen_images: HashMap::new(),
             remaining: allowance,
         };
         let mut sheet = StyleSheet {
@@ -174,11 +177,17 @@ impl StyleSheet {
             import_references: Vec::new(),
             import_references_dropped: 0,
             image_references: Vec::new(),
+            image_slots: Vec::new(),
             unknown_properties: Vec::new(),
             dropped_rules: 0,
         };
         let parsed = parse_stylesheet(css);
         sheet.rules = sheet.interpret(&parsed, quirks_mode, true, &mut urls);
+        sheet.image_slots = sheet
+            .image_references
+            .iter()
+            .map(|url| urls.seen_images[url].clone())
+            .collect();
         *remaining -= allowance - urls.remaining;
         sheet
     }
@@ -204,8 +213,20 @@ impl StyleSheet {
                                 collect_images(&declaration.value, &mut self.image_references, urls);
                             }
                         }
-                        let block =
+                        let mut block =
                             DeclarationBlock::from_declarations(&parsed, quirks_mode, &mut self.unknown_properties);
+                        // Never retain a URL per declaration or per matched node. A
+                        // spelling the sheet's count or byte limits refused has no slot.
+                        for (declaration, _) in &mut block.declarations {
+                            if let PropertyDeclaration::BackgroundImage(image) = declaration
+                                && let BackgroundImage::Url(url) = image
+                            {
+                                *image = urls
+                                    .seen_images
+                                    .get(url)
+                                    .map_or(BackgroundImage::None, |slot| BackgroundImage::Slot(slot.clone()));
+                            }
+                        }
                         out.push(CssRule::Style(StyleRule {
                             selectors,
                             block: Arc::new(block),
@@ -300,10 +321,10 @@ fn collect_images(values: &[ComponentValue], out: &mut Vec<String>, urls: &mut S
     fn add(url: &str, out: &mut Vec<String>, urls: &mut SheetUrls) {
         if out.len() < MAX_IMAGE_REFERENCES
             && url.len() <= MAX_URL_BYTES
-            && !urls.seen_images.contains(url)
+            && !urls.seen_images.contains_key(url)
             && urls.reserve(url.len())
         {
-            urls.seen_images.insert(url.to_owned());
+            urls.seen_images.insert(url.to_owned(), Arc::new(OnceLock::new()));
             out.push(url.to_owned())
         }
     }
@@ -406,6 +427,40 @@ mod tests {
         let sheet = StyleSheet::parse(&css, Origin::Author, None, QuirksMode::NoQuirks);
         assert_eq!(sheet.image_references.len(), MAX_IMAGE_REFERENCES);
         assert_eq!(sheet.image_references[..3], ["a.png", "b.png", "n0.png"]);
+    }
+
+    #[test]
+    fn background_declarations_share_only_admitted_image_slots() {
+        let mut budget = 1;
+        let sheet = StyleSheet::parse_with_url_budget(
+            "p { background:url(a) } q { background-image:url('a') } s { background:url(b) }",
+            Origin::Author,
+            None,
+            QuirksMode::NoQuirks,
+            &mut budget,
+        );
+        assert_eq!(budget, 0);
+        assert_eq!(sheet.image_references, ["a"]);
+        assert_eq!(sheet.image_slots.len(), 1);
+        let mut rules = Vec::new();
+        sheet.effective_rules(&MediaContext::screen(800., 600.), &mut rules);
+        let images: Vec<_> = rules
+            .iter()
+            .flat_map(|rule| &rule.block.declarations)
+            .filter_map(|(declaration, _)| match declaration {
+                PropertyDeclaration::BackgroundImage(image) => Some(image),
+                _ => None,
+            })
+            .collect();
+        let [
+            BackgroundImage::Slot(a),
+            BackgroundImage::Slot(b),
+            BackgroundImage::None,
+        ] = images.as_slice()
+        else {
+            panic!("unexpected images: {images:?}");
+        };
+        assert!(Arc::ptr_eq(a, b) && Arc::ptr_eq(a, &sheet.image_slots[0]));
     }
 
     #[test]

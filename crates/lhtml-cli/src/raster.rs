@@ -114,10 +114,15 @@ pub fn rasterize(
             DisplayItem::Text(run) => r.text(run, fonts[run.font.0 as usize], text),
             DisplayItem::Image { image, rect, rendering } => {
                 let i = image.0 as usize;
-                let pixmap = decoded[i].get_or_insert_with(|| images(&list.images[i]).and_then(premultiplied));
-                match pixmap {
-                    Some(pixmap) => r.image(pixmap, rect, *rendering),
-                    None => notes.missing_images.push(list.images[i].url.clone()),
+                let pixmap = decoded[i].get_or_insert_with(|| {
+                    let pixmap = images(&list.images[i]).and_then(premultiplied);
+                    if pixmap.is_none() {
+                        notes.missing_images.push(list.images[i].url.clone());
+                    }
+                    pixmap
+                });
+                if let Some(pixmap) = pixmap {
+                    r.image(pixmap, rect, *rendering);
                 }
             }
             DisplayItem::PushClip { rect, radii } => r.push_clip(rect, radii.as_ref()),

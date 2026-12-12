@@ -36,7 +36,7 @@ pass	/css/CSS2/borders/border-bottom-applies-to-012.xht	-
 pass	/css/CSS2/borders/border-bottom-applies-to-013.xht	-
 fail	/css/CSS2/borders/border-bottom-applies-to-014.xht	fail:==/css/CSS2/borders/border-bottom-applies-to-001-ref.xht
 pass	/css/CSS2/borders/border-bottom-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-bottom-color-129.xht	fail:==/css/CSS2/borders/border-bottom-color-129-ref.xht
+pass	/css/CSS2/borders/border-bottom-color-129.xht	-
 pass	/css/CSS2/borders/border-bottom-color-174.xht	-
 pass	/css/CSS2/borders/border-bottom-color-175.xht	-
 pass	/css/CSS2/borders/border-bottom-color-applies-to-001.xht	-
@@ -169,7 +169,7 @@ pass	/css/CSS2/borders/border-left-applies-to-012.xht	-
 pass	/css/CSS2/borders/border-left-applies-to-013.xht	-
 fail	/css/CSS2/borders/border-left-applies-to-014.xht	fail:==/css/CSS2/borders/border-left-applies-to-001-ref.xht
 pass	/css/CSS2/borders/border-left-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-left-color-129.xht	fail:==/css/CSS2/borders/border-bottom-color-129-ref.xht
+pass	/css/CSS2/borders/border-left-color-129.xht	-
 pass	/css/CSS2/borders/border-left-color-174.xht	-
 pass	/css/CSS2/borders/border-left-color-175.xht	-
 pass	/css/CSS2/borders/border-left-color-applies-to-001.xht	-
@@ -274,7 +274,7 @@ pass	/css/CSS2/borders/border-right-applies-to-012.xht	-
 pass	/css/CSS2/borders/border-right-applies-to-013.xht	-
 fail	/css/CSS2/borders/border-right-applies-to-014.xht	fail:==/css/CSS2/borders/border-left-applies-to-001-ref.xht
 pass	/css/CSS2/borders/border-right-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-right-color-129.xht	fail:==/css/CSS2/borders/border-right-color-129-ref.xht
+pass	/css/CSS2/borders/border-right-color-129.xht	-
 pass	/css/CSS2/borders/border-right-color-174.xht	-
 pass	/css/CSS2/borders/border-right-color-175.xht	-
 pass	/css/CSS2/borders/border-right-color-applies-to-001.xht	-
@@ -394,7 +394,7 @@ pass	/css/CSS2/borders/border-top-applies-to-012.xht	-
 pass	/css/CSS2/borders/border-top-applies-to-013.xht	-
 fail	/css/CSS2/borders/border-top-applies-to-014.xht	fail:==/css/CSS2/borders/border-bottom-applies-to-001-ref.xht
 pass	/css/CSS2/borders/border-top-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-top-color-129.xht	fail:==/css/CSS2/borders/border-bottom-color-129-ref.xht
+pass	/css/CSS2/borders/border-top-color-129.xht	-
 pass	/css/CSS2/borders/border-top-color-174.xht	-
 pass	/css/CSS2/borders/border-top-color-175.xht	-
 pass	/css/CSS2/borders/border-top-color-applies-to-001.xht	-
@@ -798,10 +798,10 @@ pass	/css/CSS2/margin-padding-clear/margin-right-applies-to-012.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-right-applies-to-013.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-right-applies-to-014.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-right-applies-to-015.xht	-
-fail	/css/CSS2/margin-padding-clear/margin-shorthand-001.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-001-ref.xht
-fail	/css/CSS2/margin-padding-clear/margin-shorthand-002.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-002-ref.xht
-fail	/css/CSS2/margin-padding-clear/margin-shorthand-003.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-003-ref.xht
-fail	/css/CSS2/margin-padding-clear/margin-shorthand-004.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-003-ref.xht
+pass	/css/CSS2/margin-padding-clear/margin-shorthand-001.xht	-
+pass	/css/CSS2/margin-padding-clear/margin-shorthand-002.xht	-
+pass	/css/CSS2/margin-padding-clear/margin-shorthand-003.xht	-
+pass	/css/CSS2/margin-padding-clear/margin-shorthand-004.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-top-004.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-top-005.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-top-006.xht	-
@@ -1126,10 +1126,10 @@ fail	/css/CSS2/margin-padding-clear/padding-right-applies-to-012.xht	fail:==/css
 pass	/css/CSS2/margin-padding-clear/padding-right-applies-to-013.xht	-
 pass	/css/CSS2/margin-padding-clear/padding-right-applies-to-014.xht	-
 pass	/css/CSS2/margin-padding-clear/padding-right-applies-to-015.xht	-
-fail	/css/CSS2/margin-padding-clear/padding-shorthand-001.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-001-ref.xht
-fail	/css/CSS2/margin-padding-clear/padding-shorthand-002.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-002-ref.xht
-fail	/css/CSS2/margin-padding-clear/padding-shorthand-003.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-003-ref.xht
-fail	/css/CSS2/margin-padding-clear/padding-shorthand-004.xht	fail:==/css/CSS2/margin-padding-clear/margin-shorthand-003-ref.xht
+pass	/css/CSS2/margin-padding-clear/padding-shorthand-001.xht	-
+pass	/css/CSS2/margin-padding-clear/padding-shorthand-002.xht	-
+pass	/css/CSS2/margin-padding-clear/padding-shorthand-003.xht	-
+pass	/css/CSS2/margin-padding-clear/padding-shorthand-004.xht	-
 pass	/css/CSS2/margin-padding-clear/padding-top-001.xht	-
 pass	/css/CSS2/margin-padding-clear/padding-top-002.xht	-
 pass	/css/CSS2/margin-padding-clear/padding-top-003.xht	-
@@ -1537,8 +1537,8 @@ pass	/css/CSS2/normal-flow/min-height-103.xht	-
 pass	/css/CSS2/normal-flow/min-height-104.xht	-
 pass	/css/CSS2/normal-flow/min-height-105.xht	-
 pass	/css/CSS2/normal-flow/min-height-106.xht	-
-fail	/css/CSS2/normal-flow/min-height-111.xht	fail:==/css/CSS2/normal-flow/min-height-111-ref.xht
-fail	/css/CSS2/normal-flow/min-height-112.xht	fail:==/css/CSS2/normal-flow/min-height-111-ref.xht
+pass	/css/CSS2/normal-flow/min-height-111.xht	-
+pass	/css/CSS2/normal-flow/min-height-112.xht	-
 pass	/css/CSS2/normal-flow/min-height-applies-to-005.xht	-
 pass	/css/CSS2/normal-flow/min-height-applies-to-006.xht	-
 pass	/css/CSS2/normal-flow/min-height-applies-to-008.xht	-

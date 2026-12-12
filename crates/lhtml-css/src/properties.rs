@@ -8,7 +8,7 @@
 //! box-sizing), colours, fonts, `text-align`, `white-space`, `visibility` and `opacity`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use lhtml_dom::QuirksMode;
 
@@ -20,6 +20,26 @@ use crate::values::{
 
 /// The initial `font-size`: `medium`, the user's default (16px until preferences reach it).
 pub const MEDIUM_FONT_SIZE: f32 = 16.0;
+
+/// A single CSS image. Sheet parsing replaces the temporary spelling with a
+/// shared slot before retaining the declaration. Only the loader can supply
+/// an image for that slot after its normal resource checks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BackgroundImage {
+    None,
+    Url(String),
+    Slot(Arc<OnceLock<usize>>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackgroundRepeat {
+    pub x: bool,
+    pub y: bool,
+}
+
+impl BackgroundRepeat {
+    const BOTH: Self = Self { x: true, y: true };
+}
 
 // ---- keyword types ----
 
@@ -599,6 +619,15 @@ longhands! {
     /// `background-color`
     BackgroundColor("background-color", background_color: Color => Color,
         inherited: false, initial: Color::Rgba(Rgba::TRANSPARENT), parse: parse_color, compute: keep);
+    /// A loader-assigned index for a single image from a style sheet.
+    BackgroundImage("background-image", background_image: BackgroundImage => Option<usize>,
+        inherited: false, initial: None, parse: parse_background_image, compute: compute_background_image);
+    /// Horizontal and vertical offsets from the padding edge.
+    BackgroundPosition("background-position", background_position: [LengthPercentage; 2] => [ComputedLength; 2],
+        inherited: false, initial: [ComputedLength::ZERO; 2], parse: parse_background_position, compute: compute_background_position);
+    /// Image tiling along each axis.
+    BackgroundRepeat("background-repeat", background_repeat: BackgroundRepeat => BackgroundRepeat,
+        inherited: false, initial: BackgroundRepeat::BOTH, parse: parse_background_repeat, compute: keep);
     /// `font-family`
     FontFamily("font-family", font_family: Vec<FontFamily> => Vec<FontFamily>,
         inherited: true, initial: vec![FontFamily::Generic(GenericFamily::Serif)],
@@ -1331,7 +1360,12 @@ impl ShorthandId {
                 L::BorderBottomRightRadius,
                 L::BorderBottomLeftRadius,
             ],
-            ShorthandId::Background => &[L::BackgroundColor],
+            ShorthandId::Background => &[
+                L::BackgroundColor,
+                L::BackgroundImage,
+                L::BackgroundPosition,
+                L::BackgroundRepeat,
+            ],
         }
     }
 
@@ -1434,16 +1468,135 @@ impl ShorthandId {
                     D::BorderBottomLeftRadius(CornerRadius(h[3], v[3])),
                 ])
             }
-            ShorthandId::Background => {
-                // the colour layer only, for now: images, positions and repeats come with
-                // the properties they set
-                if input.keyword("none") {
-                    return Some(vec![D::BackgroundColor(Color::Rgba(Rgba::TRANSPARENT))]);
-                }
-                input.color().map(|c| vec![D::BackgroundColor(c)])
-            }
+            ShorthandId::Background => parse_background(input),
         }
     }
+}
+
+fn parse_background_image(input: &mut ValueParser<'_>) -> Option<BackgroundImage> {
+    if input.keyword("none") {
+        return Some(BackgroundImage::None);
+    }
+    let url = match input.next_value()? {
+        ComponentValue::Token(Token::Url(url)) => url,
+        ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
+            let mut args = ValueParser::new(args);
+            let Token::String(url) = args.next_token()? else {
+                return None;
+            };
+            if !args.is_exhausted() {
+                return None;
+            }
+            url
+        }
+        _ => return None,
+    };
+    (url.len() <= crate::stylesheet::MAX_URL_BYTES).then(|| BackgroundImage::Url(url.clone()))
+}
+
+fn compute_background_image(image: &BackgroundImage, _: &ComputeContext<'_>) -> Option<usize> {
+    match image {
+        BackgroundImage::Slot(slot) => slot.get().copied(),
+        // A style attribute or a var() substitution cannot initiate a load.
+        BackgroundImage::None | BackgroundImage::Url(_) => None,
+    }
+}
+
+fn parse_background_repeat(input: &mut ValueParser<'_>) -> Option<BackgroundRepeat> {
+    if input.keyword("repeat-x") {
+        return Some(BackgroundRepeat { x: true, y: false });
+    }
+    if input.keyword("repeat-y") {
+        return Some(BackgroundRepeat { x: false, y: true });
+    }
+    let axis = |p: &mut ValueParser<'_>| {
+        if p.keyword("repeat") {
+            Some(true)
+        } else {
+            p.keyword("no-repeat").then_some(false)
+        }
+    };
+    let x = axis(input)?;
+    Some(BackgroundRepeat {
+        x,
+        y: axis(input).unwrap_or(x),
+    })
+}
+
+/// The one- and two-component forms of background-position. Each percentage
+/// resolves against the area left over after subtracting the image size.
+fn parse_background_position(input: &mut ValueParser<'_>) -> Option<[LengthPercentage; 2]> {
+    use LengthPercentage::Percentage;
+    let center = Percentage(0.5);
+    let horizontal = |p: &mut ValueParser<'_>| {
+        if p.keyword("left") {
+            Some(Percentage(0.))
+        } else {
+            p.keyword("right").then_some(Percentage(1.))
+        }
+    };
+    let vertical = |p: &mut ValueParser<'_>| {
+        if p.keyword("top") {
+            Some(Percentage(0.))
+        } else {
+            p.keyword("bottom").then_some(Percentage(1.))
+        }
+    };
+    if let Some(y) = vertical(input) {
+        let x = horizontal(input).or_else(|| input.keyword("center").then_some(center));
+        return Some([x.unwrap_or(center), y]);
+    }
+    let x = if input.keyword("center") {
+        if let Some(x) = horizontal(input) {
+            return Some([x, center]);
+        }
+        center
+    } else {
+        horizontal(input).or_else(|| input.length_percentage())?
+    };
+    let y = vertical(input)
+        .or_else(|| input.length_percentage())
+        .or_else(|| input.keyword("center").then_some(center));
+    Some([x, y.unwrap_or(center)])
+}
+
+fn compute_background_position(position: &[LengthPercentage; 2], cx: &ComputeContext<'_>) -> [ComputedLength; 2] {
+    position.map(|v| v.compute(&cx.lengths))
+}
+
+fn parse_background(input: &mut ValueParser<'_>) -> Option<Vec<PropertyDeclaration>> {
+    use PropertyDeclaration as D;
+    let (mut color, mut image, mut position, mut repeat) = (None, None, None, None);
+    if input.is_exhausted() {
+        return None;
+    }
+    while !input.is_exhausted() {
+        if color.is_none()
+            && let Some(v) = input.color()
+        {
+            color = Some(v);
+        } else if image.is_none()
+            && let Some(v) = input.attempt(parse_background_image)
+        {
+            image = Some(v);
+        } else if repeat.is_none()
+            && let Some(v) = parse_background_repeat(input)
+        {
+            repeat = Some(v);
+        } else if position.is_none()
+            && let Some(v) = parse_background_position(input)
+        {
+            position = Some(v);
+        } else {
+            return None;
+        }
+    }
+    Some(vec![
+        D::BackgroundColor(color.unwrap_or(Color::Rgba(Rgba::TRANSPARENT))),
+        D::BackgroundImage(image.unwrap_or(BackgroundImage::None)),
+        D::BackgroundPosition(position.unwrap_or([LengthPercentage::zero(); 2])),
+        D::BackgroundRepeat(repeat.unwrap_or(BackgroundRepeat::BOTH)),
+    ])
 }
 
 /// CSS Fonts 4 §2.7, for the registered longhands. An omitted component resets
@@ -1917,6 +2070,35 @@ mod tests {
         }
         style.finish();
         style
+    }
+
+    #[test]
+    fn background_shorthand_positions_and_resets_a_single_layer() {
+        let mut values = parse("background", "url('a.png') no-repeat 0 1em red").unwrap();
+        let style = compute(&values);
+        assert_eq!(
+            style.background_position,
+            [ComputedLength::ZERO, ComputedLength::Px(16.)]
+        );
+        assert_eq!(style.background_repeat, BackgroundRepeat { x: false, y: false });
+        assert_eq!(style.background_color, Color::Rgba(Rgba::new(255, 0, 0, 255)));
+        let centered = compute(&parse("background", "url(b) -5px").unwrap());
+        assert_eq!(
+            centered.background_position,
+            [ComputedLength::Px(-5.), ComputedLength::Percent(0.5)]
+        );
+        values.extend(parse("background", "none").unwrap());
+        assert_eq!(compute(&values).background_position, [ComputedLength::ZERO; 2]);
+        assert_eq!(compute(&values).background_repeat, BackgroundRepeat::BOTH);
+        for invalid in [
+            "url(a) url(b)",
+            "right left",
+            "red red",
+            "url(a),url(b)",
+            "url('a' junk)",
+        ] {
+            assert!(parse("background", invalid).is_err());
+        }
     }
 
     #[test]

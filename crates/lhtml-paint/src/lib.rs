@@ -42,11 +42,11 @@ use lhtml_css::properties::{
 use lhtml_css::{ComputedValues, Rgba};
 use lhtml_display_list::{
     BorderStyle, Color, DisplayItem, DisplayList, Fingerprint, FontDescriptor, FontIndex, FontSource, FontStyle,
-    FontSynthesis, FontVariation, Glyph, ImageDescriptor, ImageRendering, MAX_FONTS, MAX_GLYPHS, MAX_IMAGES, MAX_ITEMS,
-    MAX_LAYERS, MAX_RUN_GLYPHS, Point, Radii, Rect, Sides, Size, TextRun,
+    FontSynthesis, FontVariation, Glyph, ImageDescriptor, ImageIndex, ImageRendering, MAX_FONTS, MAX_GLYPHS,
+    MAX_IMAGES, MAX_ITEMS, MAX_LAYERS, MAX_RUN_GLYPHS, Point, Radii, Rect, Sides, Size, TextRun,
 };
 use lhtml_dom::NodeId;
-use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, Rect as LayoutRect, TextFragment};
+use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, ImageInfo, Rect as LayoutRect, TextFragment};
 use lhtml_text::{FaceSource, FontId, TextSystem};
 
 /// Paints a laid-out document. `text` is the text system layout shaped with: the font
@@ -81,6 +81,17 @@ pub fn paint_with_overlay(
     text: &dyn TextSystem,
     overlay: Option<&BoxFragment>,
 ) -> (DisplayList, Vec<LimitReached>) {
+    paint_with_backgrounds(tree, text, overlay, &[])
+}
+
+/// Draw with the document's table of approved style-sheet images. An
+/// outstanding or failed request leaves its slot empty.
+pub fn paint_with_backgrounds(
+    tree: &FragmentTree,
+    text: &dyn TextSystem,
+    overlay: Option<&BoxFragment>,
+    backgrounds: &[Option<ImageInfo>],
+) -> (DisplayList, Vec<LimitReached>) {
     let mut list = DisplayList::new(Size {
         width: px(tree.viewport.width),
         height: px(tree.viewport.height),
@@ -97,6 +108,8 @@ pub fn paint_with_overlay(
     let mut painter = Painter {
         text,
         list,
+        backgrounds,
+        background_indices: HashMap::new(),
         fonts: HashMap::new(),
         canvas_node: tree.canvas_background_node,
         clip: None,
@@ -105,6 +118,19 @@ pub fn paint_with_overlay(
         glyphs: 0,
         limits: Vec::new(),
     };
+    // The body's propagated image also uses the root's positioning area.
+    if let Some(node) = tree.canvas_background_node
+        && let Some(canvas) = std::iter::once(root)
+            .chain(root.children.iter().filter_map(|f| match f {
+                Fragment::Box(b) => Some(b),
+                _ => None,
+            }))
+            .find(|b| b.node == Some(node))
+        && canvas.style.visibility == Visibility::Visible
+    {
+        let area = LayoutRect::new(0., 0., tree.scrollable.width, tree.scrollable.height);
+        painter.background_image(&canvas.style, root.padding_box(), area);
+    }
     painter.group(root, Space::default(), true);
     if let Some(popup) = overlay {
         painter.group(popup, Space::default(), false);
@@ -229,24 +255,42 @@ impl Space {
                 && matches!(b.style.overflow, Overflow::Auto | Overflow::Scroll))
         {
             let area = b.padding_box().translate(self.x, self.y);
-            next.clip = Some(if let Some(outer) = self.clip {
-                let x = area.x.max(outer.x);
-                let y = area.y.max(outer.y);
-                LayoutRect::new(
-                    x,
-                    y,
-                    (area.right().min(outer.right()) - x).max(0.0),
-                    (area.bottom().min(outer.bottom()) - y).max(0.0),
-                )
-            } else {
-                area
-            });
+            next.clip = Some(intersect(area, self.clip));
         }
         if positioned(b) {
             next.absolute = next.clip;
         }
         next
     }
+}
+
+fn intersect(area: LayoutRect, clip: Option<LayoutRect>) -> LayoutRect {
+    let Some(outer) = clip else { return area };
+    let x = area.x.max(outer.x);
+    let y = area.y.max(outer.y);
+    LayoutRect::new(
+        x,
+        y,
+        (area.right().min(outer.right()) - x).max(0.0),
+        (area.bottom().min(outer.bottom()) - y).max(0.0),
+    )
+}
+
+/// Place the first visible tile directly, even for a very large offset.
+/// Use integer iteration counts so that f32 rounding cannot stall the loop.
+fn tiles(position: f32, size: f32, repeat: bool, edge: f32, length: f32) -> (f32, usize) {
+    if size <= 0. || length <= 0. || !size.is_finite() {
+        return (0., 0);
+    }
+    if !repeat {
+        return (
+            position,
+            usize::from(position < edge + length && position + size > edge),
+        );
+    }
+    let offset = (f64::from(edge) - f64::from(position)).rem_euclid(f64::from(size));
+    let count = ((f64::from(length) + offset) / f64::from(size)).ceil() as usize;
+    (edge - offset as f32, count)
 }
 
 /// CSS 2.2 Appendix E, steps 3, 8 and 9. Walk lines as well as blocks to keep tree
@@ -281,6 +325,8 @@ fn collect_layers<'a>(children: &'a [Fragment], space: Space, layers: &mut Vec<(
 struct Painter<'a> {
     text: &'a dyn TextSystem,
     list: DisplayList,
+    backgrounds: &'a [Option<ImageInfo>],
+    background_indices: HashMap<usize, ImageIndex>,
     fonts: HashMap<FontId, Option<FontIndex>>,
     canvas_node: Option<NodeId>,
     /// At most one rectangular clip is open, even for deeply nested scrollers.
@@ -484,6 +530,13 @@ impl Painter<'_> {
                 },
             );
         }
+        if !is_canvas && b.kind != FragmentKind::AnonymousBlock {
+            self.background_image(
+                style,
+                b.padding_box().translate(space.x, space.y),
+                intersect(b.border_box().translate(space.x, space.y), space.clip),
+            );
+        }
         let widths = Sides {
             top: px(b.border.top).max(0.0),
             right: px(b.border.right).max(0.0),
@@ -514,6 +567,62 @@ impl Painter<'_> {
         }
     }
 
+    /// CSS Backgrounds 3 §§2.4–2.8, one natural-size layer with the default
+    /// padding-box origin and rectangular border-box clip.
+    fn background_image(&mut self, style: &ComputedValues, area: LayoutRect, clip: LayoutRect) {
+        let Some(slot) = style.background_image else { return };
+        let Some(Some(image)) = self.backgrounds.get(slot) else {
+            return;
+        };
+        let (w, h) = (image.width, image.height);
+        let [x, y] = style.background_position;
+        let repeat = style.background_repeat;
+        let (x, columns) = tiles(
+            area.x + x.resolve(Some(area.width - w)),
+            w,
+            repeat.x,
+            clip.x,
+            clip.width,
+        );
+        let (y, rows) = tiles(
+            area.y + y.resolve(Some(area.height - h)),
+            h,
+            repeat.y,
+            clip.y,
+            clip.height,
+        );
+        if columns == 0 || rows == 0 {
+            return;
+        }
+        // Reserve a complete layer and both clip operations before looping.
+        // A huge box with a tiny tile must never expand into an unbounded list.
+        let remaining =
+            MAX_ITEMS.saturating_sub(self.list.items.len() + self.open + 2 * usize::from(self.clip != Some(clip)));
+        if columns > remaining / rows {
+            self.reached(LimitReached::Items);
+            return;
+        }
+        let index = if let Some(&index) = self.background_indices.get(&slot) {
+            index
+        } else {
+            let Some(index) = self.image_index(image) else { return };
+            self.background_indices.insert(slot, index);
+            index
+        };
+        for row in 0..rows {
+            for column in 0..columns {
+                self.add(
+                    Some(clip),
+                    DisplayItem::Image {
+                        image: index,
+                        rect: rect(LayoutRect::new(x + column as f32 * w, y + row as f32 * h, w, h)),
+                        rendering: ImageRendering::Auto,
+                    },
+                );
+            }
+        }
+    }
+
     fn replaced(&mut self, b: &BoxFragment, inside: Space) {
         if b.style.visibility != Visibility::Visible {
             return;
@@ -521,6 +630,18 @@ impl Painter<'_> {
         let Some(image) = &b.image else {
             return;
         };
+        let Some(index) = self.image_index(image) else { return };
+        self.add(
+            inside.clip,
+            DisplayItem::Image {
+                image: index,
+                rect: rect(LayoutRect::new(inside.x, inside.y, b.content.width, b.content.height)),
+                rendering: ImageRendering::Auto,
+            },
+        );
+    }
+
+    fn image_index(&mut self, image: &ImageInfo) -> Option<ImageIndex> {
         let descriptor = ImageDescriptor {
             url: image.url.clone(),
             media_type: image.media_type.clone(),
@@ -530,17 +651,9 @@ impl Painter<'_> {
         };
         if self.list.images.len() >= MAX_IMAGES && !self.list.images.contains(&descriptor) {
             self.reached(LimitReached::Images);
-            return;
+            return None;
         }
-        let index = self.list.add_image(descriptor);
-        self.add(
-            inside.clip,
-            DisplayItem::Image {
-                image: index,
-                rect: rect(LayoutRect::new(inside.x, inside.y, b.content.width, b.content.height)),
-                rendering: ImageRendering::Auto,
-            },
-        );
+        Some(self.list.add_image(descriptor))
     }
 
     /// A face instance's entry in the font table: the face, and the variations and synthesis

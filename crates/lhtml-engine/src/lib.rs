@@ -65,8 +65,7 @@ pub const MAX_STYLE_SHEETS: usize = 256;
 pub const MAX_IMPORT_DEPTH: usize = 8;
 /// The most images one document's `img` elements load.
 pub const MAX_IMAGES: usize = 1024;
-/// The most distinct images one document's style sheets name that are fetched (nothing draws
-/// `background-image` yet; they have their own budget so they cannot spend the `img`s').
+/// Style-sheet images have their own budget so they cannot spend the `img`s'.
 pub const MAX_STYLE_IMAGES: usize = 256;
 /// The document, replies (even refused ones) and URL metadata share this byte limit.
 /// Each file also has a separate 64 MiB ceiling.
@@ -251,6 +250,8 @@ pub struct DocumentSession {
     document: Document,
     sheets: Vec<SheetEntry>,
     images: Images,
+    /// At most MAX_STYLE_IMAGES entries, shared by every use of a sheet image.
+    backgrounds: Vec<Option<ImageInfo>>,
     image_resources: HashMap<String, Resource>,
     viewport: Viewport,
     styles: StyleMap,
@@ -471,6 +472,7 @@ impl<T: TextSystem + Send> Engine<T> {
             document,
             sheets: Vec::new(),
             images: Images::default(),
+            backgrounds: Vec::new(),
             image_resources: HashMap::new(),
             viewport,
             styles: StyleMap::default(),
@@ -664,7 +666,12 @@ impl<T: TextSystem + Send> Engine<T> {
     }
 
     fn paint_session(&mut self, session: &mut DocumentSession) {
-        let (display_list, limits) = elements::paint(&mut session.elements, &mut session.fragments, &self.text);
+        let (display_list, limits) = elements::paint(
+            &mut session.elements,
+            &mut session.fragments,
+            &self.text,
+            &session.backgrounds,
+        );
         session.rendered.diagnostics.limits = limits.iter().map(|l| format!("{l:?}")).collect();
         if session.styles.selectors_truncated() {
             session.rendered.diagnostics.limits.push("SelectorsTruncated".into());
@@ -755,6 +762,183 @@ mod tests {
     }
 
     #[test]
+    fn css_background_tiles_share_a_descriptor_and_obey_the_painting_area() {
+        use lhtml_display_list::{ImageIndex, Rect};
+        let input = DocumentInput::html(
+            "<!doctype html><style>body{margin:0} div{border:1px solid blue;width:4px;height:2px;\
+             background:green url(a.gif) -1px -1px} div + div{height:20px;border:0;\
+             background:url('a.gif') no-repeat 0 1em}</style><div></div><div></div>",
+            url("index.html"),
+        );
+        let session = Engine::with_fixed_font()
+            .load(&input, Viewport::new(50., 50.), &site())
+            .unwrap();
+        let list = &session.rendered().display_list;
+        assert_eq!(list.validate(), Ok(()));
+        assert_eq!(list.images.len(), 1);
+        assert_eq!(list.images[0].url, url("a.gif").as_str());
+        let mut clips = Vec::new();
+        let mut tiles = Vec::new();
+        for item in &list.items {
+            match item {
+                DisplayItem::PushClip { rect, .. } => clips.push(*rect),
+                DisplayItem::Image {
+                    image: ImageIndex(0),
+                    rect,
+                    ..
+                } => tiles.push((rect.x, rect.y)),
+                _ => {}
+            }
+        }
+        assert_eq!(clips, [Rect::new(0., 0., 6., 4.), Rect::new(0., 4., 4., 20.)]);
+        assert_eq!(tiles, [(0., 0.), (3., 0.), (0., 2.), (3., 2.), (0., 20.)]);
+        let border = list
+            .items
+            .iter()
+            .position(|i| matches!(i, DisplayItem::Border { .. }))
+            .unwrap();
+        assert!(matches!(list.items[border - 1], DisplayItem::PopClip));
+    }
+
+    #[test]
+    fn a_propagated_background_uses_the_root_origin_once() {
+        for css in [
+            "body{margin-top:15px;background:url(a.gif) no-repeat}",
+            "html{margin-top:5px;background:url(a.gif) 0 -5px no-repeat}body{background:blue}",
+        ] {
+            let input = DocumentInput::html(format!("<!doctype html><style>{css}</style><p>test"), url("index.html"));
+            let session = Engine::with_fixed_font()
+                .load(&input, Viewport::new(200., 200.), &site())
+                .unwrap();
+            let list = &session.rendered().display_list;
+            assert_eq!(list.background, lhtml_display_list::Color::TRANSPARENT);
+            let origins: Vec<_> = list
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    DisplayItem::Image { rect, .. } => Some((rect.x, rect.y)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(origins, [(0., 0.)]);
+        }
+    }
+
+    #[test]
+    fn immense_tiled_background_fails_before_emitting_the_layer() {
+        let input = DocumentInput::html(
+            "<!doctype html><style>div{width:1e20px;height:1e20px;background:url(a.gif)}</style><div></div>",
+            url("index.html"),
+        );
+        let session = Engine::with_fixed_font()
+            .load(&input, Viewport::new(80., 80.), &site())
+            .unwrap();
+        let rendered = session.rendered();
+        assert_eq!(rendered.display_list.validate(), Ok(()));
+        assert!(rendered.display_list.images.is_empty());
+        assert_eq!(rendered.diagnostics.limits, ["Items"]);
+    }
+
+    #[test]
+    fn a_denied_css_background_never_uses_an_allowed_img_reply() {
+        struct ImagesFromDocumentOnly;
+        impl resource::ResourcePolicy for ImagesFromDocumentOnly {
+            fn decide(&self, request: &ResourceRequest) -> resource::Decision {
+                if request.destination == Destination::Image && request.initiator.as_ref() != Some(&url("index.html")) {
+                    resource::Decision::Deny("sheet images off".into())
+                } else {
+                    resource::Decision::Allow
+                }
+            }
+        }
+        let mut site = site();
+        site.insert(
+            &url("css/style.css"),
+            None,
+            "div{width:9px;height:6px;background:url(../a.gif)}",
+        );
+        let mut engine = Engine::with_fixed_font();
+        let input = DocumentInput::html(
+            "<!doctype html><link rel=stylesheet href=css/style.css><div></div><img src=a.gif>",
+            url("index.html"),
+        );
+        let mut load = engine
+            .begin_with_policy(&input, Viewport::new(80., 80.), &ImagesFromDocumentOnly)
+            .unwrap();
+        for request in load.requests().into_iter().rev() {
+            assert!(load.supply_request(&request, site.fetch(&request)));
+        }
+        let Step::Done(session) = load.step(&mut engine) else {
+            panic!("unexpected request")
+        };
+        assert_eq!(session.rendered().diagnostics.missing.len(), 1);
+        let items = &session.rendered().display_list.items;
+        assert_eq!(
+            items.iter().filter(|i| matches!(i, DisplayItem::Image { .. })).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn css_background_bindings_require_each_sheets_permission() {
+        struct SheetPolicy;
+        impl resource::ResourcePolicy for SheetPolicy {
+            fn decide(&self, request: &ResourceRequest) -> resource::Decision {
+                if request.destination == Destination::Image && request.initiator.as_ref() == Some(&url("deny.css")) {
+                    resource::Decision::Deny("denied sheet".into())
+                } else {
+                    resource::Decision::Allow
+                }
+            }
+        }
+        let mut site = site();
+        site.insert(&url("ok.css"), None, "#ok{background:url(a.gif) no-repeat}");
+        site.insert(&url("deny.css"), None, "#deny{background:url(a.gif) no-repeat}");
+        let input = DocumentInput::html(
+            "<!doctype html><link rel=stylesheet href=ok.css><link rel=stylesheet href=deny.css>\
+             <div id=ok style='height:10px'></div><div id=deny style='height:10px'></div>",
+            url("index.html"),
+        );
+        let origins = |session: &DocumentSession| {
+            session
+                .rendered()
+                .display_list
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    DisplayItem::Image { rect, .. } => Some(rect.y),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut engine = Engine::with_fixed_font();
+        let viewport = Viewport::new(80., 80.);
+        for reverse in [true, false] {
+            let mut load = engine.begin_with_policy(&input, viewport, &SheetPolicy).unwrap();
+            let mut sheets = load.requests();
+            if reverse {
+                sheets.reverse();
+            }
+            for request in sheets {
+                assert!(load.supply_request(&request, site.fetch(&request)));
+            }
+            let requests = load.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].initiator, Some(url("ok.css")));
+            assert!(load.supply_request(&requests[0], site.fetch(&requests[0])));
+            let Step::Done(session) = load.step(&mut engine) else {
+                panic!("unexpected request")
+            };
+            assert_eq!(origins(&session), [8.]);
+        }
+        // In the synchronous API only the resolver knows the policy.
+        let session = engine
+            .load(&input, viewport, &PolicyResolver::new(site, SheetPolicy))
+            .unwrap();
+        assert_eq!(origins(&session), [8.]);
+    }
+
+    #[test]
     fn partial_paints_and_out_of_order_replies_preserve_the_cascade() {
         let mut engine = Engine::with_fixed_font();
         let input = DocumentInput::html(
@@ -807,6 +991,10 @@ mod tests {
         assert_eq!(session.rendered().diagnostics.style_sheets, 3);
         assert_eq!(session.rendered().diagnostics.missing.len(), 2);
         assert!(session.image(url("css/paper.gif").as_str()).is_some());
+        assert_eq!(
+            session.rendered().display_list.images[0].url,
+            url("css/paper.gif").as_str()
+        );
         assert_eq!(colours(&session.rendered().display_list), [(0, 0, 255)]);
     }
 

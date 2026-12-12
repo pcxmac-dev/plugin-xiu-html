@@ -511,6 +511,28 @@ mod tests {
     }
 
     #[test]
+    fn repeated_tiles_report_a_missing_image_once() {
+        use lhtml_display_list::{DisplayItem, ImageRendering, Rect};
+        let mut list = render("<!doctype html>", 20., 20.);
+        let image = list.add_image(ImageDescriptor {
+            url: "a.png".into(),
+            media_type: None,
+            width: 1,
+            height: 1,
+            fingerprint: None,
+        });
+        for x in 0..20 {
+            list.push(DisplayItem::Image {
+                image,
+                rect: Rect::new(x as f32, 0., 1., 1.),
+                rendering: ImageRendering::Auto,
+            });
+        }
+        let (_, notes) = rasterize(&list, 1., &mut FixedTextSystem::new(), &mut |_| None).unwrap();
+        assert_eq!(notes.missing_images, ["a.png"]);
+    }
+
+    #[test]
     fn fixed_serif_strut_reserves_descent_below_baseline_images() {
         let mut engine = engine(true);
         for (family, expected) in [("serif", 50), ("Ahem", 48), ("sans-serif", 48)] {
