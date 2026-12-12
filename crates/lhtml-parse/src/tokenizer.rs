@@ -614,7 +614,12 @@ impl Tokenizer {
                                 self.error(ParseErrorCode::EofInTag);
                                 break;
                             }
-                            Some(c) if c == q => break,
+                            Some(c) if c == q => {
+                                if self.peek(0).is_some_and(|c| !is_space(c) && !matches!(c, '/' | '>')) {
+                                    self.error(ParseErrorCode::MissingWhitespaceBetweenAttributes);
+                                }
+                                break;
+                            }
                             Some('&') => self.character_reference(true, &mut value),
                             Some(c) => value.push(c),
                         }
@@ -1018,6 +1023,19 @@ mod tests {
                 Token::Characters("Hi".into()),
                 end("p"),
             ]
+        );
+    }
+
+    #[test]
+    fn reports_adjacent_attributes_after_a_quoted_value() {
+        let mut t = Tokenizer::new("<p a='b'c=\"d\"e>");
+        assert_eq!(t.next_token(), start("p", &[("a", "b"), ("c", "d"), ("e", "")]));
+        let errors = t.take_errors();
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.code == ParseErrorCode::MissingWhitespaceBetweenAttributes)
         );
     }
 
