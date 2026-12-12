@@ -672,20 +672,20 @@ impl Builder<'_> {
             return children;
         }
         let has_float_sibling = children.iter().any(|c| self.boxes[c.index()].is_float());
-        let mut finished = None;
+        let mut wrappers = [None, None];
         let mut out = Vec::new();
         let mut run: Vec<BoxId> = Vec::new();
         for child in children {
             let b = &self.boxes[child.index()];
             if b.block_level && (run.is_empty() || !b.style.position.is_absolute()) {
-                self.flush_run(&mut run, parent, &mut out, has_float_sibling, &mut finished);
+                self.flush_run(&mut run, parent, &mut out, has_float_sibling, &mut wrappers);
                 out.push(child);
             } else {
                 self.boxes[child.index()].block_level = false;
                 run.push(child);
             }
         }
-        self.flush_run(&mut run, parent, &mut out, has_float_sibling, &mut finished);
+        self.flush_run(&mut run, parent, &mut out, has_float_sibling, &mut wrappers);
         out
     }
 
@@ -695,7 +695,7 @@ impl Builder<'_> {
         parent: &Arc<ComputedValues>,
         out: &mut Vec<BoxId>,
         has_float_sibling: bool,
-        finished: &mut Option<Arc<ComputedValues>>,
+        wrappers: &mut [Option<Arc<ComputedValues>>; 2],
     ) {
         if run.is_empty() {
             return;
@@ -713,23 +713,21 @@ impl Builder<'_> {
             self.truncated = true;
             return;
         }
-        // Share a borderless wrapper style across continuations. Repeating
-        // a large inherited font list for every split would amplify it.
-        let style = if has_float_sibling
+        // At most one copy of the parent's font list per wrapper style,
+        // regardless of the number of alternating blocks and text runs.
+        let finish = has_float_sibling
             || children
                 .iter()
-                .any(|c| matches!(self.boxes[c.index()].kind, BoxKind::InlinePart { .. }))
-        {
-            finished
-                .get_or_insert_with(|| {
-                    let mut style = anonymous_style(parent);
+                .any(|c| matches!(self.boxes[c.index()].kind, BoxKind::InlinePart { .. }));
+        let style = wrappers[usize::from(finish)]
+            .get_or_insert_with(|| {
+                let mut style = anonymous_style(parent);
+                if finish {
                     style.finish();
-                    Arc::new(style)
-                })
-                .clone()
-        } else {
-            Arc::new(anonymous_style(parent))
-        };
+                }
+                Arc::new(style)
+            })
+            .clone();
         out.push(self.push(LayoutBox {
             kind: BoxKind::AnonymousBlock,
             node: None,
@@ -875,6 +873,19 @@ mod tests {
                 Piece::Break => "<br>".to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn anonymous_runs_share_inherited_font_lists_within_one_parent() {
+        use lhtml_css::{MediaContext, Stylist};
+        let html = b"<!doctype html><body style='font-family:A,B,C'>one<div></div>two";
+        let doc = lhtml_parse::parse_document(html, "text/html", url::Url::parse("file:///t.html").unwrap());
+        let styles = Stylist::new(MediaContext::screen(800., 600.)).style_document(&doc);
+        let tree = build_box_tree(&doc, &styles, &NoImages);
+        let [one, _, two] = tree.get(tree.body().unwrap()).children.as_slice() else {
+            panic!("expected two anonymous runs");
+        };
+        assert!(Arc::ptr_eq(&tree.get(*one).style, &tree.get(*two).style));
     }
 
     #[test]

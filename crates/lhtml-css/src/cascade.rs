@@ -3,7 +3,7 @@
 //! the rest inherited or initial.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use lhtml_dom::{Document, NodeId, QuirksMode};
@@ -164,8 +164,19 @@ impl Stylist {
         sheets.extend(self.user.iter().map(|s| (s.as_ref(), Origin::User)));
         let hints_position = sheets.len();
         sheets.extend(self.author.iter().map(|s| (s.as_ref(), Origin::Author)));
+        // A shared sheet can appear at many cascade positions. The last
+        // active occurrence wins every tie with itself, including on
+        // generated children. Avoid expanding all its declarations per link.
+        let last: HashMap<_, _> = sheets
+            .iter()
+            .enumerate()
+            .map(|(i, &(sheet, origin))| ((std::ptr::from_ref(sheet), origin), i))
+            .collect();
         let mut rules: Vec<(&StyleRule, Origin, u32)> = Vec::new();
         for (i, (sheet, origin)) in sheets.iter().enumerate() {
+            if last[&(std::ptr::from_ref(*sheet), *origin)] != i {
+                continue;
+            }
             let mut effective = Vec::new();
             sheet.effective_rules(&self.media, &mut effective);
             // hints come before every author sheet: their order index sits between the
@@ -562,6 +573,28 @@ mod tests {
         assert!(left < initial);
         stylist.style_subtree(&doc, ids[2], &mut map);
         assert_eq!(map.substitutions.remaining, left);
+    }
+
+    #[test]
+    fn repeated_sheet_links_use_the_last_slots_cascade_order_once() {
+        let (doc, ids) = page(&[("p", &[("class", "x")])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800., 600.));
+        let classes = ".x".repeat(128);
+        let shared = author(&format!(
+            "p{classes}, p{classes}::before {{ color:green;content:'yes' }}"
+        ));
+        for _ in 0..255 {
+            stylist.add_stylesheet(shared.clone());
+        }
+        stylist.add_stylesheet(author(&format!(
+            "p{classes}, p{classes}::before {{ color:red;content:'no' }}"
+        )));
+        stylist.add_stylesheet(shared);
+        stylist.selector_steps = 5000;
+        let map = stylist.style_document(&doc);
+        assert!(!map.selectors_truncated());
+        assert_eq!(map.get(ids[2]).unwrap().color, Rgba::from_rgb_u32(0x008000));
+        assert_eq!(map.before(ids[2]).unwrap().content.as_deref(), Some("yes"));
     }
 
     #[test]
