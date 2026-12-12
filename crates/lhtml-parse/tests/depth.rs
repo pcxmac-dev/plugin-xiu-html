@@ -129,27 +129,37 @@ fn removing_ancestor_forms_from_the_stack_retains_the_dom_depth_bound() {
 
 #[test]
 fn template_at_the_cap_closes_and_resumes_mode() {
-    for (divs, tail) in [
-        (500, "<template><span>a</span></template><p>b</p>"),
-        (510, "<template></template><span></span>a<p></p>b"),
-    ] {
+    for divs in [500, 510] {
         let start = "<div>".repeat(divs);
         let input = format!("{start}<template><span>a</template><p>b");
-        let expected = format!("{start}{tail}{}", "</div>".repeat(divs));
-        assert_eq!(body_html(&input), expected);
+        let doc = parse_str(&input, "about:blank".parse().unwrap(), &ParseOptions::default()).document;
+        let body = doc.body().unwrap();
+        let contents = doc
+            .descendants(body)
+            .find_map(|id| doc.element(id)?.template_contents)
+            .unwrap();
+        assert_eq!(doc.text_content(contents), "a");
+        assert!(doc.descendants(contents).any(|id| doc.is_html_element(id, "span")));
+        assert_eq!(doc.text_content(body), "b");
+        assert!(doc.descendants(body).any(|id| doc.is_html_element(id, "p")));
+        assert!(max_depth_including_templates(&doc) <= MAX_TREE_DEPTH + 1);
     }
 
     let url = Url::parse("file:///deep.html").unwrap();
     let options = ParseOptions::default();
-    for (divs, tail) in [
-        (500, "<template><td>x</td></template>y"),
-        (511, "<template></template><td></td>xy"),
-    ] {
+    for divs in [500, 511] {
         let start = "<div>".repeat(divs);
         let input = format!("{start}<template><td>x</template><td>y");
         let parsed = parse_fragment(QualName::html("body"), &input, url.clone(), &options);
-        let expected = format!("{start}{tail}{}", "</div>".repeat(divs));
-        assert_eq!(parsed.document.to_html(parsed.root), expected);
+        let doc = parsed.document;
+        let contents = doc
+            .descendants(parsed.root)
+            .find_map(|id| doc.element(id)?.template_contents)
+            .unwrap();
+        assert_eq!(doc.text_content(contents), "x");
+        assert!(doc.descendants(contents).any(|id| doc.is_html_element(id, "td")));
+        assert_eq!(doc.text_content(parsed.root), "y");
+        assert!(!doc.descendants(parsed.root).any(|id| doc.is_html_element(id, "td")));
     }
 }
 
@@ -163,35 +173,91 @@ fn templates_past_the_cap_flatten_without_exceeding_depth() {
     let depth = max_depth_including_templates(&parsed.document);
     assert!(depth <= MAX_TREE_DEPTH + 1, "depth {depth} exceeded limit");
     let body = parsed.document.body().unwrap();
-    let expected = format!(
-        "{}{}{}x{}",
-        "<div>".repeat(510),
-        "<div></div>".repeat(90),
-        "<template></template>".repeat(templates),
-        "</div>".repeat(510)
+    let doc = &parsed.document;
+    assert_eq!(doc.text_content(body), "");
+    let mut outer = doc
+        .descendants(body)
+        .filter_map(|id| doc.element(id)?.template_contents);
+    let contents = outer.next().unwrap();
+    assert_eq!(outer.next(), None);
+    let mut inner = doc
+        .children(contents)
+        .filter_map(|id| doc.element(id)?.template_contents);
+    assert_eq!(
+        inner
+            .by_ref()
+            .take(templates - 2)
+            .filter(|&id| doc.first_child(id).is_none())
+            .count(),
+        templates - 2
     );
-    assert_eq!(parsed.document.to_html(body), expected);
+    assert_eq!(doc.text_content(inner.next().unwrap()), "x");
+    assert_eq!(inner.next(), None);
 
     let start = "<div>".repeat(509);
-    let end = "</div>".repeat(509);
     let below = format!("{start}<template><p><span>x");
     let doc = parse_str(&below, url, &ParseOptions::default()).document;
     let depth = max_depth_including_templates(&doc);
     assert!(depth <= MAX_TREE_DEPTH + 1, "depth {depth} exceeded limit");
-    let expected = format!("{start}<template><p></p><span></span>x</template>{end}");
-    assert_eq!(doc.to_html(doc.body().unwrap()), expected);
+    let contents = doc
+        .descendants(NodeId::DOCUMENT)
+        .find_map(|id| doc.element(id)?.template_contents)
+        .unwrap();
+    assert_eq!(doc.to_html(contents), "<p></p><span></span>x");
+    assert_eq!(doc.text_content(NodeId::DOCUMENT), "");
 }
 
 #[test]
 fn flattened_templates_share_the_outer_templates_contents() {
     let start = "<div>".repeat(509);
-    assert_eq!(
-        body_html(&format!("{start}<template><template><template>x")),
-        format!(
-            "{start}<template><template></template><template></template>x</template>{}",
-            "</div>".repeat(509)
-        )
+    let input = format!("{start}<template>a<template>b<template>c</template>d</template>e</template>f");
+    let doc = parse_str(&input, "about:blank".parse().unwrap(), &ParseOptions::default()).document;
+    let outer = doc
+        .descendants(NodeId::DOCUMENT)
+        .find_map(|id| doc.element(id)?.template_contents)
+        .unwrap();
+    let payloads: Vec<_> = doc
+        .children(outer)
+        .filter_map(|id| doc.element(id)?.template_contents)
+        .map(|contents| doc.text_content(contents))
+        .collect();
+    assert_eq!(payloads, ["bd", "c"]);
+    assert_eq!(doc.text_content(outer), "ae");
+    assert_eq!(doc.text_content(NodeId::DOCUMENT), "f");
+    assert!(max_depth_including_templates(&doc) <= MAX_TREE_DEPTH + 1);
+}
+
+#[test]
+fn template_siblings_at_the_boundary_keep_their_order_and_their_payloads() {
+    let input = format!(
+        "{}<template>a</template><template>b</template>",
+        "<div>".repeat(MAX_TREE_DEPTH)
     );
+    let doc = parse_str(&input, "about:blank".parse().unwrap(), &ParseOptions::default()).document;
+    let payloads: Vec<_> = doc
+        .descendants(NodeId::DOCUMENT)
+        .filter_map(|id| doc.element(id)?.template_contents)
+        .map(|contents| doc.text_content(contents))
+        .collect();
+    assert_eq!(payloads, ["a", "b"]);
+    assert_eq!(doc.text_content(NodeId::DOCUMENT), "");
+}
+
+#[test]
+fn option_template_stays_inert_when_copied_at_the_depth_limit() {
+    let input = format!(
+        "<select><button>{}<selectedcontent></button><option><template>saved",
+        "<span>".repeat(MAX_TREE_DEPTH - 5)
+    );
+    let doc = parse_str(&input, "about:blank".parse().unwrap(), &ParseOptions::default()).document;
+    let payloads: Vec<_> = doc
+        .descendants(NodeId::DOCUMENT)
+        .filter_map(|id| doc.element(id)?.template_contents)
+        .map(|contents| doc.text_content(contents))
+        .collect();
+    assert_eq!(payloads, ["saved", "saved"]);
+    assert_eq!(doc.text_content(NodeId::DOCUMENT), "");
+    assert!(max_depth_including_templates(&doc) <= MAX_TREE_DEPTH + 1);
 }
 
 fn timed(count: usize) -> Duration {

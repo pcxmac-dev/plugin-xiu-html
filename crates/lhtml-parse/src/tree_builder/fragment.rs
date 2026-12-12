@@ -487,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn table_text_after_a_flattened_row_stays_beside_the_template_at_the_depth_limit() {
+    fn table_text_after_a_flattened_row_stays_in_the_template_at_the_depth_limit() {
         let divs = "<div>".repeat(MAX_TREE_DEPTH - 1);
         let fragment = crate::parse_fragment(
             QualName::html("body"),
@@ -495,10 +495,12 @@ mod tests {
             Url::parse("about:blank").unwrap(),
             &Default::default(),
         );
-        let expected = format!(
-            "{divs}<template></template><tr></tr>text{}",
-            "</div>".repeat(MAX_TREE_DEPTH - 1)
-        );
-        assert_eq!(fragment.document.to_html(fragment.root), expected);
+        let doc = fragment.document;
+        let contents = doc
+            .descendants(fragment.root)
+            .find_map(|id| doc.element(id)?.template_contents)
+            .unwrap();
+        assert_eq!(doc.to_html(contents), "<tr></tr>text");
+        assert_eq!(doc.text_content(fragment.root), "");
     }
 }

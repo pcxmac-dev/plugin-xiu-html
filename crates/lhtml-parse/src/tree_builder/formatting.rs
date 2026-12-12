@@ -126,14 +126,8 @@ impl TreeBuilder {
                 depth += 1;
                 node = parent;
             } else {
-                // A template contents fragment contributes its host's depth. All hosts
-                // containing a current insertion location are still on the open stack.
-                node = self
-                    .open
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&id| self.doc.element(id).is_some_and(|e| e.template_contents == Some(node)))?;
+                // A template contents fragment contributes its host's depth.
+                node = *self.template_hosts.get(&node)?;
             }
         }
         Some(depth)

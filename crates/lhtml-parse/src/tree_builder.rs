@@ -72,7 +72,8 @@ pub fn fragment_tokenizer_state(context: &QualName) -> TokenizerState {
 }
 
 /// Open-element threshold for depth limiting. At exactly 512 open elements, a new node can
-/// nest one further level. Above the threshold new nodes become siblings of the current node.
+/// nest one further level. Above the threshold ordinary nodes become siblings of the
+/// current node. Template hosts leave room for their contents at the boundary.
 /// Every stage after the parser walks the tree, and
 /// a tree this shallow fits the stack they run on (`lhtml-engine`'s `ENGINE_STACK_SIZE`); the
 /// box tree builder flattens deeper trees that do not come from the parser.
@@ -360,6 +361,8 @@ pub struct TreeBuilder {
     removed_ancestor_forms: usize,
     /// Each template's active insertion mode and the mode to resume when it closes.
     template_modes: Vec<TemplateMode>,
+    // Contents fragments have no DOM parent. Index their hosts for bounded depth walks.
+    template_hosts: std::collections::HashMap<NodeId, NodeId>,
     frameset_ok: bool,
     has_selectedcontent: bool,
     base_seen: bool,
@@ -414,14 +417,20 @@ fn attribute_bytes(attrs: &[Attribute]) -> usize {
 impl TreeBuilder {
     pub fn new(mut doc: Document, options: TreeBuilderOptions) -> TreeBuilder {
         doc.set_tree_builder_options(options);
-        let text_bytes = (0..doc.len())
-            .filter_map(|i| doc.node_id(i))
-            .map(|id| match doc.data(id) {
-                lhtml_dom::NodeData::Text(text) | lhtml_dom::NodeData::Comment(text) => text.len(),
-                lhtml_dom::NodeData::Element(element) => attribute_bytes(&element.attrs),
-                _ => 0,
-            })
-            .sum();
+        let mut text_bytes = 0;
+        let mut template_hosts = std::collections::HashMap::new();
+        for id in (0..doc.len()).filter_map(|i| doc.node_id(i)) {
+            match doc.data(id) {
+                lhtml_dom::NodeData::Text(text) | lhtml_dom::NodeData::Comment(text) => text_bytes += text.len(),
+                lhtml_dom::NodeData::Element(element) => {
+                    text_bytes += attribute_bytes(&element.attrs);
+                    if let Some(contents) = element.template_contents {
+                        template_hosts.insert(contents, id);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut builder = TreeBuilder {
             doc,
             text_bytes,
@@ -436,6 +445,7 @@ impl TreeBuilder {
             form: None,
             removed_ancestor_forms: 0,
             template_modes: Vec::new(),
+            template_hosts,
             frameset_ok: true,
             has_selectedcontent: false,
             base_seen: false,
@@ -656,15 +666,17 @@ impl TreeBuilder {
         let Some(node) = self.current() else {
             return NodeId::DOCUMENT;
         };
-        let parent = self.doc.element(node).and_then(|e| e.template_contents).unwrap_or(node);
+        if let Some(contents) = self.doc.element(node).and_then(|e| e.template_contents) {
+            return contents;
+        }
         if self.open.len() > MAX_TREE_DEPTH
             || (self.removed_ancestor_forms > 0
                 && self.open.len().saturating_add(self.removed_ancestor_forms) > MAX_TREE_DEPTH
                 && self.logical_depth(node).is_none_or(|depth| depth > MAX_TREE_DEPTH))
         {
-            return self.doc.parent(node).unwrap_or(parent);
+            return self.doc.parent(node).unwrap_or(node);
         }
-        parent
+        node
     }
 
     /// HTML 13.2.6.1: prefer the innermost template over the last table.
@@ -680,11 +692,6 @@ impl TreeBuilder {
             if let Some(template) = self.open.last_html("template")
                 && Some(template) > table
             {
-                if template >= MAX_TREE_DEPTH
-                    && let Some(parent) = self.doc.parent(self.open[template])
-                {
-                    return (parent, None);
-                }
                 return (
                     self.doc
                         .element(self.open[template])
@@ -707,6 +714,33 @@ impl TreeBuilder {
             .map(|n| self.doc.element(n).unwrap().template_contents.unwrap_or(n))
             .unwrap_or_else(|| self.insertion_parent());
         (parent, None)
+    }
+
+    /// Leave one level for a template's children. A host in the document tree also
+    /// leaves room for a nested host, so even flattened nested hosts stay inert.
+    fn insert_template(
+        &mut self,
+        host: NodeId,
+        contents: NodeId,
+        mut parent: NodeId,
+        mut before: Option<NodeId>,
+        mut parent_depth: usize,
+    ) -> usize {
+        if parent_depth > MAX_TREE_DEPTH - 2 {
+            let root = self.doc.ancestors(parent).last().unwrap_or(parent);
+            let max_parent_depth = MAX_TREE_DEPTH - 2 + usize::from(self.template_hosts.contains_key(&root));
+            while parent_depth > max_parent_depth {
+                let ancestor = self.template_hosts.get(&parent).copied().unwrap_or(parent);
+                if before.is_some() {
+                    before = self.doc.next_sibling(ancestor);
+                }
+                parent = self.doc.parent(ancestor).unwrap();
+                parent_depth -= 1;
+            }
+        }
+        self.doc.insert_before(parent, host, before);
+        self.template_hosts.insert(contents, host);
+        parent_depth + 1
     }
 
     pub fn limit_reached(&self) -> Option<crate::TreeLimit> {
@@ -773,7 +807,12 @@ impl TreeBuilder {
         }
         let (parent, before) = self.insertion_location(None);
         let id = self.doc.create_element(name, attrs);
-        self.doc.insert_before(parent, id, before);
+        if let Some(contents) = self.doc.element(id).and_then(|e| e.template_contents) {
+            let depth = self.logical_depth(parent).unwrap_or_default();
+            self.insert_template(id, contents, parent, before, depth);
+        } else {
+            self.doc.insert_before(parent, id, before);
+        }
         self.open.push(id, &self.doc);
         Some(id)
     }

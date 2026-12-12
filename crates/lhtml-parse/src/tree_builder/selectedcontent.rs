@@ -115,16 +115,22 @@ impl TreeBuilder {
                 NodeData::Comment(s) => self.doc.create_comment(s.clone()),
                 _ => unreachable!(),
             };
-            self.doc.append_child(parent, copy);
             if let Some(sibling) = self.doc.next_sibling(source) {
                 pending.push((sibling, parent, depth));
             }
+            if let Some(contents) = self.doc.element(copy).and_then(|e| e.template_contents) {
+                let host_depth = self.insert_template(copy, contents, parent, None, depth);
+                if let Some(child) = self.first_content_child(source) {
+                    pending.push((child, contents, host_depth));
+                }
+                continue;
+            }
+            self.doc.append_child(parent, copy);
             if let Some(child) = self.first_content_child(source) {
                 if depth == MAX_TREE_DEPTH {
                     pending.push((child, parent, depth));
                 } else {
-                    let contents = self.doc.element(copy).and_then(|e| e.template_contents).unwrap_or(copy);
-                    pending.push((child, contents, depth + 1));
+                    pending.push((child, copy, depth + 1));
                 }
             }
         }
