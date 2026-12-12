@@ -21,6 +21,7 @@
 
 mod formatting;
 mod fragment;
+mod frameset;
 mod open_elements;
 pub use lhtml_dom::TreeBuilderOptions;
 use open_elements::{Boundary, OpenElements};
@@ -564,6 +565,9 @@ impl TreeBuilder {
             InsertionMode::Text => self.text(token),
             InsertionMode::AfterBody => self.after_body(token, switch),
             InsertionMode::AfterAfterBody => self.after_after_body(token, switch),
+            InsertionMode::InFrameset | InsertionMode::AfterFrameset | InsertionMode::AfterAfterFrameset => {
+                self.frameset_mode(token, switch)
+            }
             // the stub handles every other mode as "in body"
             _ => self.in_body(token, switch),
         }
@@ -1173,7 +1177,7 @@ impl TreeBuilder {
         match token {
             Token::Characters(text) => {
                 // U+0000 is a parse error and ignored here (the tokenizer emitted it)
-                if text.contains('\0') {
+                for _ in text.matches('\0') {
                     self.error("U+0000 in body");
                 }
                 let text = text.replace('\0', "");
@@ -1214,7 +1218,7 @@ impl TreeBuilder {
                     self.doc.add_missing_attributes(body, tag.attrs);
                 }
             }
-            "frameset" => self.error("frameset in body"),
+            "frameset" => self.frameset_in_body(tag),
             n if BLOCKS.contains(&n) => {
                 self.close_p();
                 self.insert_html(tag);
@@ -1510,7 +1514,12 @@ impl TreeBuilder {
 
     fn foreign_content(&mut self, token: Token) -> Step {
         match token {
-            Token::Characters(text) => self.insert_text(&text.replace('\0', "\u{fffd}")),
+            Token::Characters(text) => {
+                if self.frameset_ok && text.chars().any(|c| c != '\0' && !is_space(c)) {
+                    self.frameset_ok = false;
+                }
+                self.insert_text(&text.replace('\0', "\u{fffd}"));
+            }
             Token::Comment(text) => self.insert_comment(text, None),
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
             Token::StartTag(tag) if breaks_out_of_foreign_content(&tag) => {
