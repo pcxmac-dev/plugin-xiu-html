@@ -60,12 +60,26 @@ impl Display {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Float {
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Position {
     Static,
     Relative,
     Absolute,
     Fixed,
     Sticky,
+}
+
+impl Position {
+    /// Absolute positioning includes fixed positioning (CSS 2.2 §9.6).
+    pub fn is_absolute(self) -> bool {
+        matches!(self, Self::Absolute | Self::Fixed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -425,9 +439,15 @@ longhands! {
     /// `display`
     Display("display", display: Display => Display,
         inherited: false, initial: Display::Inline, parse: parse_display, compute: keep);
+    /// `float`
+    Float("float", float: Float => Float,
+        inherited: false, initial: Float::None, parse: parse_float, compute: keep);
     /// `position`
     Position("position", position: Position => Position,
         inherited: false, initial: Position::Static, parse: parse_position, compute: keep);
+    /// `z-index`, with `None` for `auto` to distinguish it from stack level zero.
+    ZIndex("z-index", z_index: Option<i32> => Option<i32>,
+        inherited: false, initial: None, parse: parse_z_index, compute: keep);
     /// `top`
     Top("top", top: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Auto,
@@ -775,6 +795,13 @@ fn parse_display(input: &mut ValueParser<'_>) -> Option<Display> {
     )
 }
 
+fn parse_float(input: &mut ValueParser<'_>) -> Option<Float> {
+    keyword_of(
+        input,
+        &[("none", Float::None), ("left", Float::Left), ("right", Float::Right)],
+    )
+}
+
 fn parse_position(input: &mut ValueParser<'_>) -> Option<Position> {
     keyword_of(
         input,
@@ -786,6 +813,18 @@ fn parse_position(input: &mut ValueParser<'_>) -> Option<Position> {
             ("sticky", Position::Sticky),
         ],
     )
+}
+
+fn parse_z_index(input: &mut ValueParser<'_>) -> Option<Option<i32>> {
+    if input.keyword("auto") {
+        return Some(None);
+    }
+    // Keep integer syntax and precision from the token. The cast saturates at
+    // the display list's supported stack levels.
+    match input.next_token()? {
+        Token::Number { value, integer: true } => Some(Some(*value as i32)),
+        _ => None,
+    }
 }
 
 fn parse_length_percentage_or_auto(input: &mut ValueParser<'_>) -> Option<LengthPercentageOrAuto> {
@@ -1684,6 +1723,35 @@ mod tests {
         assert_eq!(compute(&parse("left", "auto").unwrap()).left, Auto);
         for value in ["4", "none", "10px 20px"] {
             assert!(parse("left", value).is_err());
+        }
+    }
+
+    #[test]
+    fn float_computes_a_side_without_inheriting() {
+        assert_eq!(ComputedValues::initial().float, Float::None);
+        assert!(!L::Float.inherited());
+        for (css, expected) in [("none", Float::None), ("left", Float::Left), ("RIGHT", Float::Right)] {
+            assert_eq!(compute(&parse("float", css).unwrap()).float, expected);
+        }
+        assert!(parse("float", "both").is_err());
+    }
+
+    #[test]
+    fn z_index_distinguishes_auto_from_integer_stack_levels() {
+        assert_eq!(ComputedValues::initial().z_index, None);
+        assert!(!L::ZIndex.inherited());
+        for (css, expected) in [
+            ("AUTO", None),
+            ("0", Some(0)),
+            ("-2", Some(-2)),
+            ("+16777217", Some(16_777_217)),
+            ("2147483648", Some(i32::MAX)),
+            ("-2147483649", Some(i32::MIN)),
+        ] {
+            assert_eq!(compute(&parse("z-index", css).unwrap()).z_index, expected);
+        }
+        for css in ["1.0", "0.5", "1e1", "1px", "2%", "auto 1"] {
+            assert!(parse("z-index", css).is_err(), "{css}");
         }
     }
 

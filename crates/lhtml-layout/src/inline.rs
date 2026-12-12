@@ -59,6 +59,9 @@ enum Item {
     End(BoxId),
     Text(BoxId, Boundary),
     Atomic(BoxId),
+    /// CSS 2.2 §9.6. Keep the static position in source order without
+    /// introducing an advance, an alignment contribution or a break.
+    Placeholder(BoxId),
     Break,
 }
 
@@ -80,6 +83,7 @@ enum Piece {
     },
     /// An index in the laid-out atomic inlines.
     Atomic(usize),
+    Placeholder(BoxId),
 }
 
 /// One line's pieces, before they are placed.
@@ -123,14 +127,17 @@ fn regular_groups(mut parts: &[TextPiece]) -> impl Iterator<Item = &[TextPiece]>
 
 fn collect(tree: &BoxTree, id: BoxId, out: &mut Vec<Item>) {
     for &child in &tree.get(id).children {
-        match &tree.get(child).kind {
+        let b = tree.get(child);
+        match &b.kind {
+            // Text and line breaks may carry the positioned parent's style.
+            BoxKind::Text(_) => out.push(Item::Text(child, Boundary::None)),
+            BoxKind::LineBreak => out.push(Item::Break),
+            _ if b.style.position.is_absolute() => out.push(Item::Placeholder(child)),
             BoxKind::Inline => {
                 out.push(Item::Start(child));
                 collect(tree, child, out);
                 out.push(Item::End(child));
             }
-            BoxKind::Text(_) => out.push(Item::Text(child, Boundary::None)),
-            BoxKind::LineBreak => out.push(Item::Break),
             BoxKind::InlineBlock | BoxKind::Replaced(_) => out.push(Item::Atomic(child)),
             // block-level boxes were wrapped apart from inline content when the tree was built
             BoxKind::Block | BoxKind::AnonymousBlock => {}
@@ -157,7 +164,7 @@ fn inline_items(tree: &BoxTree, id: BoxId) -> Vec<Item> {
                 previous = Some(*item);
             }
             Item::Atomic(_) | Item::Break => previous = Some(*item),
-            Item::Start(_) | Item::End(_) => {}
+            Item::Start(_) | Item::End(_) | Item::Placeholder(_) => {}
         }
     }
     items
@@ -480,13 +487,18 @@ impl Layout<'_> {
         let mut lines = Vec::new();
         let mut y = 0.0;
         for spec in specs {
-            // a line with nothing on it is not a line (CSS 2.1 9.4.2), unless a forced break
-            // ends it
-            if !spec.has_content && !spec.forced {
+            // CSS 2.2 §9.4.2. Preserve the static positions and their inline
+            // containing blocks even when there is no in-flow line box.
+            let empty = !spec.has_content && !spec.forced;
+            if empty && !spec.pieces.iter().any(|p| matches!(p, Piece::Placeholder(_))) {
                 open = carried_over(&open, &spec);
                 continue;
             }
             let mut line = self.build_line(&block_style, &spec, &mut open, &mut atomics, cb.width);
+            if empty {
+                line.rect.height = 0.0;
+                line.baseline = 0.0;
+            }
             line.rect.y = y;
             y += line.rect.height;
             lines.push(line);
@@ -520,6 +532,7 @@ impl Layout<'_> {
                     line.forced = true;
                     line.finish(&mut x, &mut hang, &mut lines);
                 }
+                Item::Placeholder(b) => line.pieces.push(Piece::Placeholder(b)),
                 Item::Atomic(b) => {
                     let fragment = self.atomic(b, cb);
                     let width = fragment.margin_box().width;
@@ -644,6 +657,7 @@ impl Layout<'_> {
                     }
                 }
                 Item::Break | Item::Atomic(_) => following = None,
+                Item::Placeholder(_) => {}
             }
         }
         widths
@@ -692,8 +706,10 @@ impl Layout<'_> {
                     let baseline = atomic_baseline(fragment);
                     (&fragment.style, baseline, height - baseline)
                 }
-                Piece::End(_) => {
-                    parents.pop();
+                Piece::End(_) | Piece::Placeholder(_) => {
+                    if matches!(piece, Piece::End(_)) {
+                        parents.pop();
+                    }
                     positions.push((parent, offset));
                     continue;
                 }
@@ -850,6 +866,10 @@ impl Layout<'_> {
                     }
                     x += segment.width;
                 }
+                Piece::Placeholder(id) => {
+                    children.push(Fragment::Box(self.placeholder(id, x, 0.0)));
+                    last_text = None;
+                }
                 Piece::Atomic(i) => {
                     if let Some(mut fragment) = atomics[i].take() {
                         let margin_box = fragment.margin_box();
@@ -936,6 +956,7 @@ impl Layout<'_> {
                     max = max.max(line - hang);
                     (line, unbreakable, hang) = (0.0, 0.0, 0.0);
                 }
+                Item::Placeholder(_) => {}
                 Item::Atomic(b) => {
                     let (atomic_min, atomic_max) = self.outer_intrinsic_widths(b);
                     min = min.max(atomic_min);
@@ -981,6 +1002,23 @@ impl Layout<'_> {
     }
 }
 
+/// A placeholder-only line preserves tree order but cannot separate margins
+/// or supply an inline-block baseline. A real line can have zero height too.
+pub(crate) fn is_placeholder_line(line: &LineFragment) -> bool {
+    fn only_placeholders(children: &[Fragment], found: &mut bool) -> bool {
+        children.iter().all(|child| match child {
+            Fragment::Box(b) if b.style.position.is_absolute() => {
+                *found = true;
+                true
+            }
+            Fragment::Box(b) if b.kind == FragmentKind::Inline => only_placeholders(&b.children, found),
+            _ => false,
+        })
+    }
+    let mut found = false;
+    line.rect.height == 0.0 && line.baseline == 0.0 && only_placeholders(&line.children, &mut found) && found
+}
+
 /// CSS 2.2 §10.8.1. An inline-block exports the baseline of its last
 /// in-flow line box if overflow is visible. Otherwise, as for replaced
 /// elements, use the bottom margin edge.
@@ -990,7 +1028,9 @@ fn atomic_baseline(fragment: &BoxFragment) -> f32 {
     }
     fn last_line(children: &[Fragment]) -> Option<f32> {
         children.iter().rev().find_map(|child| match child {
+            Fragment::Line(line) if is_placeholder_line(line) => None,
             Fragment::Line(line) => Some(line.rect.y + line.baseline),
+            Fragment::Box(b) if b.style.position.is_absolute() => None,
             Fragment::Box(b) => last_line(&b.children).map(|y| b.content.y + y),
             Fragment::Text(_) => None,
         })

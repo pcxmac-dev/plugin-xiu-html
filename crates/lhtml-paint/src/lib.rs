@@ -3,11 +3,11 @@
 //!
 //! # What this crate owns
 //!
-//! - The painting order: for each stacking context, its root's background and border, the
-//!   backgrounds and borders of its in-flow block-level descendants in tree order, then
+//! - The painting order: for each stacking context, its root's background and border,
+//!   negative stacking levels, in-flow block descendants' backgrounds and borders, then
 //!   their inline content line by line (inline boxes' backgrounds and borders, text, and
-//!   atomic inlines painted whole), then positioned descendants and opacity groups in
-//!   tree order.
+//!   atomic inlines painted whole), then positioned descendants and opacity groups at
+//!   level zero and finally positive stacking levels. Ties follow tree order.
 //! - Turning computed styles into display items: background colours with their corner
 //!   radii (CSS Backgrounds 3, 5.5, overlapping curves scaled down), borders (`currentcolor`
 //!   resolved), text runs (split by font, with the list's font table), images (the image
@@ -26,7 +26,7 @@
 //! - Fetch or decode: images are named by URL in the image table; whoever draws gets
 //!   their pixels.
 //!
-//! Not yet: clipping, transforms, z-index and `opacity` on ordinary inline boxes
+//! Not yet: clipping, transforms and `opacity` on ordinary inline boxes
 //! (their content is not grouped yet).
 
 #![forbid(unsafe_code)]
@@ -177,18 +177,23 @@ fn radii(style: &ComputedValues, border_box: &Rect) -> Option<Radii> {
 }
 
 fn makes_stacking_context(b: &BoxFragment) -> bool {
-    b.style.opacity < 1.0 && (b.kind != FragmentKind::Inline || positioned(b))
+    (positioned(b) && b.style.z_index.is_some())
+        || (b.style.opacity < 1.0 && (b.kind != FragmentKind::Inline || positioned(b)))
 }
 
 fn positioned(b: &BoxFragment) -> bool {
-    matches!(b.style.position, Position::Relative | Position::Sticky)
+    b.style.position != Position::Static
+}
+
+fn stacking_level(b: &BoxFragment) -> i32 {
+    if positioned(b) { b.style.z_index.unwrap_or(0) } else { 0 }
 }
 
 fn deferred(b: &BoxFragment) -> bool {
     positioned(b) || makes_stacking_context(b)
 }
 
-/// CSS 2.2 Appendix E, step 8. Walk lines as well as blocks to keep tree
+/// CSS 2.2 Appendix E, steps 3, 8 and 9. Walk lines as well as blocks to keep tree
 /// order across their boundaries. A positioned box with auto z-index and an
 /// atomic inline both leave their positioned descendants in this context.
 /// A true stacking context collects its own descendants when it paints.
@@ -255,13 +260,25 @@ impl Painter<'_> {
             opacity = 1.0;
         }
         let counted = opacity < 1.0;
-        self.list.push(DisplayItem::PushStackingContext { z_index: 0, opacity });
+        self.list.push(DisplayItem::PushStackingContext {
+            z_index: stacking_level(b),
+            opacity,
+        });
         self.open += 1;
         self.layers += usize::from(counted);
         let mut layers = Vec::new();
         collect_layers(&b.children, ox + b.content.x, oy + b.content.y, &mut layers);
-        self.whole(b, ox, oy);
-        for (inner, x, y) in layers {
+        // Stable sort preserves tree order within each level, including auto
+        // and explicit zero. Negative contexts go above this box's background
+        // and below all in-flow descendants.
+        layers.sort_by_key(|(inner, _, _)| stacking_level(inner));
+        let split = layers.partition_point(|(inner, _, _)| stacking_level(inner) < 0);
+        self.decorations(b, ox, oy);
+        for &(inner, x, y) in &layers[..split] {
+            self.group(inner, x, y);
+        }
+        self.contents(b, ox, oy);
+        for &(inner, x, y) in &layers[split..] {
             if makes_stacking_context(inner) {
                 self.group(inner, x, y);
             } else {
@@ -276,6 +293,10 @@ impl Painter<'_> {
     /// A box and its in-flow contents. The enclosing group handles deferred descendants.
     fn whole(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
         self.decorations(b, ox, oy);
+        self.contents(b, ox, oy);
+    }
+
+    fn contents(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
         let (cx, cy) = (ox + b.content.x, oy + b.content.y);
         if b.kind == FragmentKind::Inline {
             self.line_contents(&b.children, cx, cy);
@@ -636,6 +657,41 @@ mod tests {
             panic!("expected nested text");
         };
         assert_eq!(run.origin, Point { x: 8.0, y: 8.0 });
+    }
+
+    #[test]
+    fn stacking_levels_sort_stably_and_only_escape_auto_ancestors() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0'>\
+             <div style='position:relative;z-index:3'>last</div>\
+             <div style='position:fixed;z-index:-1'>under</div>\
+             <div style='position:relative'>auto<div style='position:absolute;z-index:-2'>first</div></div>\
+             <div style='position:relative;z-index:0;background-color:#abc'>zero\
+               <div style='position:absolute;z-index:-9'>local</div></div>\
+             <div style='position:relative;z-index:1'>one</div>\
+             <div style='position:absolute;z-index:1'>tie</div>\
+             <div style='z-index:5;background-color:#123'>flow</div>",
+        );
+        assert_eq!(list.validate(), Ok(()));
+        let order: Vec<_> = list
+            .items
+            .iter()
+            .map(|item| match item {
+                DisplayItem::PushStackingContext { z_index, .. } => format!("push {z_index}"),
+                DisplayItem::PopStackingContext => "pop".into(),
+                DisplayItem::Text(run) => run.text.clone(),
+                DisplayItem::Rect { color, .. } => format!("bg {}", color.r),
+                other => panic!("unexpected item {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "push 0", "push -2", "first", "pop", "push -1", "under", "pop", "bg 17", "flow", "auto", "push 0",
+                "bg 170", "push -9", "local", "pop", "zero", "pop", "push 1", "one", "pop", "push 1", "tie", "pop",
+                "push 3", "last", "pop", "pop",
+            ]
+        );
     }
 
     #[test]

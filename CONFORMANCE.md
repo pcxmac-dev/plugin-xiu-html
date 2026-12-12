@@ -290,6 +290,12 @@ Relative positioning supports LTR offsets, including percentages against definit
 A vertical percentage against auto height acts as auto. Sticky computes as sticky and uses relative offsets
 in layout because the renderer has no scroll container.
 
+Absolute boxes use the nearest positioned padding box, falling back to the viewport. Fixed boxes use the
+viewport. The static position is the current block cursor including the pending collapsed margin, or the
+current inline advance and line top. Split positioned inlines use the piece holding the descendant.
+Integer z-index on positioned boxes creates a stacking context. Auto-width outer table wrappers use
+intrinsic sizing with the existing block fallback for rows and cells.
+
 **[Offline WPT box-model results (T34)](WPT.md).** The parser suites stop at tokens and the DOM. T34 covers the offline WPT
 inventory and the first box-model reftests for dimensions, padding, borders and margins. T35 tracks WPT revisions
 per renderer minor version. The layout and text items recorded in [GAPS.md](GAPS.md) include:

@@ -360,6 +360,17 @@ pieces keep the flat representation. Each stacking context collects positioned a
 in tree order, including those in lines. Auto z-index leaves descendants in the enclosing context. Reuse
 of already translated fragments would add offsets twice, so positioned documents get a fresh layout.
 
+Absolute and fixed boxes leave zero-size placeholders at their static positions. After flow, the positioning
+pass maps the nearest positioned padding box or viewport into the placeholder's coordinates. It solves
+width first, lays out an independent formatting context, then solves vertical placement. Both axes
+redistribute auto margins after a min/max clamp. Intrinsic widths omit out-of-flow children. Absolute
+boxes, floats and inline-blocks share the shrink-to-fit calculation. Auto-width outer table wrappers
+also use it while their contents still follow the block fallback.
+
+Within a stacking context, stable sorting by integer z-index preserves tree order at equal levels.
+Negative contexts paint between the context's decorations and its in-flow descendants. Zero, auto
+and positive levels follow in-flow content. The list already carries z-index on each context push.
+
 ## Text
 
 `lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{BoxSizing, Display};
+use lhtml_css::properties::{BoxSizing, Display, Float};
 use lhtml_css::values::{ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone};
 use lhtml_text::TextSystem;
 
@@ -91,16 +91,21 @@ pub fn layout_changed(
         text,
         segments: HashMap::new(),
         fonts: HashMap::new(),
+        pending: HashMap::new(),
     };
     let icb = ContainingBlock {
         width: size.width,
         height: Some(size.height),
     };
-    let (mut fragment, margins) = cx.block_level(root, icb, true);
+    let (mut fragment, margins) = if tree.get(root).style.position.is_absolute() {
+        (cx.placeholder(root, 0., 0.), CollapsedBlockMargins::default())
+    } else {
+        cx.block_level(root, icb, true)
+    };
     // the root's margins collapse with nothing: its border box sits below its top margin
     fragment.content.y += margins.start.solve();
     if positioned {
-        cx.position_box(&mut fragment, icb);
+        cx.position_root(&mut fragment, size);
     }
     let mut extent = fragment.margin_box();
     overflow(&fragment.children, fragment.content.x, fragment.content.y, &mut extent);
@@ -149,6 +154,8 @@ fn overflow(children: &[Fragment], x: f32, y: f32, extent: &mut Rect) {
 pub(crate) struct Layout<'a> {
     measurements: &'a mut BlockMeasurements,
     reusable: HashMap<NodeId, BoxFragment>,
+    /// Out-of-flow elements awaiting the size of their positioned ancestor.
+    pub(crate) pending: HashMap<NodeId, BoxId>,
     pub(crate) tree: &'a BoxTree,
     pub(crate) text: &'a mut dyn TextSystem,
     /// Each text box's shaped segments (they do not depend on the available width).
@@ -269,7 +276,7 @@ pub(crate) fn resolve_size(value: ComputedLengthOrAuto, basis: Option<f32>) -> O
     }
 }
 
-fn resolve_max(value: ComputedLengthOrNone, basis: Option<f32>) -> f32 {
+pub(crate) fn resolve_max(value: ComputedLengthOrNone, basis: Option<f32>) -> f32 {
     match value {
         ComputedLengthOrNone::None => f32::INFINITY,
         ComputedLengthOrNone::Length(ComputedLength::Px(px)) => px,
@@ -278,7 +285,7 @@ fn resolve_max(value: ComputedLengthOrNone, basis: Option<f32>) -> f32 {
 }
 
 /// The content-box size a `width` or `height` value means under `box-sizing`.
-fn content_size(value: f32, style: &ComputedValues, padding_border: f32) -> f32 {
+pub(crate) fn content_size(value: f32, style: &ComputedValues, padding_border: f32) -> f32 {
     match style.box_sizing {
         BoxSizing::ContentBox => value,
         BoxSizing::BorderBox => (value - padding_border).max(0.0),
@@ -404,8 +411,17 @@ impl Layout<'_> {
         }
         let padding = padding(&style, cb.width);
         let border = border(&style);
+        let horizontal = padding.horizontal() + border.horizontal();
         let specified = resolve_size(style.width, Some(cb.width))
-            .map(|w| content_size(w, &style, padding.horizontal() + border.horizontal()));
+            .map(|w| content_size(w, &style, horizontal))
+            .or_else(|| {
+                // Shared intrinsic width for floats (§10.3.5) and the outer
+                // auto table wrapper (§17.5.2.2). Rows and cells still stack.
+                (style.float != Float::None || style.display == Display::Table).then(|| {
+                    let margin = margins_auto_zero(&style, cb.width);
+                    self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
+                })
+            });
         let (width, margin_left, margin_right) =
             block_width(&style, cb.width, padding.horizontal() + border.horizontal(), specified);
         let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
@@ -413,6 +429,7 @@ impl Layout<'_> {
         // flow-root, and the containers whose own layouts are still to come, start a new
         // block formatting context
         let establishes_bfc = bfc_root
+            || style.float != Float::None
             || matches!(
                 style.display,
                 Display::FlowRoot
@@ -532,13 +549,22 @@ impl Layout<'_> {
         let mut children = Vec::new();
         if b.children.iter().all(|&c| tree.get(c).block_level) {
             for &child in &b.children {
+                if tree.get(child).style.position.is_absolute() {
+                    let y = placement.position + placement.current.solve();
+                    children.push(Fragment::Box(self.placeholder(child, 0., y)));
+                    continue;
+                }
                 let (mut fragment, margins) = self.block_level(child, cb, false);
                 placement.place_block(&mut fragment, margins);
                 children.push(Fragment::Box(fragment));
             }
         } else {
             for mut line in self.inline_content(id, cb) {
-                placement.place_line(&mut line);
+                if crate::inline::is_placeholder_line(&line) {
+                    line.rect.y = placement.position + placement.current.solve();
+                } else {
+                    placement.place_line(&mut line);
+                }
                 children.push(Fragment::Line(line));
             }
         }
@@ -621,9 +647,7 @@ impl Layout<'_> {
             Some(w) => content_size(w, &style, horizontal),
             None => {
                 // shrink-to-fit (CSS 2.1 10.3.9)
-                let (min_content, max_content) = self.intrinsic_widths(id);
-                let available = (cb.width - margin.horizontal() - horizontal).max(0.0);
-                min_content.max(available).min(max_content)
+                self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
             }
         };
         let min = resolve_size(style.min_width, Some(cb.width)).map_or(0.0, |m| content_size(m, &style, horizontal));
@@ -663,6 +687,17 @@ impl Layout<'_> {
         }
     }
 
+    /// CSS 2.2 §§10.3.5, 10.3.7 and 10.3.9.
+    pub(crate) fn shrink_to_fit(&mut self, id: BoxId, available: f32) -> f32 {
+        let (min, max) = self.intrinsic_widths(id);
+        min.max(available.max(0.)).min(max)
+    }
+
+    pub(crate) fn independent_contents(&mut self, id: BoxId, cb: ContainingBlock) -> (Vec<Fragment>, f32) {
+        let flow = self.contents(id, cb, false);
+        (flow.children, (flow.content_height + flow.margins.end.solve()).max(0.))
+    }
+
     /// A block container's min-content and max-content widths (its content box's), for
     /// shrink-to-fit.
     pub(crate) fn intrinsic_widths(&mut self, id: BoxId) -> (f32, f32) {
@@ -673,6 +708,9 @@ impl Layout<'_> {
         }
         let mut widths = (0.0f32, 0.0f32);
         for &child in &b.children {
+            if tree.get(child).style.position.is_absolute() {
+                continue;
+            }
             let (min, max) = self.outer_intrinsic_widths(child);
             widths = (widths.0.max(min), widths.1.max(max));
         }
@@ -706,7 +744,7 @@ impl Layout<'_> {
 
 /// A replaced element's used content size (CSS 2.1 10.3.2 and 10.6.2, then min and max
 /// sizes each on their own).
-fn replaced_size(
+pub(crate) fn replaced_size(
     style: &ComputedValues,
     image: Option<&ImageInfo>,
     cb: ContainingBlock,

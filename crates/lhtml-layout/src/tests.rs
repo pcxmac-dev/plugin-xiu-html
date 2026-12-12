@@ -513,3 +513,106 @@ fn relative_relayout_does_not_double_offset_a_sibling() {
         "height:30px",
     );
 }
+
+#[test]
+fn absolute_uses_positioned_padding_box_and_fixed_uses_viewport() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <div style='position:relative;left:10px;top:12px;width:180px;height:80px;border:3px solid;padding:10px'>\
+         <div style='padding:11px;width:70px'>\
+         <span id=a style='position:absolute;left:25%;top:10%;width:50%;height:50%'></span>\
+         <span id=f style='position:fixed;right:10%;bottom:5%;width:40px;height:20px'></span></div></div>",
+    );
+    // The padding box starts at (13, 15) and measures 200 × 100.
+    assert_eq!(by_id(&laid, "a"), Rect::new(63., 25., 100., 50.));
+    assert_eq!(by_id(&laid, "f"), Rect::new(680., 550., 40., 20.));
+}
+
+#[test]
+fn absolute_solves_stretch_auto_margins_and_constraints() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;position:relative;width:200px;height:120px'>\
+         <div id=a style='position:absolute;left:10px;right:30px;top:7px;bottom:13px;\
+         padding:3px;border:2px solid;margin:5px'></div>\
+         <div id=b style='position:absolute;left:10px;right:10px;top:10px;bottom:10px;\
+         max-width:80px;height:30px;min-height:50px;margin:auto'></div>\
+         <div id=c style='position:absolute;left:10px;right:10px;top:0;bottom:0;\
+         width:220px;height:150px;margin:auto'></div>\
+         <div id=d style='position:absolute;right:20px;bottom:15px;\
+         width:10px;min-width:50px;height:80px;max-height:60px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(15., 12., 150., 90.));
+    // Re-solve the equations after clamping. In LTR a negative horizontal
+    // remainder goes to the right margin. Vertically it still splits equally.
+    assert_eq!(by_id(&laid, "b"), Rect::new(60., 35., 80., 50.));
+    assert_eq!(by_id(&laid, "c"), Rect::new(10., -15., 220., 150.));
+    assert_eq!(by_id(&laid, "d"), Rect::new(130., 45., 50., 60.));
+}
+
+#[test]
+fn absolute_static_position_leaves_sibling_margins_and_line_flow_intact() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div id=owner style='padding:4px'>\
+         <p style='margin:0 0 9px;height:12px'></p>\
+         <div id=a style='position:absolute;margin-left:3px;width:20px;height:80px'></div>\
+         <div id=next style='margin-top:5px;height:10px'></div></div>\
+         <div id=line style='width:20px'>a<span id=b style='position:absolute;width:100px;height:80px'></span>b</div>",
+    );
+    // Both the static position and the following sibling start below the
+    // paragraph's 9px bottom margin. The 5px top margin collapses with it.
+    assert_eq!(by_id(&laid, "a"), Rect::new(7., 25., 20., 80.));
+    assert_eq!(by_id(&laid, "next").y, 25.);
+    assert_eq!(by_id(&laid, "owner").height, 39.);
+    assert_eq!(by_id(&laid, "line"), Rect::new(0., 39., 20., 10.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(10., 39., 100., 80.));
+    assert_eq!(lines(&laid)[0].1.concat(), "ab");
+}
+
+#[test]
+fn absolute_shrink_to_fit_contains_child_margins() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px;position:relative;width:60px;height:100px'>\
+         <div id=a style='position:absolute;right:10px;bottom:5px'>\
+         <div id=b style='margin:3px 0 7px'>aaa bbb</div></div>",
+    );
+    // 30px min-content < 50px available < 70px max-content. The resulting
+    // two lines and both child margins contribute to the BFC's auto height.
+    assert_eq!(by_id(&laid, "a"), Rect::new(0., 65., 50., 30.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(0., 68., 50., 20.));
+}
+
+#[test]
+fn absolute_relayout_keeps_a_fixed_descendant_anchored_to_the_viewport() {
+    compare_relayout(
+        "<!doctype html><body style='margin:0'><div id=dirty style='height:10px'></div>\
+         <div style='height:30px'><div style='position:fixed;top:0;left:5px'>unchanged</div></div>",
+        "height:40px",
+    );
+}
+
+#[test]
+fn shrink_to_fit_uses_equivalent_intrinsic_widths_for_independent_wrappers() {
+    // A margin inside a BFC and padding of the same size give equal widths.
+    for wrapper in ["float:left", "display:table"] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0'>\
+             <div id=a style='position:absolute;border:2px solid'><div style='width:80px;margin:7px'></div></div>\
+             <div id=b style='{wrapper};padding:7px;border:2px solid'><div style='width:80px'></div></div>"
+        ));
+        assert_eq!(by_id(&laid, "a").width, 98.);
+        assert_eq!(by_id(&laid, "b").width, 98., "{wrapper}");
+    }
+}
+
+#[test]
+fn absolute_children_do_not_supply_an_inline_block_baseline_or_intrinsic_width() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <span id=a style='display:inline-block;height:20px;padding:2px'>\
+         <span style='position:relative'><span style='position:absolute;width:40px'>abc</span></span>\
+         </span><img id=i style='width:1px;height:1px'>",
+    );
+    assert_eq!(by_id(&laid, "a").width, 4.);
+    assert_eq!(by_id(&laid, "a").bottom(), by_id(&laid, "i").bottom());
+}

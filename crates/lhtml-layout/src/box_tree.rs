@@ -111,6 +111,7 @@ impl BoxTree {
         let owner = &self.boxes[index];
         if !matches!(owner.kind, BoxKind::Block | BoxKind::InlineBlock)
             || owner.style.display != style.display
+            || owner.style.position.is_absolute() != style.position.is_absolute()
             || style.display == Display::Inline
         {
             return false;
@@ -177,9 +178,7 @@ impl BoxTree {
     }
 
     pub(crate) fn has_positioned_boxes(&self) -> bool {
-        self.boxes
-            .iter()
-            .any(|b| matches!(b.style.position, Position::Relative | Position::Sticky))
+        self.boxes.iter().any(|b| b.style.position != Position::Static)
     }
 
     /// The tree as indented text, one box per line (for the CLI and tests), walked with a
@@ -385,7 +384,10 @@ impl Builder<'_> {
             }
             _ => {}
         }
-        let inline_level = style.display.is_inline_level();
+        // CSS 2.2 §9.7. Blockify without changing surrounding white space.
+        let absolute = style.position.is_absolute();
+        let before = self.after_space;
+        let inline_level = style.display.is_inline_level() && !absolute;
         if self.doc.is_html_element(node, "br") {
             self.after_space = true;
             out.push(self.push(LayoutBox {
@@ -399,7 +401,7 @@ impl Builder<'_> {
         }
         if self.doc.is_html_element(node, "img") {
             let image = self.images.image(node);
-            self.after_space = !inline_level;
+            self.after_space = if absolute { before } else { !inline_level };
             out.push(self.push(LayoutBox {
                 kind: BoxKind::Replaced(image),
                 node: Some(node),
@@ -409,9 +411,12 @@ impl Builder<'_> {
             }));
             return;
         }
-        if style.display == Display::Inline {
+        if style.display == Display::Inline && !absolute {
             let children = self.children_of(node, &style);
-            if children.iter().any(|c| self.boxes[c.index()].block_level) {
+            if children.iter().any(|c| {
+                let b = &self.boxes[c.index()];
+                b.block_level && !b.style.position.is_absolute()
+            }) {
                 // a block inside an inline box: the inline box becomes a block (it should be
                 // split around the block, CSS 2.1 9.2.1.1)
                 let children = self.wrap_inline_runs(children, &style);
@@ -444,7 +449,7 @@ impl Builder<'_> {
             BoxKind::Block
         };
         // after an atomic inline the line goes on; after a block a new one starts
-        self.after_space = !inline_level;
+        self.after_space = if absolute { before } else { !inline_level };
         out.push(self.push(LayoutBox {
             kind,
             node: Some(node),
@@ -458,16 +463,27 @@ impl Builder<'_> {
     /// each run of inline-level ones goes in an anonymous block, and runs of nothing but
     /// collapsible white space are dropped.
     fn wrap_inline_runs(&mut self, children: Vec<BoxId>, parent: &Arc<ComputedValues>) -> Vec<BoxId> {
-        if !children.iter().any(|c| self.boxes[c.index()].block_level) {
+        // Keep static positions between runs without splitting the line.
+        if children.iter().any(|c| !self.boxes[c.index()].block_level)
+            && !children.iter().any(|c| {
+                let b = &self.boxes[c.index()];
+                b.block_level && !b.style.position.is_absolute()
+            })
+        {
+            for child in &children {
+                self.boxes[child.index()].block_level = false;
+            }
             return children;
         }
         let mut out = Vec::new();
         let mut run: Vec<BoxId> = Vec::new();
         for child in children {
-            if self.boxes[child.index()].block_level {
+            let b = &self.boxes[child.index()];
+            if b.block_level && (run.is_empty() || !b.style.position.is_absolute()) {
                 self.flush_run(&mut run, parent, &mut out);
                 out.push(child);
             } else {
+                self.boxes[child.index()].block_level = false;
                 run.push(child);
             }
         }
