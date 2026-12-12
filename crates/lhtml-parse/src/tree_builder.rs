@@ -1298,6 +1298,14 @@ impl TreeBuilder {
                 self.frameset_ok = false;
             }
             "input" => {
+                if self.context.is_some_and(|id| self.doc.is_html_element(id, "select")) {
+                    self.error("input in select fragment");
+                    return Step::Done;
+                }
+                if self.in_scope(&["select"], Boundary::Default) {
+                    self.error("input closes select");
+                    self.pop_until(&["select"]);
+                }
                 self.reconstruct_formatting();
                 if !tag.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")) {
                     self.frameset_ok = false;
@@ -1307,6 +1315,9 @@ impl TreeBuilder {
             "param" | "source" | "track" => self.insert_void(tag),
             "hr" => {
                 self.close_p();
+                if self.in_scope(&["select"], Boundary::Default) {
+                    self.generate_implied_end_tags(None);
+                }
                 self.insert_void(tag);
                 self.frameset_ok = false;
             }
@@ -1333,12 +1344,24 @@ impl TreeBuilder {
             }
             "noembed" => self.raw_text_element(tag, TokenizerState::RawText, switch),
             "select" => {
+                if self.in_scope(&["select"], Boundary::Default) {
+                    self.error("nested select");
+                    self.pop_until(&["select"]);
+                    return Step::Done;
+                }
+                if self.context.is_some_and(|id| self.doc.is_html_element(id, "select")) {
+                    self.error("nested select in fragment");
+                    return Step::Done;
+                }
                 self.reconstruct_formatting();
                 self.insert_html(tag);
                 self.frameset_ok = false;
             }
             "optgroup" | "option" => {
-                if self.current_is(&["option"]) {
+                if self.in_scope(&["select"], Boundary::Default) {
+                    let except = (name == "option").then_some("optgroup");
+                    self.generate_implied_end_tags(except);
+                } else if self.current_is(&["option"]) {
                     self.open.pop(&self.doc);
                 }
                 self.reconstruct_formatting();
@@ -1426,6 +1449,17 @@ impl TreeBuilder {
         let name = tag.name.clone();
         match name.as_str() {
             "template" => return self.in_head(Token::EndTag(tag), switch),
+            "select" => {
+                if !self.in_scope(&["select"], Boundary::Default) {
+                    self.error("select end tag without a select");
+                } else {
+                    self.generate_implied_end_tags(None);
+                    if !self.current_is(&["select"]) {
+                        self.error("elements left open in select");
+                    }
+                    self.pop_until(&["select"]);
+                }
+            }
             "body" | "html" => {
                 if !self.in_scope(&["body"], Boundary::Default) {
                     self.error("body end tag without a body");
@@ -1647,6 +1681,14 @@ mod tests {
         assert_eq!(
             dump("<pre>\nx</pre>"),
             "| <html>\n|   <head>\n|   <body>\n|     <pre>\n|       \"x\"\n"
+        );
+    }
+
+    #[test]
+    fn horizontal_rule_closes_option_and_group_in_select() {
+        assert_eq!(
+            dump("<select><optgroup><option>one<hr><option>two"),
+            "| <html>\n|   <head>\n|   <body>\n|     <select>\n|       <optgroup>\n|         <option>\n|           \"one\"\n|       <hr>\n|       <option>\n|         \"two\"\n"
         );
     }
 
