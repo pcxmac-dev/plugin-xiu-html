@@ -733,3 +733,25 @@ fn min_height_separates_only_when_it_constrains_auto_height() {
         assert_eq!(by_id(&laid, "n").y, next);
     }
 }
+
+#[test]
+fn removing_the_last_float_releases_the_siblings_lines() {
+    compare_relayout(
+        "<!doctype html><body style='margin:0;width:100px;font-size:10px'>\
+         <div id=dirty style='float:left;width:40px;height:20px'></div>\
+         <div>aaa bbb ccc ddd</div>",
+        "height:20px",
+    );
+}
+
+#[test]
+fn float_avoidance_uses_constrained_width_and_remaining_auto_margin_space() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px'>\
+         <div style='float:right;width:40px;height:20px'></div>\
+         <div id=a style='display:flow-root;width:40%;margin-left:auto;height:5px'></div>\
+         <div id=b style='display:flow-root;width:20px;min-width:80px;height:5px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(20., 0., 40., 5.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(0., 20., 80., 5.));
+}

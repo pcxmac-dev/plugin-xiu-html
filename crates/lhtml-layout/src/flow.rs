@@ -31,6 +31,9 @@ pub fn layout(tree: &BoxTree, viewport: Viewport, text: &mut dyn TextSystem) -> 
 
 #[derive(Clone, Debug, Default)]
 pub struct BlockMeasurements {
+    // Even after the last float disappears, the previous sibling lines
+    // may still reflect it. Only reuse between two normal-flow layouts.
+    independent: bool,
     measured: HashMap<NodeId, (ContainingBlock, bool, CollapsedBlockMargins, f32)>,
     /// Number of maximal unaffected blocks reused on the last update.
     pub reused: usize,
@@ -52,7 +55,9 @@ pub fn layout_changed(
     // positioning pass on them would translate unchanged descendants twice.
     let positioned = tree.has_positioned_boxes();
     let floating = tree.has_floats();
-    if let Some((old, dirty)) = previous.filter(|_| !positioned && !floating) {
+    let independent = !positioned && !floating;
+    let was_independent = std::mem::replace(&mut measurements.independent, independent);
+    if let Some((old, dirty)) = previous.filter(|_| independent && was_independent) {
         let mut stack: Vec<_> = old.root.take().into_iter().collect();
         while let Some(fragment) = stack.pop() {
             if let Some(node) = fragment.node
@@ -103,7 +108,7 @@ pub fn layout_changed(
     let (mut fragment, margins) = if tree.get(root).style.position.is_absolute() {
         (cx.placeholder(root, 0., 0.), CollapsedBlockMargins::default())
     } else {
-        cx.block_level(root, icb, true)
+        cx.block_level(root, icb, true, icb.width)
     };
     // the root's margins collapse with nothing: its border box sits below its top margin
     fragment.content.y += margins.start.solve();
@@ -345,7 +350,13 @@ pub(crate) fn margins_auto_zero(style: &ComputedValues, cb_width: f32) -> Edges 
 /// The used width and horizontal margins of a block-level box in normal flow (CSS 2.1
 /// 10.3.3, applied again for `max-width` and `min-width` by 10.4). `width` is the content
 /// width asked for (`None` for `auto`).
-fn block_width(style: &ComputedValues, cb_width: f32, padding_border: f32, width: Option<f32>) -> (f32, f32, f32) {
+fn block_width(
+    style: &ComputedValues,
+    cb_width: f32,
+    available: f32,
+    padding_border: f32,
+    width: Option<f32>,
+) -> (f32, f32, f32) {
     let basis = Some(cb_width);
     let margin_left = style.margin_left.resolve(basis);
     let margin_right = style.margin_right.resolve(basis);
@@ -353,10 +364,10 @@ fn block_width(style: &ComputedValues, cb_width: f32, padding_border: f32, width
         match width {
             None => {
                 let (l, r) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
-                ((cb_width - l - r - padding_border).max(0.0), l, r)
+                ((available - l - r - padding_border).max(0.0), l, r)
             }
             Some(w) => {
-                let rest = cb_width - w - padding_border;
+                let rest = available - w - padding_border;
                 match (margin_left, margin_right) {
                     (None, None) if rest >= 0.0 => (w, rest / 2.0, rest / 2.0),
                     (None, None) => (w, 0.0, rest),
@@ -405,6 +416,7 @@ impl Layout<'_> {
         id: BoxId,
         cb: ContainingBlock,
         bfc_root: bool,
+        available: f32,
     ) -> (BoxFragment, CollapsedBlockMargins) {
         let node = self.tree.get(id).node;
         if let Some(node) = node
@@ -417,7 +429,7 @@ impl Layout<'_> {
             self.measurements.reused += 1;
             return (fragment, margins);
         }
-        let (fragment, margins) = self.measure_block(id, cb, bfc_root);
+        let (fragment, margins) = self.measure_block(id, cb, bfc_root, available);
         if let Some(node) = node {
             self.measurements
                 .measured
@@ -431,11 +443,12 @@ impl Layout<'_> {
         id: BoxId,
         cb: ContainingBlock,
         bfc_root: bool,
+        available: f32,
     ) -> (BoxFragment, CollapsedBlockMargins) {
         let b = self.tree.get(id);
         let style = b.style.clone();
         if let BoxKind::Replaced(image) = &b.kind {
-            return self.block_level_replaced(id, &style, image.as_ref(), cb);
+            return self.block_level_replaced(id, &style, image.as_ref(), cb, available);
         }
         let padding = padding(&style, cb.width);
         let border = border(&style);
@@ -450,8 +463,7 @@ impl Layout<'_> {
                     self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
                 })
             });
-        let (width, margin_left, margin_right) =
-            block_width(&style, cb.width, padding.horizontal() + border.horizontal(), specified);
+        let (width, margin_left, margin_right) = block_width(&style, cb.width, available, horizontal, specified);
         let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
         let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);
         // flow-root, and the containers whose own layouts are still to come, start a new
@@ -608,7 +620,7 @@ impl Layout<'_> {
                 let fragment = if self.floating {
                     self.flow_child(child, cb, &mut placement)
                 } else {
-                    let (mut fragment, margins) = self.block_level(child, cb, false);
+                    let (mut fragment, margins) = self.block_level(child, cb, false, cb.width);
                     placement.place_block(&mut fragment, margins);
                     fragment
                 };
@@ -633,7 +645,7 @@ impl Layout<'_> {
         let floor = self.floats.clear(s.clear);
         let mut top = placement.next_top(margin.top).max(floor);
         let mut dx = 0.;
-        let mut child_cb = cb;
+        let mut available = cb.width;
         let pad = padding(s, cb.width);
         let edge = border(s);
         // A BFC root must not overlap another float's margin box. Preserve
@@ -641,18 +653,25 @@ impl Layout<'_> {
         let avoids = independent(s) || matches!(b.kind, BoxKind::Replaced(_));
         if !self.floats.is_empty() && avoids {
             let edges = pad.horizontal() + edge.horizontal();
-            let required = resolve_size(s.width, Some(cb.width))
-                .or_else(|| resolve_size(s.min_width, Some(cb.width)))
-                .map_or(0., |v| content_size(v, s, edges));
-            let height = resolve_size(s.height, cb.height).unwrap_or(0.) + pad.vertical() + edge.vertical();
+            let (required, height) = if let BoxKind::Replaced(image) = &b.kind {
+                replaced_size(s, image.as_ref(), cb, pad, edge)
+            } else {
+                let basis = Some(cb.width);
+                let limit = |v| content_size(v, s, edges);
+                let width = resolve_size(s.width, basis).map_or(0., limit);
+                let min = resolve_size(s.min_width, basis).map_or(0., limit);
+                let max = limit(resolve_max(s.max_width, basis));
+                (clamp(width, min, max), resolve_size(s.height, cb.height).unwrap_or(0.))
+            };
+            let height = height + pad.vertical() + edge.vertical();
             let (left, y, width) = self
                 .floats
                 .band(top, height, cb.width, required + edges + margin.horizontal());
             dx = left;
             top = y;
-            if s.width.is_auto() {
-                child_cb.width = width;
-            }
+            // Percentage bases remain the containing block. Only the room
+            // for automatic widths and margins changes alongside a float.
+            available = width;
         }
         let origin = self.floats.origin;
         let index = self.floats.len();
@@ -660,7 +679,7 @@ impl Layout<'_> {
         let y = top + pad.top + edge.top;
         self.floats.origin.x += x;
         self.floats.origin.y += y;
-        let (mut fragment, margins) = self.block_level(id, child_cb, false);
+        let (mut fragment, margins) = self.block_level(id, cb, false, available);
         self.floats.origin = origin;
         // Descendant margins can change the final origin. Carry their
         // floats with them for following siblings in this same context.
@@ -679,12 +698,18 @@ impl Layout<'_> {
         style: &Arc<ComputedValues>,
         image: Option<&ImageInfo>,
         cb: ContainingBlock,
+        available: f32,
     ) -> (BoxFragment, CollapsedBlockMargins) {
         let padding = padding(style, cb.width);
         let border = border(style);
         let (width, height) = replaced_size(style, image, cb, padding, border);
-        let (_, margin_left, margin_right) =
-            block_width(style, cb.width, padding.horizontal() + border.horizontal(), Some(width));
+        let (_, margin_left, margin_right) = block_width(
+            style,
+            cb.width,
+            available,
+            padding.horizontal() + border.horizontal(),
+            Some(width),
+        );
         let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
         let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);
         let fragment = BoxFragment {
