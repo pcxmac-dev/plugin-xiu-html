@@ -17,7 +17,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/blocks.dat | trees | 48 | 0 | 0 | 100.0% |
 | upstream/tree-construction/comments01.dat | trees | 16 | 0 | 0 | 100.0% |
 | upstream/tree-construction/doctype01.dat | trees | 37 | 0 | 0 | 100.0% |
-| upstream/tree-construction/domjs-unsafe.dat | trees | 41 | 8 | 0 | 83.7% |
+| upstream/tree-construction/domjs-unsafe.dat | trees | 49 | 0 | 0 | 100.0% |
 | upstream/tree-construction/entities01.dat | trees | 74 | 1 | 0 | 98.7% |
 | upstream/tree-construction/entities02.dat | trees | 24 | 2 | 0 | 92.3% |
 | upstream/tree-construction/foreign-fragment.dat | trees | 64 | 2 | 0 | 97.0% |
@@ -34,7 +34,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/plain-text-unsafe.dat | trees | 25 | 8 | 0 | 75.8% |
 | upstream/tree-construction/quirks01.dat | trees | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/ruby.dat | trees | 21 | 0 | 0 | 100.0% |
-| upstream/tree-construction/scriptdata01.dat | trees | 17 | 9 | 0 | 65.4% |
+| upstream/tree-construction/scriptdata01.dat | trees | 26 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scripted/adoption01.dat | trees | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/ark.dat | trees | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/webkit01.dat | trees | 0 | 0 | 2 | 0.0% |
@@ -48,7 +48,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests12.dat | trees | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | trees | 7 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests15.dat | trees | 13 | 1 | 0 | 92.9% |
-| upstream/tree-construction/tests16.dat | trees | 155 | 36 | 6 | 78.7% |
+| upstream/tree-construction/tests16.dat | trees | 191 | 0 | 6 | 97.0% |
 | upstream/tree-construction/tests17.dat | trees | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests18.dat | trees | 31 | 5 | 0 | 86.1% |
 | upstream/tree-construction/tests19.dat | trees | 91 | 12 | 0 | 88.3% |
@@ -78,7 +78,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/blocks.dat | tree-errors | 24 | 24 | 0 | 50.0% |
 | upstream/tree-construction/comments01.dat | tree-errors | 16 | 0 | 0 | 100.0% |
 | upstream/tree-construction/doctype01.dat | tree-errors | 3 | 34 | 0 | 8.1% |
-| upstream/tree-construction/domjs-unsafe.dat | tree-errors | 35 | 14 | 0 | 71.4% |
+| upstream/tree-construction/domjs-unsafe.dat | tree-errors | 45 | 4 | 0 | 91.8% |
 | upstream/tree-construction/entities01.dat | tree-errors | 39 | 36 | 0 | 52.0% |
 | upstream/tree-construction/entities02.dat | tree-errors | 24 | 2 | 0 | 92.3% |
 | upstream/tree-construction/foreign-fragment.dat | tree-errors | 51 | 15 | 0 | 77.3% |
@@ -95,7 +95,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 7 | 26 | 0 | 21.2% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 0 | 4 | 0 | 0.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
-| upstream/tree-construction/scriptdata01.dat | tree-errors | 17 | 9 | 0 | 65.4% |
+| upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scripted/adoption01.dat | tree-errors | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/ark.dat | tree-errors | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/webkit01.dat | tree-errors | 0 | 0 | 2 | 0.0% |
@@ -109,7 +109,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests12.dat | tree-errors | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | tree-errors | 7 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests15.dat | tree-errors | 5 | 9 | 0 | 35.7% |
-| upstream/tree-construction/tests16.dat | tree-errors | 112 | 79 | 6 | 56.9% |
+| upstream/tree-construction/tests16.dat | tree-errors | 184 | 7 | 6 | 93.4% |
 | upstream/tree-construction/tests17.dat | tree-errors | 1 | 12 | 0 | 7.7% |
 | upstream/tree-construction/tests18.dat | tree-errors | 2 | 34 | 0 | 5.6% |
 | upstream/tree-construction/tests19.dat | tree-errors | 46 | 57 | 0 | 44.7% |
@@ -133,9 +133,9 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | tree-errors | 33 | 19 | 0 | 63.5% |
 | upstream/tree-construction/webkit02.dat | tree-errors | 7 | 41 | 1 | 14.3% |
-| local/tokenizer/local.test | tokens | 6 | 4 | 0 | 60.0% |
+| local/tokenizer/local.test | tokens | 7 | 3 | 0 | 70.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
-| upstream/tokenizer/domjs.test | tokens | 51 | 8 | 0 | 86.4% |
+| upstream/tokenizer/domjs.test | tokens | 53 | 6 | 0 | 89.8% |
 | upstream/tokenizer/entities.test | tokens | 80 | 0 | 0 | 100.0% |
 | upstream/tokenizer/escapeFlag.test | tokens | 9 | 0 | 0 | 100.0% |
 | upstream/tokenizer/namedEntities.test | tokens | 2240 | 1970 | 0 | 53.2% |
@@ -150,7 +150,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/xmlViolation.test | tokens | 0 | 0 | 4 | 0.0% |
 | local/tokenizer/local.test | tokenizer-errors | 7 | 3 | 0 | 70.0% |
 | upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 22 | 2 | 0 | 91.7% |
-| upstream/tokenizer/domjs.test | tokenizer-errors | 45 | 14 | 0 | 76.3% |
+| upstream/tokenizer/domjs.test | tokenizer-errors | 51 | 8 | 0 | 86.4% |
 | upstream/tokenizer/entities.test | tokenizer-errors | 16 | 64 | 0 | 20.0% |
 | upstream/tokenizer/escapeFlag.test | tokenizer-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tokenizer/namedEntities.test | tokenizer-errors | 2240 | 1970 | 0 | 53.2% |

@@ -8,7 +8,7 @@ fail	local/tokenizer/local.test#4@Data
 fail	local/tokenizer/local.test#4@RCDATA
 pass	local/tokenizer/local.test#5@PLAINTEXT
 fail	local/tokenizer/local.test#6@CDATA-section
-fail	local/tokenizer/local.test#7@Script-data
+pass	local/tokenizer/local.test#7@Script-data
 pass	upstream/tokenizer/contentModelFlags.test#10@RAWTEXT
 pass	upstream/tokenizer/contentModelFlags.test#10@RCDATA
 pass	upstream/tokenizer/contentModelFlags.test#11@RAWTEXT
@@ -41,8 +41,8 @@ pass	upstream/tokenizer/domjs.test#14@Script-data
 pass	upstream/tokenizer/domjs.test#15@Script-data
 pass	upstream/tokenizer/domjs.test#16@Script-data
 pass	upstream/tokenizer/domjs.test#17@Script-data
-fail	upstream/tokenizer/domjs.test#18@Script-data
-fail	upstream/tokenizer/domjs.test#19@Script-data
+pass	upstream/tokenizer/domjs.test#18@Script-data
+pass	upstream/tokenizer/domjs.test#19@Script-data
 pass	upstream/tokenizer/domjs.test#1@Data
 pass	upstream/tokenizer/domjs.test#20@Script-data
 pass	upstream/tokenizer/domjs.test#21@Script-data

@@ -33,10 +33,10 @@ pass	upstream/tokenizer/contentModelFlags.test#8@RAWTEXT
 pass	upstream/tokenizer/contentModelFlags.test#8@RCDATA
 pass	upstream/tokenizer/contentModelFlags.test#9@RAWTEXT
 pass	upstream/tokenizer/contentModelFlags.test#9@RCDATA
-fail	upstream/tokenizer/domjs.test#10@Script-data
-fail	upstream/tokenizer/domjs.test#11@Script-data
-fail	upstream/tokenizer/domjs.test#12@Script-data
-fail	upstream/tokenizer/domjs.test#13@Script-data
+pass	upstream/tokenizer/domjs.test#10@Script-data
+pass	upstream/tokenizer/domjs.test#11@Script-data
+pass	upstream/tokenizer/domjs.test#12@Script-data
+pass	upstream/tokenizer/domjs.test#13@Script-data
 pass	upstream/tokenizer/domjs.test#14@Script-data
 pass	upstream/tokenizer/domjs.test#15@Script-data
 pass	upstream/tokenizer/domjs.test#16@Script-data
@@ -90,8 +90,8 @@ pass	upstream/tokenizer/domjs.test#4@Script-data
 fail	upstream/tokenizer/domjs.test#5@CDATA-section
 pass	upstream/tokenizer/domjs.test#6@Script-data
 pass	upstream/tokenizer/domjs.test#7@Script-data
-fail	upstream/tokenizer/domjs.test#8@Script-data
-fail	upstream/tokenizer/domjs.test#9@Script-data
+pass	upstream/tokenizer/domjs.test#8@Script-data
+pass	upstream/tokenizer/domjs.test#9@Script-data
 pass	upstream/tokenizer/entities.test#10@Data
 pass	upstream/tokenizer/entities.test#11@Data
 pass	upstream/tokenizer/entities.test#12@Data

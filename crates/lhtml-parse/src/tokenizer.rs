@@ -7,7 +7,7 @@
 //!
 //! The implementation in 0.1.0 is a stub that tokenizes well-formed pages: tags and their
 //! attributes, comments, DOCTYPEs, character references (numeric ones, and the names in
-//! `entities.rs`), and RCDATA, RAWTEXT, script data (without its escaped states) and
+//! `entities.rs`), and RCDATA, RAWTEXT, script data (including escaped and double-escaped text) and
 //! PLAINTEXT. A CDATA section is text where the tree builder allows it (in foreign content:
 //! [`Tokenizer::set_cdata_allowed`]) and a bogus comment elsewhere. U+0000 in data reaches
 //! the tree builder, which drops it in HTML content and makes it U+FFFD in foreign content.
@@ -222,7 +222,14 @@ impl Tokenizer {
         let token = match self.state {
             TokenizerState::PlainText => self.plaintext(),
             TokenizerState::RcData => self.raw_text(true),
-            TokenizerState::RawText | TokenizerState::ScriptData => self.raw_text(false),
+            TokenizerState::RawText => self.raw_text(false),
+            TokenizerState::ScriptData
+            | TokenizerState::ScriptDataEscaped
+            | TokenizerState::ScriptDataEscapedDash
+            | TokenizerState::ScriptDataEscapedDashDash
+            | TokenizerState::ScriptDataDoubleEscaped
+            | TokenizerState::ScriptDataDoubleEscapedDash
+            | TokenizerState::ScriptDataDoubleEscapedDashDash => self.script_data(),
             _ => self.data(),
         };
         if let Token::StartTag(tag) = &token {
@@ -333,7 +340,7 @@ impl Tokenizer {
         }
     }
 
-    /// RCDATA, RAWTEXT and script data: text up to the appropriate end tag (the last start
+    /// RCDATA and RAWTEXT: text up to the appropriate end tag (the last start
     /// tag's name), which is then tokenized in the data state.
     fn raw_text(&mut self, character_references: bool) -> Token {
         let mut text = String::new();
@@ -358,6 +365,74 @@ impl Tokenizer {
             self.data()
         } else {
             Token::Eof
+        }
+    }
+
+    /// Script data, including comment-like escapes (HTML 13.2.5.4, 13.2.5.15-32).
+    /// A delimited `<script` in escaped text starts a double escape. Its closing
+    /// `</script` is still text, even when it looks like the appropriate end tag.
+    fn script_data(&mut self) -> Token {
+        use TokenizerState::{
+            ScriptData, ScriptDataDoubleEscaped as Double, ScriptDataDoubleEscapedDash as DoubleDash,
+            ScriptDataDoubleEscapedDashDash as DoubleDashDash, ScriptDataEscaped as Escaped,
+            ScriptDataEscapedDash as EscapedDash, ScriptDataEscapedDashDash as EscapedDashDash,
+        };
+        let mut text = String::new();
+        while let Some(c) = self.peek(0) {
+            let double = matches!(self.state, Double | DoubleDash | DoubleDashDash);
+            if c == '<' && !double && self.at_appropriate_end_tag() {
+                self.state = TokenizerState::Data;
+                return if text.is_empty() {
+                    self.data()
+                } else {
+                    Token::Characters(text)
+                };
+            }
+            if self.state == ScriptData && c == '<' && self.lookahead("<!--") {
+                self.bump_n(4);
+                text.push_str("<!--");
+                self.state = EscapedDashDash;
+                continue;
+            }
+            if self.state != ScriptData && c == '<' {
+                let marker = if double { "</script" } else { "<script" };
+                if self.lookahead_ignore_case(marker)
+                    && self
+                        .peek(marker.len())
+                        .is_some_and(|d| is_space(d) || matches!(d, '/' | '>'))
+                {
+                    // Emit the spelling and delimiter unchanged.
+                    text.extend(&self.input[self.pos..=self.pos + marker.len()]);
+                    self.bump_n(marker.len() + 1);
+                    self.state = if double { Escaped } else { Double };
+                    continue;
+                }
+            }
+            self.state = match (self.state, c) {
+                (ScriptData, _) | (EscapedDashDash | DoubleDashDash, '>') => ScriptData,
+                (Escaped, '-') => EscapedDash,
+                (EscapedDash | EscapedDashDash, '-') => EscapedDashDash,
+                (Double, '-') => DoubleDash,
+                (DoubleDash | DoubleDashDash, '-') => DoubleDashDash,
+                _ if double => Double,
+                _ => Escaped,
+            };
+            if c == '\0' {
+                self.error(ParseErrorCode::UnexpectedNullCharacter);
+                text.push('\u{fffd}');
+            } else {
+                text.push(c);
+            }
+            self.bump();
+        }
+        if self.state != ScriptData {
+            self.error(ParseErrorCode::EofInScriptHtmlCommentLikeText);
+            self.state = ScriptData;
+        }
+        if text.is_empty() {
+            Token::Eof
+        } else {
+            Token::Characters(text)
         }
     }
 
@@ -899,6 +974,31 @@ mod tests {
             tokens("<a href=\"?a=1&copy=2\">"),
             vec![start("a", &[("href", "?a=1&copy=2")])]
         );
+    }
+
+    #[test]
+    fn script_double_escape_emits_the_inner_end_tag_verbatim() {
+        let mut t = Tokenizer::new("<script><!--<ScRiPt/inner</sCRIPT>outer</script><p>");
+        assert_eq!(t.next_token(), start("script", &[]));
+        t.set_state(TokenizerState::ScriptData);
+        assert_eq!(
+            t.next_token(),
+            Token::Characters("<!--<ScRiPt/inner</sCRIPT>outer".into())
+        );
+        assert_eq!(t.next_token(), end("script"));
+        assert_eq!(t.next_token(), start("p", &[]));
+        assert!(t.take_errors().is_empty());
+    }
+
+    #[test]
+    fn script_escape_reports_eof_once_and_closes_on_dash_dash_greater_than() {
+        for (input, errors) in [("<!--", 1), ("<!--<script ", 1), ("<!-->", 0), ("<!--<script>-->", 0)] {
+            let mut t = Tokenizer::new(input);
+            t.set_state(TokenizerState::ScriptData);
+            assert_eq!(t.next_token(), Token::Characters(input.into()));
+            assert_eq!(t.next_token(), Token::Eof);
+            assert_eq!(t.take_errors().len(), errors);
+        }
     }
 
     #[test]
