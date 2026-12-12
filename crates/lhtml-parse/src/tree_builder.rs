@@ -551,7 +551,9 @@ impl TreeBuilder {
             };
         }
         if self.self_closing_pending && self.limit_reached.is_none() {
-            self.error("unacknowledged self-closing flag on start tag");
+            self.errors.record(self.position, || {
+                ParseErrorCode::NonVoidHtmlElementStartTagWithTrailingSolidus
+            });
         }
         if update_selections && self.limit_reached.is_none() {
             self.has_selectedcontent = false;
@@ -1738,6 +1740,28 @@ mod tests {
     fn dump(html: &str) -> String {
         let url = Url::parse("file:///t.html").unwrap();
         parse_str(html, url, &ParseOptions::default()).document.dump()
+    }
+
+    #[test]
+    fn unacknowledged_self_closing_start_tags_report_the_standard_code() {
+        for (markup, expected) in [
+            ("<div/></div>", 1),
+            ("<body><tbody/>", 1), // Ignoring the token does not acknowledge its flag.
+            ("<br/>", 0),
+            ("<math/><svg><path/></svg>", 0),
+        ] {
+            let parsed = parse_str(
+                &format!("<!doctype html>{markup}"),
+                Url::parse("about:blank").unwrap(),
+                &ParseOptions::default(),
+            );
+            let count = parsed
+                .errors
+                .iter()
+                .filter(|e| e.code == super::ParseErrorCode::NonVoidHtmlElementStartTagWithTrailingSolidus)
+                .count();
+            assert_eq!(count, expected, "{markup}");
+        }
     }
 
     #[test]
