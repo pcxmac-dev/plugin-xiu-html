@@ -434,10 +434,10 @@ pass	upstream/tree-construction/pending-spec-changes.dat#1
 fail	upstream/tree-construction/pending-spec-changes.dat#2
 fail	upstream/tree-construction/pending-spec-changes.dat#3
 pass	upstream/tree-construction/plain-text-unsafe.dat#1
-fail	upstream/tree-construction/plain-text-unsafe.dat#10
+pass	upstream/tree-construction/plain-text-unsafe.dat#10
 fail	upstream/tree-construction/plain-text-unsafe.dat#11
-fail	upstream/tree-construction/plain-text-unsafe.dat#12
-fail	upstream/tree-construction/plain-text-unsafe.dat#13
+pass	upstream/tree-construction/plain-text-unsafe.dat#12
+pass	upstream/tree-construction/plain-text-unsafe.dat#13
 pass	upstream/tree-construction/plain-text-unsafe.dat#14
 fail	upstream/tree-construction/plain-text-unsafe.dat#15
 fail	upstream/tree-construction/plain-text-unsafe.dat#16

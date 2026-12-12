@@ -92,7 +92,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/noscript01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
 | upstream/tree-construction/pending-spec-changes.dat | tree-errors | 1 | 2 | 0 | 33.3% |
-| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 22 | 11 | 0 | 66.7% |
+| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 25 | 8 | 0 | 75.8% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 0 | 4 | 0 | 0.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
@@ -148,9 +148,9 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/unicodeChars.test | tokens | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokens | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokens | 0 | 0 | 4 | 0.0% |
-| local/tokenizer/local.test | tokenizer-errors | 9 | 1 | 0 | 90.0% |
+| local/tokenizer/local.test | tokenizer-errors | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 22 | 2 | 0 | 91.7% |
-| upstream/tokenizer/domjs.test | tokenizer-errors | 58 | 1 | 0 | 98.3% |
+| upstream/tokenizer/domjs.test | tokenizer-errors | 59 | 0 | 0 | 100.0% |
 | upstream/tokenizer/entities.test | tokenizer-errors | 80 | 0 | 0 | 100.0% |
 | upstream/tokenizer/escapeFlag.test | tokenizer-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tokenizer/namedEntities.test | tokenizer-errors | 4210 | 0 | 0 | 100.0% |
@@ -158,8 +158,8 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/pendingSpecChanges.test | tokenizer-errors | 1 | 0 | 0 | 100.0% |
 | upstream/tokenizer/test1.test | tokenizer-errors | 68 | 1 | 0 | 98.6% |
 | upstream/tokenizer/test2.test | tokenizer-errors | 45 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test3.test | tokenizer-errors | 1743 | 43 | 0 | 97.6% |
-| upstream/tokenizer/test4.test | tokenizer-errors | 79 | 6 | 0 | 92.9% |
+| upstream/tokenizer/test3.test | tokenizer-errors | 1758 | 28 | 0 | 98.4% |
+| upstream/tokenizer/test4.test | tokenizer-errors | 80 | 5 | 0 | 94.1% |
 | upstream/tokenizer/unicodeChars.test | tokenizer-errors | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokenizer-errors | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokenizer-errors | 0 | 0 | 4 | 0.0% |

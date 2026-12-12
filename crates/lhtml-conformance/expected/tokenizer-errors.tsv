@@ -6,7 +6,7 @@ pass	local/tokenizer/local.test#2@Script-data
 pass	local/tokenizer/local.test#3@Data
 pass	local/tokenizer/local.test#4@Data
 pass	local/tokenizer/local.test#4@RCDATA
-fail	local/tokenizer/local.test#5@PLAINTEXT
+pass	local/tokenizer/local.test#5@PLAINTEXT
 pass	local/tokenizer/local.test#6@CDATA-section
 pass	local/tokenizer/local.test#7@Script-data
 pass	upstream/tokenizer/contentModelFlags.test#10@RAWTEXT
@@ -83,7 +83,7 @@ pass	upstream/tokenizer/domjs.test#40@CDATA-section
 pass	upstream/tokenizer/domjs.test#41@CDATA-section
 pass	upstream/tokenizer/domjs.test#42@CDATA-section
 pass	upstream/tokenizer/domjs.test#43@Script-data
-fail	upstream/tokenizer/domjs.test#4@PLAINTEXT
+pass	upstream/tokenizer/domjs.test#4@PLAINTEXT
 pass	upstream/tokenizer/domjs.test#4@RAWTEXT
 pass	upstream/tokenizer/domjs.test#4@RCDATA
 pass	upstream/tokenizer/domjs.test#4@Script-data
@@ -4975,13 +4975,13 @@ pass	upstream/tokenizer/test3.test#1117@Data
 pass	upstream/tokenizer/test3.test#1118@Data
 pass	upstream/tokenizer/test3.test#1119@Data
 pass	upstream/tokenizer/test3.test#111@Data
-fail	upstream/tokenizer/test3.test#1120@Data
+pass	upstream/tokenizer/test3.test#1120@Data
 pass	upstream/tokenizer/test3.test#1121@Data
 pass	upstream/tokenizer/test3.test#1122@Data
 pass	upstream/tokenizer/test3.test#1123@Data
 pass	upstream/tokenizer/test3.test#1124@Data
 pass	upstream/tokenizer/test3.test#1125@Data
-fail	upstream/tokenizer/test3.test#1126@Data
+pass	upstream/tokenizer/test3.test#1126@Data
 pass	upstream/tokenizer/test3.test#1127@Data
 pass	upstream/tokenizer/test3.test#1128@Data
 pass	upstream/tokenizer/test3.test#1129@Data
@@ -5019,13 +5019,13 @@ pass	upstream/tokenizer/test3.test#1157@Data
 pass	upstream/tokenizer/test3.test#1158@Data
 pass	upstream/tokenizer/test3.test#1159@Data
 pass	upstream/tokenizer/test3.test#115@Data
-fail	upstream/tokenizer/test3.test#1160@Data
+pass	upstream/tokenizer/test3.test#1160@Data
 pass	upstream/tokenizer/test3.test#1161@Data
 pass	upstream/tokenizer/test3.test#1162@Data
 pass	upstream/tokenizer/test3.test#1163@Data
 pass	upstream/tokenizer/test3.test#1164@Data
 pass	upstream/tokenizer/test3.test#1165@Data
-fail	upstream/tokenizer/test3.test#1166@Data
+pass	upstream/tokenizer/test3.test#1166@Data
 pass	upstream/tokenizer/test3.test#1167@Data
 pass	upstream/tokenizer/test3.test#1168@Data
 pass	upstream/tokenizer/test3.test#1169@Data
@@ -5068,7 +5068,7 @@ pass	upstream/tokenizer/test3.test#11@PLAINTEXT
 pass	upstream/tokenizer/test3.test#11@RAWTEXT
 pass	upstream/tokenizer/test3.test#11@RCDATA
 pass	upstream/tokenizer/test3.test#11@Script-data
-fail	upstream/tokenizer/test3.test#1200@Data
+pass	upstream/tokenizer/test3.test#1200@Data
 pass	upstream/tokenizer/test3.test#1201@Data
 pass	upstream/tokenizer/test3.test#1202@Data
 pass	upstream/tokenizer/test3.test#1203@Data
@@ -5077,7 +5077,7 @@ pass	upstream/tokenizer/test3.test#1205@Data
 pass	upstream/tokenizer/test3.test#1206@Data
 pass	upstream/tokenizer/test3.test#1207@Data
 pass	upstream/tokenizer/test3.test#1208@Data
-fail	upstream/tokenizer/test3.test#1209@Data
+pass	upstream/tokenizer/test3.test#1209@Data
 pass	upstream/tokenizer/test3.test#120@Data
 pass	upstream/tokenizer/test3.test#1210@Data
 pass	upstream/tokenizer/test3.test#1211@Data
@@ -5114,7 +5114,7 @@ pass	upstream/tokenizer/test3.test#1239@Data
 pass	upstream/tokenizer/test3.test#123@Data
 pass	upstream/tokenizer/test3.test#1240@Data
 pass	upstream/tokenizer/test3.test#1241@Data
-fail	upstream/tokenizer/test3.test#1242@Data
+pass	upstream/tokenizer/test3.test#1242@Data
 pass	upstream/tokenizer/test3.test#1243@Data
 pass	upstream/tokenizer/test3.test#1244@Data
 pass	upstream/tokenizer/test3.test#1245@Data
@@ -5124,7 +5124,7 @@ pass	upstream/tokenizer/test3.test#1248@Data
 pass	upstream/tokenizer/test3.test#1249@Data
 pass	upstream/tokenizer/test3.test#124@Data
 pass	upstream/tokenizer/test3.test#1250@Data
-fail	upstream/tokenizer/test3.test#1251@Data
+pass	upstream/tokenizer/test3.test#1251@Data
 pass	upstream/tokenizer/test3.test#1252@Data
 pass	upstream/tokenizer/test3.test#1253@Data
 pass	upstream/tokenizer/test3.test#1254@Data
@@ -5182,7 +5182,7 @@ pass	upstream/tokenizer/test3.test#12@CDATA-section
 pass	upstream/tokenizer/test3.test#1300@Data
 pass	upstream/tokenizer/test3.test#1301@Data
 pass	upstream/tokenizer/test3.test#1302@Data
-fail	upstream/tokenizer/test3.test#1303@Data
+pass	upstream/tokenizer/test3.test#1303@Data
 pass	upstream/tokenizer/test3.test#1304@Data
 pass	upstream/tokenizer/test3.test#1305@Data
 pass	upstream/tokenizer/test3.test#1306@Data
@@ -5194,7 +5194,7 @@ pass	upstream/tokenizer/test3.test#1310@Data
 pass	upstream/tokenizer/test3.test#1311@Data
 pass	upstream/tokenizer/test3.test#1312@Data
 pass	upstream/tokenizer/test3.test#1313@Data
-fail	upstream/tokenizer/test3.test#1314@Data
+pass	upstream/tokenizer/test3.test#1314@Data
 pass	upstream/tokenizer/test3.test#1315@Data
 pass	upstream/tokenizer/test3.test#1316@Data
 pass	upstream/tokenizer/test3.test#1317@Data
@@ -5235,7 +5235,7 @@ pass	upstream/tokenizer/test3.test#1348@Data
 pass	upstream/tokenizer/test3.test#1349@Data
 pass	upstream/tokenizer/test3.test#134@Data
 pass	upstream/tokenizer/test3.test#1350@Data
-fail	upstream/tokenizer/test3.test#1351@Data
+pass	upstream/tokenizer/test3.test#1351@Data
 pass	upstream/tokenizer/test3.test#1352@Data
 pass	upstream/tokenizer/test3.test#1353@Data
 pass	upstream/tokenizer/test3.test#1354@Data
@@ -5333,7 +5333,7 @@ pass	upstream/tokenizer/test3.test#1432@Data
 pass	upstream/tokenizer/test3.test#1433@Data
 pass	upstream/tokenizer/test3.test#1434@Data
 pass	upstream/tokenizer/test3.test#1435@Data
-fail	upstream/tokenizer/test3.test#1436@Data
+pass	upstream/tokenizer/test3.test#1436@Data
 pass	upstream/tokenizer/test3.test#1437@Data
 pass	upstream/tokenizer/test3.test#1438@Data
 pass	upstream/tokenizer/test3.test#1439@Data
@@ -5410,7 +5410,7 @@ pass	upstream/tokenizer/test3.test#1501@Data
 pass	upstream/tokenizer/test3.test#1502@Data
 pass	upstream/tokenizer/test3.test#1503@Data
 pass	upstream/tokenizer/test3.test#1504@Data
-fail	upstream/tokenizer/test3.test#1505@Data
+pass	upstream/tokenizer/test3.test#1505@Data
 pass	upstream/tokenizer/test3.test#1506@Data
 pass	upstream/tokenizer/test3.test#1507@Data
 pass	upstream/tokenizer/test3.test#1508@Data
@@ -6374,7 +6374,7 @@ pass	upstream/tokenizer/test3.test#776@Data
 pass	upstream/tokenizer/test3.test#777@Data
 pass	upstream/tokenizer/test3.test#778@Data
 pass	upstream/tokenizer/test3.test#779@Data
-fail	upstream/tokenizer/test3.test#77@Data
+pass	upstream/tokenizer/test3.test#77@Data
 pass	upstream/tokenizer/test3.test#780@Data
 pass	upstream/tokenizer/test3.test#781@Data
 pass	upstream/tokenizer/test3.test#782@Data
@@ -6445,7 +6445,7 @@ pass	upstream/tokenizer/test3.test#836@Data
 pass	upstream/tokenizer/test3.test#837@Data
 pass	upstream/tokenizer/test3.test#838@Data
 pass	upstream/tokenizer/test3.test#839@Data
-fail	upstream/tokenizer/test3.test#83@Data
+pass	upstream/tokenizer/test3.test#83@Data
 pass	upstream/tokenizer/test3.test#840@Data
 pass	upstream/tokenizer/test3.test#841@Data
 pass	upstream/tokenizer/test3.test#842@Data
@@ -6681,7 +6681,7 @@ pass	upstream/tokenizer/test4.test#55@Data
 pass	upstream/tokenizer/test4.test#56@Data
 pass	upstream/tokenizer/test4.test#57@Data
 pass	upstream/tokenizer/test4.test#58@Data
-fail	upstream/tokenizer/test4.test#59@Data
+pass	upstream/tokenizer/test4.test#59@Data
 pass	upstream/tokenizer/test4.test#5@Data
 pass	upstream/tokenizer/test4.test#60@Data
 pass	upstream/tokenizer/test4.test#61@Data

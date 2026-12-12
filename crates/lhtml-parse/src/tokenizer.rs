@@ -271,6 +271,17 @@ impl Tokenizer {
         Some(c)
     }
 
+    /// Consume a character in a state that diagnoses and replaces nulls.
+    fn bump_replacing_null(&mut self) -> Option<char> {
+        if self.peek(0) == Some('\0') {
+            self.error(ParseErrorCode::UnexpectedNullCharacter);
+            self.bump();
+            Some('\u{fffd}')
+        } else {
+            self.bump()
+        }
+    }
+
     fn bump_n(&mut self, n: usize) {
         for _ in 0..n {
             self.bump();
@@ -345,8 +356,8 @@ impl Tokenizer {
 
     fn plaintext(&mut self) -> Token {
         let mut text = String::new();
-        while let Some(c) = self.bump() {
-            text.push(if c == '\0' { '\u{fffd}' } else { c });
+        while let Some(c) = self.bump_replacing_null() {
+            text.push(c);
         }
         if text.is_empty() {
             Token::Eof
@@ -523,11 +534,8 @@ impl Tokenizer {
             if is_space(c) || c == '/' || c == '>' {
                 break;
             }
-            self.bump();
-            tag.name.push(match c {
-                '\0' => '\u{fffd}',
-                c => c.to_ascii_lowercase(),
-            });
+            let c = self.bump_replacing_null().expect("peeked tag name character");
+            tag.name.push(c.to_ascii_lowercase());
         }
         loop {
             self.skip_spaces();
@@ -586,14 +594,11 @@ impl Tokenizer {
             if is_space(c) || c == '/' || c == '>' || c == '=' {
                 break;
             }
-            self.bump();
+            let c = self.bump_replacing_null().expect("peeked attribute name character");
             if matches!(c, '"' | '\'' | '<') {
                 self.error(ParseErrorCode::UnexpectedCharacterInAttributeName);
             }
-            name.push(match c {
-                '\0' => '\u{fffd}',
-                c => c.to_ascii_lowercase(),
-            });
+            name.push(c.to_ascii_lowercase());
         }
         self.skip_spaces();
         let mut value = String::new();
@@ -604,14 +609,13 @@ impl Tokenizer {
                 Some(q @ ('"' | '\'')) => {
                     self.bump();
                     loop {
-                        match self.bump() {
+                        match self.bump_replacing_null() {
                             None => {
                                 self.error(ParseErrorCode::EofInTag);
                                 break;
                             }
                             Some(c) if c == q => break,
                             Some('&') => self.character_reference(true, &mut value),
-                            Some('\0') => value.push('\u{fffd}'),
                             Some(c) => value.push(c),
                         }
                     }
@@ -622,10 +626,9 @@ impl Tokenizer {
                         if is_space(c) || c == '>' {
                             break;
                         }
-                        self.bump();
+                        let c = self.bump_replacing_null().expect("peeked attribute value character");
                         match c {
                             '&' => self.character_reference(true, &mut value),
-                            '\0' => value.push('\u{fffd}'),
                             c => {
                                 if matches!(c, '"' | '\'' | '<' | '=' | '`') {
                                     self.error(ParseErrorCode::UnexpectedCharacterInUnquotedAttributeValue);
@@ -739,10 +742,9 @@ impl Tokenizer {
 
     fn bogus_comment(&mut self) -> Token {
         let mut text = String::new();
-        while let Some(c) = self.bump() {
+        while let Some(c) = self.bump_replacing_null() {
             match c {
                 '>' => break,
-                '\0' => text.push('\u{fffd}'),
                 c => text.push(c),
             }
         }
@@ -1017,6 +1019,28 @@ mod tests {
                 end("p"),
             ]
         );
+    }
+
+    #[test]
+    fn replaces_and_reports_nulls_in_names_values_and_bogus_comments() {
+        let mut t = Tokenizer::new("<a\0 \0=\0 x='\0'><?\0>");
+        assert_eq!(
+            t.next_token(),
+            start("a\u{fffd}", &[("\u{fffd}", "\u{fffd}"), ("x", "\u{fffd}")])
+        );
+        assert_eq!(t.next_token(), Token::Comment("?\u{fffd}".into()));
+        assert_eq!(
+            t.take_errors()
+                .iter()
+                .filter(|e| e.code == ParseErrorCode::UnexpectedNullCharacter)
+                .count(),
+            5
+        );
+
+        let mut t = Tokenizer::new("a\0b");
+        t.set_state(TokenizerState::PlainText);
+        assert_eq!(t.next_token(), Token::Characters("a\u{fffd}b".into()));
+        assert_eq!(t.take_errors()[0].position.column, 2);
     }
 
     #[test]
