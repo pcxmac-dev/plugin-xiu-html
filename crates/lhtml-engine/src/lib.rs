@@ -839,6 +839,27 @@ mod tests {
     }
 
     #[test]
+    fn ex_and_ch_use_the_matched_faces_metrics() {
+        let input = DocumentInput::html(
+            "<!doctype html><body style='font-size:20px'><p style='font-size:2ex; padding:1ex 1ch'>x",
+            url("index.html"),
+        );
+        let session = Engine::with_fixed_font()
+            .load(&input, Viewport::new(300.0, 100.0), &MemoryResolver::new())
+            .unwrap();
+        let paragraph = session
+            .document()
+            .descendants(NodeId::DOCUMENT)
+            .find(|&n| session.document().is_html_element(n, "p"))
+            .unwrap();
+        let style = session.styles().get(paragraph).unwrap();
+        // The fixed face has a 0.8em x-height and a 1em zero advance.
+        assert_eq!(style.font_size, 32.0);
+        assert_eq!(style.padding_top.resolve(None), 25.6);
+        assert_eq!(style.padding_left.resolve(None), 32.0);
+    }
+
+    #[test]
     fn a_new_viewport_restyles_without_loading_again() {
         let site = site();
         let resolver = PolicyResolver::local_only(&site);

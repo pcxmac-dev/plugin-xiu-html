@@ -152,6 +152,50 @@ fn text_wraps_at_spaces_and_lines_stack() {
 }
 
 #[test]
+fn css_wrap_opportunities() {
+    let wrapped = |css: &str, text: &str, width: u32| {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0;font-size:10px;{css}'><div style='width:{width}px'>{text}</div>"
+        ));
+        lines(&laid)
+            .into_iter()
+            .map(|(_, text)| text.concat())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(wrapped("overflow-wrap:normal", "abcdef", 30), ["abcdef"]);
+    for value in ["break-word", "anywhere"] {
+        let css = format!("overflow-wrap:{value}");
+        assert_eq!(wrapped(&css, "x abcdef", 40), ["x ", "abcd", "ef"]);
+        assert_eq!(wrapped(&css, "ab cd", 40), ["ab ", "cd"]);
+        assert_eq!(wrapped(&css, "a\u{301}bc", 10), ["a\u{301}", "b", "c"]);
+    }
+    assert_eq!(wrapped("word-break:break-all", "x abcdef", 40), ["x ab", "cdef"]);
+    assert_eq!(wrapped("word-break:break-all", "ab!", 10), ["a", "b!"]);
+    assert_eq!(wrapped("word-break:normal", "中文日本", 20), ["中文", "日本"]);
+    assert_eq!(wrapped("word-break:keep-all", "中文 日本", 20), ["中文 ", "日本"]);
+    assert_eq!(wrapped("word-break:keep-all", "中文日本", 20), ["中文日本"]);
+    assert_eq!(
+        wrapped("white-space:nowrap;overflow-wrap:anywhere", "abcdef", 20),
+        ["abcdef"]
+    );
+}
+
+#[test]
+fn css_wrap_min_content() {
+    for (css, min) in [
+        ("overflow-wrap:normal", 60.0),
+        ("overflow-wrap:break-word", 60.0),
+        ("overflow-wrap:anywhere", 10.0),
+        ("word-break:break-all", 10.0),
+    ] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='font-size:10px;{css}'><div style='width:1px'><span id=ib style='display:inline-block'>abcdef</span></div>"
+        ));
+        assert_eq!(by_id(&laid, "ib").width, min, "{css}");
+    }
+}
+
+#[test]
 fn lines_align_and_break_where_told() {
     let laid = lay_out(
         "<!doctype html><body style='margin:0;font-size:10px'>\

@@ -510,6 +510,51 @@ mod tests {
         (list, inked)
     }
 
+    #[test]
+    fn css_variations_reach_the_font_table() {
+        let mut system = CosmicTextSystem::with_system_fonts();
+        let query = lhtml_text::FontQuery {
+            families: vec![lhtml_text::Family::Named("Sitka".into())],
+            ..Default::default()
+        };
+        // Sitka Variable has both optical size and weight axes. Font files are not redistributed.
+        let Some(font) = system.match_font(&query) else { return };
+        if !system
+            .face(font)
+            .is_some_and(|face| face.family == "Sitka" && !face.variations.is_empty())
+        {
+            return;
+        }
+        let mut engine: CliEngine = Engine::new(Box::new(system));
+        let axes = |list: DisplayList| {
+            list.fonts[0]
+                .variations
+                .iter()
+                .map(|v| (v.tag.clone(), v.value))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let mut render = |settings: &str, child: &str| {
+            let html =
+                format!(r#"<body style="font-family:Sitka;font-size:18px;{settings}"><span style="{child}">Ab</span>"#);
+            axes(render_with(&mut engine, &html).0)
+        };
+        assert_eq!(render("", "").get("opsz"), Some(&18.0));
+        assert!(!render("font-optical-sizing:none", "").contains_key("opsz"));
+        let inherited = render(
+            "font-optical-sizing:none;font-variation-settings:'opsz' 7, 'wght' 550, 'opsz' 9, 'XXXX' 5",
+            "",
+        );
+        assert_eq!(inherited.get("opsz"), Some(&9.0));
+        assert_eq!(inherited.get("wght"), Some(&550.0));
+        assert!(!inherited.contains_key("XXXX"));
+        let reset = render(
+            "font-variation-settings:'wght' 550",
+            "font-size:100px;font-variation-settings:normal",
+        );
+        assert_eq!(reset.get("wght"), Some(&400.0));
+        assert_eq!(reset.get("opsz"), Some(&27.5));
+    }
+
     /// The font table carries each instance a run was shaped with, and the rasterizer draws
     /// it: synthesized bold and italic for a face that has neither, and a variable face's
     /// weights (Bahnschrift, where installed).

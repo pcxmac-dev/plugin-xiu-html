@@ -1435,6 +1435,29 @@ mod tests {
     }
 
     #[test]
+    fn font_axis_declarations_accept_only_css_tags_and_numbers() {
+        for css in ["normal", "'opsz' 12", "'wght' 441.5, 'AB ~' -1"] {
+            assert!(parse("font-variation-settings", css).is_ok(), "{css}");
+        }
+        for css in [
+            "'bad' 1",
+            "'åBCD' 2",
+            "wght 2",
+            "'wght'",
+            "'wght' 3,",
+            "'wght' 3px",
+            "'wght' 1e100",
+            "'wght' 3 'opsz' 4",
+        ] {
+            assert!(parse("font-variation-settings", css).is_err(), "{css}");
+        }
+        for css in ["auto", "none"] {
+            assert!(parse("font-optical-sizing", css).is_ok(), "{css}");
+        }
+        assert!(parse("font-optical-sizing", "normal").is_err());
+    }
+
+    #[test]
     fn fonts_compute() {
         let mut declarations = parse("font-size", "2em").unwrap();
         declarations.extend(parse("font-weight", "bolder").unwrap());
