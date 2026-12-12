@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-wpt"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "lhtml-cli",
  "lhtml-css",
