@@ -158,6 +158,14 @@ fn is_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{c}' | ' ')
 }
 
+fn is_noncharacter(c: u32) -> bool {
+    (0xfdd0..=0xfdef).contains(&c) || c & 0xffff >= 0xfffe
+}
+
+fn is_non_whitespace_control(c: u32) -> bool {
+    matches!(c, 0x01..=0x08 | 0x0b | 0x0e..=0x1f | 0x7f..=0x9f)
+}
+
 /// The tokenizer over preprocessed input (newlines already normalized).
 #[derive(Clone, Debug)]
 pub struct Tokenizer {
@@ -735,107 +743,171 @@ impl Tokenizer {
         Token::Comment(text)
     }
 
-    /// After `<!DOCTYPE`: the name, then a PUBLIC or SYSTEM identifier or both. Anything the
-    /// stub does not expect makes it a bogus DOCTYPE, forcing quirks mode.
+    // Control and noncharacter diagnostics also apply to ignored bogus DOCTYPE tails.
+    fn bump_doctype(&mut self) {
+        if let Some(c) = self.peek(0) {
+            if is_non_whitespace_control(c as u32) {
+                self.error(ParseErrorCode::ControlCharacterInInputStream);
+            } else if c as u32 >= 0xfdd0 && is_noncharacter(c as u32) {
+                self.error(ParseErrorCode::NoncharacterInInputStream);
+            }
+        }
+        self.bump();
+    }
+
+    /// After `<!DOCTYPE`: the name, followed by optional public and system identifiers.
     fn doctype(&mut self) -> Token {
-        let mut doctype = DoctypeToken::default();
+        let mut d = DoctypeToken::default();
         if self.peek(0).is_some_and(|c| !is_space(c) && c != '>') {
             self.error(ParseErrorCode::MissingWhitespaceBeforeDoctypeName);
         }
         self.skip_spaces();
-        match self.peek(0) {
-            None => {
-                self.error(ParseErrorCode::EofInDoctype);
-                doctype.force_quirks = true;
-                return Token::Doctype(doctype);
-            }
-            Some('>') => {
-                self.error(ParseErrorCode::MissingDoctypeName);
-                self.bump();
-                doctype.force_quirks = true;
-                return Token::Doctype(doctype);
-            }
-            Some(_) => {}
+        if self.peek(0) == Some('>') {
+            self.error(ParseErrorCode::MissingDoctypeName);
+            self.bump_doctype();
+            d.force_quirks = true;
+            return Token::Doctype(d);
         }
         let mut name = String::new();
         while let Some(c) = self.peek(0) {
             if is_space(c) || c == '>' {
                 break;
             }
-            self.bump();
-            name.push(match c {
-                '\0' => '\u{fffd}',
-                c => c.to_ascii_lowercase(),
+            if c == '\0' {
+                self.error(ParseErrorCode::UnexpectedNullCharacter);
+                name.push('\u{fffd}');
+            } else {
+                name.push(c.to_ascii_lowercase());
+            }
+            self.bump_doctype();
+        }
+        if !name.is_empty() {
+            d.name = Some(name);
+        }
+        self.skip_spaces();
+        if self.doctype_end(&mut d) {
+            return Token::Doctype(d);
+        }
+        let public = self.lookahead_ignore_case("public");
+        if !public && !self.lookahead_ignore_case("system") {
+            self.error(ParseErrorCode::InvalidCharacterSequenceAfterDoctypeName);
+            d.force_quirks = true;
+            self.bogus_doctype();
+            return Token::Doctype(d);
+        }
+        self.bump_n(6); // Both keywords have six letters.
+        if matches!(self.peek(0), Some('"' | '\'')) {
+            self.error(if public {
+                ParseErrorCode::MissingWhitespaceAfterDoctypePublicKeyword
+            } else {
+                ParseErrorCode::MissingWhitespaceAfterDoctypeSystemKeyword
             });
         }
-        doctype.name = Some(name);
         self.skip_spaces();
-        if self.lookahead_ignore_case("public") {
-            self.bump_n(6);
-            doctype.public_id = self.doctype_identifier(&mut doctype.force_quirks);
+        if !self.doctype_identifier(&mut d, public) {
+            return Token::Doctype(d);
+        }
+        if public {
+            let separated = self.peek(0).is_some_and(is_space);
             self.skip_spaces();
-            if matches!(self.peek(0), Some('"' | '\'')) {
-                doctype.system_id = self.doctype_identifier(&mut doctype.force_quirks);
+            if self.doctype_end(&mut d) {
+                return Token::Doctype(d);
             }
-        } else if self.lookahead_ignore_case("system") {
-            self.bump_n(6);
-            doctype.system_id = self.doctype_identifier(&mut doctype.force_quirks);
-        } else if self.peek(0).is_some_and(|c| c != '>') {
-            self.error(ParseErrorCode::InvalidCharacterSequenceAfterDoctypeName);
-            doctype.force_quirks = true;
-        }
-        // to the end of the DOCTYPE
-        loop {
-            match self.bump() {
-                Some('>') => break,
-                Some(c) if is_space(c) => {}
-                Some(_) => {
-                    if !doctype.force_quirks {
-                        self.error(ParseErrorCode::UnexpectedCharacterAfterDoctypeSystemIdentifier);
-                    }
-                }
-                None => {
-                    self.error(ParseErrorCode::EofInDoctype);
-                    doctype.force_quirks = true;
-                    break;
-                }
+            if !separated && matches!(self.peek(0), Some('"' | '\'')) {
+                self.error(ParseErrorCode::MissingWhitespaceBetweenDoctypePublicAndSystemIdentifiers);
+            }
+            if !self.doctype_identifier(&mut d, false) {
+                return Token::Doctype(d);
             }
         }
-        Token::Doctype(doctype)
+        self.skip_spaces();
+        if !self.doctype_end(&mut d) {
+            // A bogus tail *after* a complete system identifier preserves the quirks flag.
+            self.error(ParseErrorCode::UnexpectedCharacterAfterDoctypeSystemIdentifier);
+            self.bogus_doctype();
+        }
+        Token::Doctype(d)
     }
 
-    /// A quoted DOCTYPE identifier; a missing quote or an early `>` forces quirks mode.
-    fn doctype_identifier(&mut self, force_quirks: &mut bool) -> Option<String> {
-        self.skip_spaces();
-        let quote = match self.peek(0) {
-            Some(q @ ('"' | '\'')) => q,
-            _ => {
-                self.error(ParseErrorCode::MissingQuoteBeforeDoctypePublicIdentifier);
-                *force_quirks = true;
-                return None;
+    /// A normal end to a DOCTYPE state, or the EOF error outside the bogus state.
+    fn doctype_end(&mut self, d: &mut DoctypeToken) -> bool {
+        match self.peek(0) {
+            Some('>') => {
+                self.bump_doctype();
+                true
             }
-        };
-        self.bump();
-        let mut id = String::new();
-        loop {
+            None => {
+                self.error(ParseErrorCode::EofInDoctype);
+                d.force_quirks = true;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Read one quoted identifier. On failure finish the token before returning.
+    fn doctype_identifier(&mut self, d: &mut DoctypeToken, public: bool) -> bool {
+        let Some(quote @ ('"' | '\'')) = self.peek(0) else {
+            d.force_quirks = true;
             match self.peek(0) {
-                None => {
-                    self.error(ParseErrorCode::EofInDoctype);
-                    *force_quirks = true;
-                    return Some(id);
-                }
+                None => self.error(ParseErrorCode::EofInDoctype),
                 Some('>') => {
-                    self.error(ParseErrorCode::AbruptDoctypePublicIdentifier);
-                    *force_quirks = true;
-                    return Some(id);
+                    self.error(if public {
+                        ParseErrorCode::MissingDoctypePublicIdentifier
+                    } else {
+                        ParseErrorCode::MissingDoctypeSystemIdentifier
+                    });
+                    self.bump_doctype();
                 }
-                Some(c) => {
-                    self.bump();
-                    if c == quote {
-                        return Some(id);
-                    }
-                    id.push(if c == '\0' { '\u{fffd}' } else { c });
+                Some(_) => {
+                    self.error(if public {
+                        ParseErrorCode::MissingQuoteBeforeDoctypePublicIdentifier
+                    } else {
+                        ParseErrorCode::MissingQuoteBeforeDoctypeSystemIdentifier
+                    });
+                    self.bogus_doctype();
                 }
+            }
+            return false;
+        };
+        self.bump_doctype();
+        let id = if public { &mut d.public_id } else { &mut d.system_id }.insert(String::new());
+        while let Some(c) = self.peek(0) {
+            if c == quote {
+                self.bump_doctype();
+                return true;
+            }
+            if c == '>' {
+                self.error(if public {
+                    ParseErrorCode::AbruptDoctypePublicIdentifier
+                } else {
+                    ParseErrorCode::AbruptDoctypeSystemIdentifier
+                });
+                self.bump_doctype();
+                d.force_quirks = true;
+                return false;
+            }
+            if c == '\0' {
+                self.error(ParseErrorCode::UnexpectedNullCharacter);
+                id.push('\u{fffd}');
+            } else {
+                id.push(c);
+            }
+            self.bump_doctype();
+        }
+        self.error(ParseErrorCode::EofInDoctype);
+        d.force_quirks = true;
+        false
+    }
+
+    fn bogus_doctype(&mut self) {
+        while let Some(c) = self.peek(0) {
+            if c == '\0' {
+                self.error(ParseErrorCode::UnexpectedNullCharacter);
+            }
+            self.bump_doctype();
+            if c == '>' {
+                break;
             }
         }
     }
@@ -984,6 +1056,31 @@ mod tests {
         );
         assert_eq!(tokens("<!-->"), vec![Token::Comment(String::new())]);
         assert_eq!(tokens("<?xml x?>"), vec![Token::Comment("?xml x?".into())]);
+    }
+
+    #[test]
+    fn bogus_doctype_tail_preserves_a_completed_system_identifier() {
+        for tail in [" tail", " 1 2 3>"] {
+            let mut t = Tokenizer::new(&format!("<!DOCTYPE a SYSTEM 'system'{tail}"));
+            let Token::Doctype(d) = t.next_token() else {
+                panic!("expected DOCTYPE")
+            };
+            assert_eq!(d.system_id.as_deref(), Some("system"));
+            assert!(!d.force_quirks);
+            assert_eq!(
+                t.take_errors().iter().map(|e| &e.code).collect::<Vec<_>>(),
+                [&ParseErrorCode::UnexpectedCharacterAfterDoctypeSystemIdentifier]
+            );
+        }
+        let mut t = Tokenizer::new("<!DOCTYPE a PUBLIC'one'\"two\">");
+        let Token::Doctype(d) = t.next_token() else {
+            panic!("expected DOCTYPE")
+        };
+        assert_eq!(
+            (d.public_id.as_deref(), d.system_id.as_deref()),
+            (Some("one"), Some("two"))
+        );
+        assert_eq!(t.take_errors().len(), 2);
     }
 
     #[test]
