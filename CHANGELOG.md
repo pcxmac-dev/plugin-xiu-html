@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (2026-12-12)
+
+T34 and T34b (Codex; merged and checked by Claude): an offline WPT runner and the CSS 2.2 box-model gaps it found.
+WPT box-model selection at 4ab40887 (1,753 tests): 902 → 1,174 passes, identical on Vulkan and GL, no regressions.
+
+- `lhtml-wpt`: an in-process WPT reftest runner over a pinned local checkout (`LHTML_WPT`), with a ratchet on
+  `expected/css-box-model.tsv`; no network.
+- G1 `vertical-align` (all keywords, lengths, percentages); line boxes align subtrees per CSS 2.2 §10.8. An
+  inline-block's baseline is its last in-flow line box (§10.8.1), or its bottom margin edge when it has none or its
+  overflow is not visible. This moves the login page's padded controls up by 2.6px a row: `examples/login.png`,
+  the xiu_draw golden, `fixtures/login.lhdl` and their pins re-blessed together (Xiu copies them at its next bump).
+- G2 `position: relative` offsets after flow, painted in tree order; percentage offsets clamped.
+- G3 `position: absolute | fixed` with the static position, shrink-to-fit sharing intrinsic sizing, and stacking
+  order by `z-index`.
+- G4 floats: placement, `clear`, shortened adjacent lines, step-five painting, stale exclusions invalidated.
+- G5 (partial): the last child's margin separates only when `min-height` binds.
+
 ## 0.4.4 (2026-12-11)
 
 - CSS declarations resolve `ex` and `ch` from the selected font's x-height and zero advance. Each missing metric
