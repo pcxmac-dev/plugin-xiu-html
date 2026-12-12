@@ -106,11 +106,19 @@ pub(super) fn write(run: &Run, upstream: Option<&Path>) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut differences = String::new();
     for (suite, errors, table) in TABLES {
-        let mut observed = String::from("# status\tcase-id\n");
-        for (id, outcome) in run.results(suite, errors) {
-            writeln!(observed, "{}\t{id}", outcome.status()).unwrap();
+        let mut observed = String::from("# status\tcase-id\tlabel\n");
+        for (id, result) in run.results(suite, errors) {
+            let outcome = result.outcome;
+            writeln!(observed, "{}\t{id}\t{}", outcome.status(), result.label).unwrap();
             if !matches!(outcome, Outcome::Pass) {
-                writeln!(differences, "{table}  {id}  {}: {}", outcome.status(), outcome.detail()).unwrap();
+                writeln!(
+                    differences,
+                    "{table}  {id} (label {})  {}: {}",
+                    result.label,
+                    outcome.status(),
+                    outcome.detail()
+                )
+                .unwrap();
             }
         }
         fs::write(dir.join(format!("{table}.tsv")), observed).map_err(|e| e.to_string())?;

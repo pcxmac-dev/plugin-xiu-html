@@ -1,4 +1,5 @@
-use crate::{Case, Outcome};
+use crate::{Case, Outcome, case_id};
+use lhtml_parse::ParseError;
 use lhtml_parse::input::preprocess;
 use lhtml_parse::tokenizer::{Token, Tokenizer, TokenizerState};
 use serde::Deserialize;
@@ -9,7 +10,7 @@ struct Suite {
     #[serde(default)]
     tests: Vec<Test>,
     #[serde(default, rename = "xmlViolationTests")]
-    xml_tests: Vec<InitialStates>,
+    xml_tests: Vec<Test>,
 }
 
 #[derive(Deserialize)]
@@ -18,18 +19,25 @@ struct Test {
     input: String,
     output: Vec<Value>,
     #[serde(default)]
-    errors: Vec<Value>,
+    errors: Vec<ExpectedError>,
     last_start_tag: Option<String>,
     #[serde(default)]
     double_escaped: bool,
-    #[serde(flatten)]
-    states: InitialStates,
+    #[serde(default = "data_state")]
+    initial_states: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct InitialStates {
-    #[serde(rename = "initialStates", default = "data_state")]
-    names: Vec<String>,
+struct ExpectedError {
+    code: String,
+    line: u32,
+    col: u32,
+}
+
+impl ExpectedError {
+    fn matches(&self, error: &ParseError) -> bool {
+        self.code == error.code.name() && self.line == error.position.line && self.col == error.position.column
+    }
 }
 
 fn data_state() -> Vec<String> {
@@ -114,22 +122,10 @@ fn normalize(tokens: Vec<Value>) -> Vec<Value> {
     out
 }
 
-fn tokenize(input: &str, initial: TokenizerState, last: Option<&str>) -> Result<(Vec<Value>, usize), String> {
-    // The public API records the last start tag as it emits it. Consume a synthetic
-    // start tag first, verifying that it consists of exactly the requested name. The
-    // prefix affects positions, which are outside this count-only comparison.
-    let mut tokenizer = if let Some(name) = last {
-        let mut t = Tokenizer::new(&format!("<{name}>{input}"));
-        match t.next_token() {
-            Token::StartTag(tag)
-                if tag.name == name && tag.attrs.is_empty() && !tag.self_closing && t.take_errors().is_empty() => {}
-            _ => return Err(format!("could not initialize lastStartTag {name:?}")),
-        }
-        t
-    } else {
-        Tokenizer::new(input)
-    };
+fn tokenize(input: &str, initial: TokenizerState, last: Option<&str>) -> (Vec<Value>, Vec<ParseError>) {
+    let mut tokenizer = Tokenizer::new(input);
     tokenizer.set_state(initial);
+    tokenizer.set_last_start_tag(last);
     let mut tokens = Vec::new();
     loop {
         tokens.push(match tokenizer.next_token() {
@@ -148,43 +144,57 @@ fn tokenize(input: &str, initial: TokenizerState, last: Option<&str>) -> Result<
             Token::Eof => break,
         });
     }
-    Ok((normalize(tokens), tokenizer.take_errors().len()))
+    (normalize(tokens), tokenizer.take_errors())
 }
 
-fn skipped(id: String, reason: &str) -> Case {
-    Case {
-        id,
-        output: Outcome::Skip(reason.to_owned()),
-        errors: Outcome::Skip(reason.to_owned()),
+fn compare_errors(expected: &[ExpectedError], actual: &[ParseError], legacy_markers: usize) -> Outcome {
+    let count = expected.len() + legacy_markers;
+    if count != actual.len() {
+        return Outcome::Fail(format!("expected {count} errors, got {}", actual.len()));
     }
+    if legacy_markers != 0 {
+        // Old files may interleave unlocated "ParseError" markers with the tokens.
+        // The structured expectations must still occur in order among those errors.
+        let mut actual = actual.iter();
+        for e in expected {
+            if !actual.any(|a| e.matches(a)) {
+                return Outcome::Fail(format!("missing expected {}:{}: {}", e.line, e.col, e.code));
+            }
+        }
+        return Outcome::Skip("legacy ParseError marker has no code, line or column".into());
+    }
+    for (i, (e, a)) in expected.iter().zip(actual).enumerate() {
+        if !e.matches(a) {
+            return Outcome::Fail(format!(
+                "error {}: expected {}:{}: {}, got {a}",
+                i + 1,
+                e.line,
+                e.col,
+                e.code
+            ));
+        }
+    }
+    Outcome::Pass
 }
 
-fn evaluate(id: String, test: &Test, initial: TokenizerState) -> Result<Case, String> {
+fn skipped(reason: &str) -> (Outcome, Outcome) {
+    (Outcome::Skip(reason.into()), Outcome::Skip(reason.into()))
+}
+
+fn evaluate(test: &Test, initial: TokenizerState) -> (Outcome, Outcome) {
     let mut expected = test.output.clone();
-    let mut expected_errors = test.errors.len();
-    // Older format files interleave "ParseError" markers with output tokens.
-    expected.retain(|v| {
-        if v == "ParseError" {
-            expected_errors += 1;
-            false
-        } else {
-            true
-        }
-    });
+    expected.retain(|v| v != "ParseError");
+    let legacy_markers = test.output.len() - expected.len();
     let input = if test.double_escaped {
         match unescape(&test.input) {
             Ok(input) => input,
-            Err(reason) => return Ok(skipped(id, reason)),
+            Err(reason) => return skipped(reason),
         }
     } else {
         test.input.clone()
     };
-    let (actual, count) = tokenize(&preprocess(&input), initial, test.last_start_tag.as_deref())?;
-    let errors = if count == expected_errors {
-        Outcome::Pass
-    } else {
-        Outcome::Fail(format!("expected {expected_errors} errors, got {count}"))
-    };
+    let (actual, actual_errors) = tokenize(&preprocess(&input), initial, test.last_start_tag.as_deref());
+    let errors = compare_errors(&test.errors, &actual_errors, legacy_markers);
     let decoded = if test.double_escaped {
         expected.iter_mut().try_for_each(unescape_value)
     } else {
@@ -205,40 +215,42 @@ fn evaluate(id: String, test: &Test, initial: TokenizerState) -> Result<Case, St
             }
         }
     };
-    Ok(Case { id, output, errors })
-}
-
-fn case_ids(ordinal: usize, states: &InitialStates) -> Result<Vec<(String, TokenizerState)>, String> {
-    if states.names.is_empty() {
-        return Err(format!("tokenizer case {ordinal} has no initial states"));
-    }
-    states
-        .names
-        .iter()
-        .map(|name| {
-            let initial = state(name)?;
-            let short = name.trim_end_matches(" state").replace(' ', "-");
-            Ok((format!("{ordinal}@{short}"), initial))
-        })
-        .collect()
+    (output, errors)
 }
 
 pub(crate) fn run(source: &str) -> Result<Vec<Case>, String> {
     let suite: Suite = serde_json::from_str(source).map_err(|e| format!("invalid tokenizer .test: {e}"))?;
     let mut cases = Vec::new();
-    for (i, test) in suite.tests.iter().enumerate() {
-        for (id, initial) in case_ids(i + 1, &test.states)? {
-            cases.push(evaluate(id, test, initial)?);
-        }
-    }
-    // xmlViolationTests test an optional alteration of the HTML token stream for XML
-    // tree APIs. The engine exposes the HTML tokenizer only.
-    for (i, states) in suite.xml_tests.iter().enumerate() {
-        for (id, _) in case_ids(i + 1, states)? {
-            cases.push(skipped(
-                format!("xml-{id}"),
-                "XML violation policy outside the HTML tokenizer",
-            ));
+    for (xml, tests) in [(false, suite.tests), (true, suite.xml_tests)] {
+        for (i, test) in tests.iter().enumerate() {
+            let ordinal = i + 1;
+            if test.initial_states.is_empty() {
+                return Err(format!("tokenizer case {ordinal} has no initial states"));
+            }
+            for name in &test.initial_states {
+                let initial = state(name)?;
+                let id = case_id(&[
+                    Some(if xml { "xml-token" } else { "token" }),
+                    Some(&test.input),
+                    Some(name),
+                    test.last_start_tag.as_deref(),
+                    Some(if test.double_escaped { "true" } else { "false" }),
+                ]);
+                let short = name.trim_end_matches(" state").replace(' ', "-");
+                let prefix = if xml { "xml-" } else { "" };
+                let label = format!("{prefix}{ordinal}@{short}");
+                let (output, errors) = if xml {
+                    skipped("XML violation policy outside the HTML tokenizer")
+                } else {
+                    evaluate(test, initial)
+                };
+                cases.push(Case {
+                    id,
+                    label,
+                    output,
+                    errors,
+                });
+            }
         }
     }
     if cases.is_empty() {
@@ -259,7 +271,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cases.len(), 2);
-        assert_eq!(cases[1].id, "1@RAWTEXT");
+        assert_eq!(cases[1].label, "1@RAWTEXT");
         assert!(matches!(cases[0].output, Outcome::Pass));
         assert!(matches!(cases[1].output, Outcome::Fail(_)));
         assert!(cases.iter().all(|case| matches!(case.errors, Outcome::Pass)));
@@ -277,7 +289,7 @@ mod tests {
 
     #[test]
     fn unrepresentable_input_and_xml_policies_count_as_skips() {
-        let cases = run(r#"{"tests":[{"doubleEscaped":true,"input":"\\uDFFF","output":[]}],"xmlViolationTests":[{}]}"#)
+        let cases = run(r#"{"tests":[{"doubleEscaped":true,"input":"\\uDFFF","output":[]}],"xmlViolationTests":[{"input":"a","output":[]}]}"#)
             .unwrap();
         assert_eq!(cases.len(), 2);
         assert!(
@@ -288,11 +300,57 @@ mod tests {
     }
 
     #[test]
-    fn legacy_parse_errors_are_counted_beside_the_tokens() {
+    fn legacy_parse_errors_without_position_cannot_earn_an_error_pass() {
         let cases = run(r#"{"tests":[{"input":"a</>b","output":[["Character","a"],"ParseError",["Character","b"]]}]}"#)
             .unwrap();
         assert!(matches!(cases[0].output, Outcome::Pass));
-        assert!(matches!(cases[0].errors, Outcome::Pass));
+        assert!(matches!(cases[0].errors, Outcome::Skip(_)));
+    }
+
+    #[test]
+    fn last_start_tag_preserves_input_positions_and_equal_counts_cannot_hide_wrong_errors() {
+        let test = json!({
+            "input":"\0</pane>", "initialStates":["Script data state"], "lastStartTag":"pane",
+            "output":[["Character","\u{fffd}"],["EndTag","pane"]],
+            "errors":[{"code":"unexpected-null-character","line":1,"col":1}]
+        });
+        let run_one = |test| run(&json!({"tests":[test]}).to_string()).unwrap().remove(0);
+        let good = run_one(test.clone());
+        assert_eq!(good.output, Outcome::Pass);
+        assert_eq!(good.errors, Outcome::Pass);
+        // Column seven would be correct only if a synthetic "<pane>" preceded the input.
+        for (field, wrong) in [("code", json!("eof-in-tag")), ("line", json!(2)), ("col", json!(7))] {
+            let mut broken = test.clone();
+            broken["errors"][0][field] = wrong;
+            let case = run_one(broken);
+            assert_eq!(case.output, Outcome::Pass);
+            assert!(matches!(case.errors, Outcome::Fail(_)), "{field} was ignored");
+        }
+    }
+
+    #[test]
+    fn tokenizer_ids_depend_only_on_the_input_and_initialization() {
+        let test = json!({"input":"x","output":[["Character","x"]]});
+        let run_one = |test| run(&json!({"tests":[test]}).to_string()).unwrap().remove(0);
+        let original = run_one(test.clone());
+        for (field, value) in [
+            ("input", json!("y")),
+            ("initialStates", json!(["RCDATA state"])),
+            ("lastStartTag", json!("x")),
+            ("doubleEscaped", json!(true)),
+        ] {
+            let mut changed = test.clone();
+            changed[field] = value;
+            assert_ne!(run_one(changed).id, original.id, "{field} was ignored");
+        }
+        let mut edited = test;
+        edited["description"] = json!("renamed");
+        edited["output"] = json!([]);
+        edited["errors"] = json!([{"code":"eof-in-tag","line":9,"col":8}]);
+        let suite = json!({"tests":[{"input":"other","output":[]}, edited]});
+        let moved = run(&suite.to_string()).unwrap().pop().unwrap();
+        assert_eq!(original.id, moved.id);
+        assert_ne!(original.label, moved.label);
     }
 
     #[test]
@@ -300,5 +358,6 @@ mod tests {
         assert!(run(r#"{"tests":[{"input":"unscored"}]}"#).is_err());
         assert!(run(r#"{"tests":[]}"#).is_err());
         assert!(run(r#"{"tests":[{"initialStates":[],"input":"","output":[]}]}"#).is_err());
+        assert!(run(r#"{"tests":[{"input":"","output":[],"errors":[{"code":"eof-in-tag","line":1}]}]}"#).is_err());
     }
 }

@@ -207,6 +207,12 @@ impl Tokenizer {
         self.state = state;
     }
 
+    /// Initialize the appropriate-end-tag check when tokenization begins in a text state.
+    /// The name is the lowercase name of a previously emitted start tag.
+    pub fn set_last_start_tag(&mut self, name: Option<&str>) {
+        self.last_start_tag = name.map(str::to_owned);
+    }
+
     /// Where the next character is.
     pub fn position(&self) -> SourcePosition {
         SourcePosition {

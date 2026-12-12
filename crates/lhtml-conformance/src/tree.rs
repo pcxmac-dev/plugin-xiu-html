@@ -15,8 +15,8 @@ pub(crate) fn run(source: &str, scripted_directory: bool) -> Result<Vec<Case>, S
     }
     let mut cases = Vec::new();
     for (index, block) in blocks.enumerate() {
-        let id = (index + 1).to_string();
-        cases.push(run_case(&id, block, scripted_directory).map_err(|reason| format!("case {id}: {reason}"))?);
+        let ordinal = index + 1;
+        cases.push(run_case(ordinal, block, scripted_directory).map_err(|reason| format!("case {ordinal}: {reason}"))?);
     }
     if cases.is_empty() {
         return Err("no #data cases".into());
@@ -24,7 +24,7 @@ pub(crate) fn run(source: &str, scripted_directory: bool) -> Result<Vec<Case>, S
     Ok(cases)
 }
 
-fn run_case(id: &str, lines: &[&str], scripted_directory: bool) -> Result<Case, String> {
+fn run_case(ordinal: usize, lines: &[&str], scripted_directory: bool) -> Result<Case, String> {
     let mut sections = BTreeMap::<&str, Vec<&str>>::new();
     let mut section = "#data";
     sections.insert(section, Vec::new());
@@ -48,12 +48,11 @@ fn run_case(id: &str, lines: &[&str], scripted_directory: bool) -> Result<Case, 
         .get("#document-fragment")
         .map(|lines| fragment_name(&lines.join("\n")))
         .transpose()?;
-    // Measure the requested #errors list. Keep any #new-errors annotations in their
-    // own section so they cannot inflate that count or become part of the dump.
     let expected_errors = sections
         .get("#errors")
         .ok_or("missing #errors")?
         .iter()
+        .chain(sections.get("#new-errors").into_iter().flatten())
         .filter(|line| !line.trim().is_empty())
         .count();
     if sections.contains_key("#script-on") && sections.contains_key("#script-off") {
@@ -67,10 +66,20 @@ fn run_case(id: &str, lines: &[&str], scripted_directory: bool) -> Result<Case, 
             return Err(format!("unexpected content under {flag}"));
         }
     }
-    let id = id.to_owned();
-    if sections.contains_key("#script-on") || (scripted_directory && !sections.contains_key("#script-off")) {
+    let scripting =
+        sections.contains_key("#script-on") || (scripted_directory && !sections.contains_key("#script-off"));
+    let id = crate::case_id(&[
+        Some("tree"),
+        Some(&data),
+        context.as_ref().map(|name| name.ns.url()),
+        context.as_ref().map(|name| name.local.as_str()),
+        Some(if scripting { "on" } else { "off" }),
+    ]);
+    let label = ordinal.to_string();
+    if scripting {
         return Ok(Case {
             id,
+            label,
             output: Outcome::Skip("no script engine (D13)".into()),
             errors: Outcome::Skip("no script engine (D13)".into()),
         });
@@ -97,12 +106,14 @@ fn run_case(id: &str, lines: &[&str], scripted_directory: bool) -> Result<Case, 
         let reason = format!("tree construction stopped at the {limit:?} limit");
         return Ok(Case {
             id,
+            label,
             output: Outcome::Fail(reason.clone()),
             errors: Outcome::Fail(reason),
         });
     }
     Ok(Case {
         id,
+        label,
         output: compare_dump(expected, dump.strip_suffix('\n').unwrap_or(&dump)),
         errors: if expected_errors == error_count {
             Outcome::Pass
@@ -152,8 +163,8 @@ mod tests {
         let source = format!("{first}\n{second}").replace('\n', "\r\n");
         let cases = run(&source).unwrap();
         assert_eq!(cases.len(), 2);
-        assert_eq!(cases[0].id, "1");
-        assert_eq!(cases[1].id, "2");
+        assert_eq!(cases[0].label, "1");
+        assert_eq!(cases[1].label, "2");
         assert!(cases.iter().all(|c| matches!(c.output, Outcome::Pass)));
         assert!(cases.iter().all(|c| matches!(c.errors, Outcome::Pass)));
     }
@@ -170,6 +181,49 @@ mod tests {
         .unwrap();
         assert!(matches!(cases[0].output, Outcome::Fail(_)));
         assert!(matches!(cases[0].errors, Outcome::Pass));
+    }
+
+    #[test]
+    fn tree_id_follows_input_context_and_effective_scripting() {
+        let source = "#data\nA\n#errors\n#document-fragment\np\n#document\n| \"A\"";
+        let id = |source: &str, scripted| super::run(source, scripted).unwrap().remove(0).id;
+        let original = id(source, false);
+        assert_eq!(original, id(&source.replace("| \"A\"", "bad oracle"), false));
+        assert_eq!(
+            original,
+            id(&source.replace("#errors\n", "#errors\nextra\n#script-off\n"), true)
+        );
+        for changed in [
+            source.replace("A\n#errors", "B\n#errors"),
+            source.replace("\np\n", "\nsvg p\n"),
+            source.replace("\np\n", "\ndiv\n"),
+            source.replace("#document-fragment\np\n", ""),
+            source.replace("#errors\n", "#errors\n#script-on\n"),
+        ] {
+            assert_ne!(original, id(&changed, false));
+        }
+        assert_ne!(original, id(source, true));
+    }
+
+    #[test]
+    fn missing_new_error_fails_even_when_old_count_matches() {
+        let source = "#data\n<p/>\n#errors\nunacknowledged slash\n#new-errors\n  \nextra diagnostic\n#document-fragment\ndiv\n#document\n| <p>";
+        let case = run(source).unwrap().pop().unwrap();
+        assert_eq!(case.output, Outcome::Pass);
+        assert_eq!(case.errors, Outcome::Fail("expected 2 errors, got 1".into()));
+        let source = source.replace("extra diagnostic\n", "");
+        assert_eq!(run(&source).unwrap()[0].errors, Outcome::Pass);
+    }
+
+    #[test]
+    fn scalar_sorted_attribute_dump_fails() {
+        let source = "#data\n<p \u{e000}=bmp \u{10000}=pair>\n#errors\n#document-fragment\ndiv\n#document\n| <p>";
+        let bmp = "|   \u{e000}=\"bmp\"";
+        let pair = "|   \u{10000}=\"pair\"";
+        let scalar_order = format!("{source}\n{bmp}\n{pair}");
+        let utf16_order = format!("{source}\n{pair}\n{bmp}");
+        assert!(matches!(run(&scalar_order).unwrap()[0].output, Outcome::Fail(_)));
+        assert_eq!(run(&utf16_order).unwrap()[0].output, Outcome::Pass);
     }
 
     #[test]

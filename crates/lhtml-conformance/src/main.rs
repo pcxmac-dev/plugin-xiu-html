@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use sha2::{Digest, Sha256};
+
 #[cfg(test)]
 mod ratchet;
 mod report;
@@ -41,9 +43,56 @@ impl Outcome {
 
 struct Case {
     id: String,
+    label: String,
     output: Outcome,
     errors: Outcome,
 }
+
+// Hash the defining fields in a fixed order. Frame each UTF-8 string so neither
+// concatenation nor an absent vs empty optional field can alias another input.
+fn case_id(fields: &[Option<&str>]) -> String {
+    let mut digest = Sha256::new();
+    for field in fields {
+        match field {
+            Some(value) => {
+                digest.update([1]);
+                digest.update((value.len() as u64).to_be_bytes());
+                digest.update(value.as_bytes());
+            }
+            None => digest.update([0]),
+        }
+    }
+    format!("{:x}", digest.finalize())
+}
+
+// Both upstream suites repeat identical inputs within individual files. Preserve
+// their multiplicity, but never bind a pass to a different duplicate's failure.
+fn index_repeats(cases: &mut [Case]) -> Result<(), String> {
+    let mut seen = BTreeMap::new();
+    for index in 0..cases.len() {
+        let case = &cases[index];
+        let (first_index, count) = seen.entry(case.id.clone()).or_insert((index, 0));
+        *count += 1;
+        if *count > 1 {
+            let first = &cases[*first_index];
+            if first.output != case.output || first.errors != case.errors {
+                return Err(format!(
+                    "identical input {} has conflicting results at labels {} and {}",
+                    case.id, first.label, case.label
+                ));
+            }
+            cases[index].id = format!("{}~{count}", case.id);
+        }
+    }
+    Ok(())
+}
+
+struct Observation<'a> {
+    label: &'a str,
+    outcome: &'a Outcome,
+}
+
+type Results<'a> = BTreeMap<String, Observation<'a>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Suite {
@@ -162,7 +211,7 @@ impl Run {
                 .ok_or("non-UTF-8 suite filename")?;
             let name = format!("{origin}/{}", relative.replace(std::path::MAIN_SEPARATOR, "/"));
             let source = read(&path)?;
-            let cases = match suite {
+            let mut cases = match suite {
                 Suite::Trees => tree::run(&source, path.starts_with(dir.join("scripted"))),
                 Suite::Tokens => tokens::run(&source),
             }
@@ -170,23 +219,23 @@ impl Run {
             if cases.is_empty() {
                 return Err(format!("{name}: no cases"));
             }
-            let mut ids = BTreeSet::new();
-            for case in &cases {
-                if !ids.insert(&case.id) {
-                    return Err(format!("{name}: duplicate case {}", case.id));
-                }
-            }
+            index_repeats(&mut cases).map_err(|e| format!("{name}: {e}"))?;
             self.files.push(SuiteFile { suite, name, cases });
         }
         Ok(found)
     }
 
-    fn results(&self, suite: Suite, errors: bool) -> BTreeMap<String, Outcome> {
+    fn results(&self, suite: Suite, errors: bool) -> Results<'_> {
         let mut results = BTreeMap::new();
         for file in self.files.iter().filter(|file| file.suite == suite) {
             for case in &file.cases {
-                let value = if errors { &case.errors } else { &case.output };
-                results.insert(format!("{}#{}", file.name, case.id), value.clone());
+                results.insert(
+                    format!("{}#{}", file.name, case.id),
+                    Observation {
+                        label: &case.label,
+                        outcome: if errors { &case.errors } else { &case.output },
+                    },
+                );
             }
         }
         results
@@ -216,6 +265,35 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn hash_frames_field_boundaries_and_optional_values() {
+        assert_ne!(case_id(&[Some("a"), Some("bc")]), case_id(&[Some("ab"), Some("c")]));
+        assert_ne!(case_id(&[None]), case_id(&[Some("")]));
+        assert_ne!(case_id(&[None, Some("")]), case_id(&[Some(""), None]));
+    }
+
+    #[test]
+    fn repeats_retain_multiplicity_and_conflicting_duplicate_oracles_are_rejected() {
+        const CASE: &str = "#data\nx\n#errors\n#document-fragment\ndiv\n#document\n| \"x\"\n";
+        let mut repeated = tree::run(&CASE.repeat(2), false).unwrap();
+        index_repeats(&mut repeated).unwrap();
+        assert_eq!(repeated[1].id, format!("{}~2", repeated[0].id));
+        let different = CASE.replace('x', "z");
+        let mut shifted = tree::run(&format!("{different}{CASE}{different}{CASE}"), false).unwrap();
+        index_repeats(&mut shifted).unwrap();
+        assert_eq!(shifted[1].id, repeated[0].id);
+        assert_eq!(shifted[3].id, repeated[1].id);
+        let wrong_dump = CASE.replace("| \"x\"", "| \"other\"");
+        let wrong_errors = CASE.replace("#errors\n", "#errors\nwrong\n");
+        for changed in [wrong_dump, wrong_errors] {
+            for source in [format!("{CASE}{changed}"), format!("{changed}{CASE}")] {
+                let mut conflicting = tree::run(&source, false).unwrap();
+                let reason = index_repeats(&mut conflicting).unwrap_err();
+                assert!(reason.contains("conflicting results at labels 1 and 2"), "{reason}");
+            }
+        }
+    }
 
     #[test]
     fn conformance_ratchet() -> Result<(), String> {

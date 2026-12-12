@@ -105,7 +105,7 @@ impl Document {
                     .iter()
                     .map(|a| (dump_attr_name(&a.name), a.value.as_str()))
                     .collect();
-                attrs.sort();
+                attrs.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
                 for (name, value) in attrs {
                     out.push_str(&format!("| {indent}  {name}=\"{value}\"\n"));
                 }
