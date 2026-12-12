@@ -24,6 +24,7 @@ mod formatting;
 mod fragment;
 mod frameset;
 mod open_elements;
+mod selectedcontent;
 pub use lhtml_dom::TreeBuilderOptions;
 use open_elements::{Boundary, OpenElements};
 
@@ -367,6 +368,7 @@ pub struct TreeBuilder {
     /// Each template's active insertion mode and the mode to resume when it closes.
     template_modes: Vec<TemplateMode>,
     frameset_ok: bool,
+    has_selectedcontent: bool,
     base_seen: bool,
     ignore_lf: bool,
     self_closing_pending: bool,
@@ -431,6 +433,7 @@ impl TreeBuilder {
             removed_ancestor_forms: 0,
             template_modes: Vec::new(),
             frameset_ok: true,
+            has_selectedcontent: false,
             base_seen: false,
             ignore_lf: false,
             self_closing_pending: false,
@@ -522,6 +525,7 @@ impl TreeBuilder {
     /// to, if the token asks for one.
     pub fn process(&mut self, token: Token, position: SourcePosition) -> Option<TokenizerState> {
         self.position = position;
+        let update_selections = self.has_selectedcontent && token == Token::Eof;
         self.self_closing_pending = matches!(&token, Token::StartTag(tag) if tag.self_closing);
         let mut token = token;
         if std::mem::take(&mut self.ignore_lf)
@@ -557,6 +561,10 @@ impl TreeBuilder {
         }
         if self.self_closing_pending && self.limit_reached.is_none() {
             self.error("unacknowledged self-closing flag on start tag");
+        }
+        if update_selections && self.limit_reached.is_none() {
+            self.has_selectedcontent = false;
+            self.update_selectedcontent();
         }
         switch
     }
@@ -740,8 +748,10 @@ impl TreeBuilder {
 
     fn insert_html(&mut self, tag: Tag) -> Option<NodeId> {
         let id = self.insert_element(QualName::html(tag.name), tag.attrs)?;
-        if self.doc.is_html_element(id, "base") {
-            self.set_base_url(id);
+        match self.doc.local_name(id) {
+            Some("base") => self.set_base_url(id),
+            Some("selectedcontent") => self.has_selectedcontent = true,
+            _ => (),
         }
         Some(id)
     }

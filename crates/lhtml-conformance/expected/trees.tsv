@@ -1795,10 +1795,10 @@ pass	upstream/tree-construction/webkit02.dat#41
 pass	upstream/tree-construction/webkit02.dat#42
 pass	upstream/tree-construction/webkit02.dat#43
 pass	upstream/tree-construction/webkit02.dat#44
-fail	upstream/tree-construction/webkit02.dat#45
-fail	upstream/tree-construction/webkit02.dat#46
-fail	upstream/tree-construction/webkit02.dat#47
-fail	upstream/tree-construction/webkit02.dat#48
+pass	upstream/tree-construction/webkit02.dat#45
+pass	upstream/tree-construction/webkit02.dat#46
+pass	upstream/tree-construction/webkit02.dat#47
+pass	upstream/tree-construction/webkit02.dat#48
 pass	upstream/tree-construction/webkit02.dat#49
 pass	upstream/tree-construction/webkit02.dat#5
 pass	upstream/tree-construction/webkit02.dat#6
