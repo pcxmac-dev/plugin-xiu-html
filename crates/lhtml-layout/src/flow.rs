@@ -641,7 +641,12 @@ impl Layout<'_> {
             max_height
         };
         let start_collapses = !establishes_bfc && padding.top == 0.0 && border.top == 0.0;
-        let children_cb = ContainingBlock { width, height };
+        // CSS 2.2 §10.7. Descendant percentages see the final definite
+        // content height. A minimum alone does not make auto definite.
+        let children_cb = ContainingBlock {
+            width,
+            height: height.map(|h| clamp(h, min_height, max_height)),
+        };
         let (flow, float_bottom) = self.flow_in_context(id, children_cb, establishes_bfc, start_collapses);
         let mut margins = CollapsedBlockMargins {
             collapsed_through: false,
@@ -676,6 +681,9 @@ impl Layout<'_> {
         margins.collapsed_through = !establishes_bfc
             && flow.margins.collapsed_through
             && vertical == 0.0
+            // A cap of zero cannot turn a positive computed height
+            // into an adjoining pair of margins (§8.3.1).
+            && height.is_none_or(|h| h == 0.)
             && used_height == 0.0
             && min_height <= 0.0;
         (used_height, flow.children, margins)

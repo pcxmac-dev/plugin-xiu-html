@@ -837,6 +837,43 @@ fn floats_fit_beside_an_existing_line_and_lower_an_oversized_word() {
 }
 
 #[test]
+fn definite_height_clamps_before_resolving_percentages() {
+    for (css, expected) in [
+        ("height:200px;max-height:100px", 50.),
+        ("height:20px;min-height:80px", 40.),
+        ("height:20px;min-height:80px;max-height:40px", 40.),
+        ("min-height:80px", 0.),
+    ] {
+        let laid = lay_out(&format!(
+            "<!doctype html><div style='{css}'><div id=c style='height:50%'></div></div>"
+        ));
+        assert_eq!(by_id(&laid, "c").height, expected, "{css}");
+    }
+}
+
+#[test]
+fn zero_used_height_does_not_erase_a_definite_margin_separator() {
+    for (height, expected) in [("20px", 40.), ("0", 30.), ("auto", 30.)] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0'><div style='height:10px'></div>\
+             <div style='height:{height};max-height:0;margin:10px 0 20px'></div>\
+             <div id=n style='height:1px'></div>"
+        ));
+        assert_eq!(by_id(&laid, "n").y, expected, "{height}");
+    }
+}
+
+#[test]
+fn auto_height_preserves_an_adjoining_margin_across_a_maximum() {
+    let laid = lay_out(
+        "<!doctype html><div id=g style='border-bottom:1px solid'>\
+         <div id=p style='max-height:99px'><div style='height:300px;margin-bottom:100px'></div></div></div>",
+    );
+    assert_eq!(by_id(&laid, "p").height, 99.);
+    assert_eq!(by_id(&laid, "g").height, 200.);
+}
+
+#[test]
 fn min_height_separates_only_when_it_constrains_auto_height() {
     for (child, parent, next) in [(49, 50., 54.), (50, 50., 60.), (80, 80., 90.)] {
         let laid = lay_out(&format!(
