@@ -126,9 +126,17 @@ impl TreeBuilder {
         if pending.chars().all(is_space) {
             self.insert_text(&pending);
         } else {
-            self.error("non-whitespace text in table");
-            self.foster_body(Token::Characters(pending), switch);
+            self.foster_table_characters(pending, switch);
         }
+    }
+
+    // "In table text" reprocesses every pending character, including whitespace,
+    // under the "anything else" entry of "in table". Keep DOM insertion batched.
+    fn foster_table_characters(&mut self, text: String, switch: &mut Option<TokenizerState>) -> Step {
+        for _ in text.chars() {
+            self.error("unexpected character in table");
+        }
+        self.foster_body(Token::Characters(text), switch)
     }
 
     fn foster_body(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
@@ -299,18 +307,15 @@ impl TreeBuilder {
                     }
                 } else if !(TABLE_PARTS.contains(&end) || matches!(end, "html" | "body")) {
                     match token {
-                        Token::Characters(_) if self.current_is(&["table", "tbody", "tfoot", "thead", "tr"]) => {
+                        Token::Characters(_)
+                            if self.current_is(&["table", "tbody", "template", "tfoot", "thead", "tr"]) =>
+                        {
                             self.original_mode = self.mode;
                             self.mode = InTableText;
                             return Step::Reprocess(token);
                         }
                         Token::Comment(_) | Token::Doctype(_) | Token::Eof => return self.in_body(token, switch),
-                        Token::Characters(ref text) => {
-                            for _ in text.chars() {
-                                self.error("unexpected character in table");
-                            }
-                            return self.foster_body(token, switch);
-                        }
+                        Token::Characters(text) => return self.foster_table_characters(text, switch),
                         Token::StartTag(ref tag) if matches!(tag.name.as_str(), "style" | "script") => {
                             return self.in_head(token, switch);
                         }
@@ -410,6 +415,41 @@ mod tests {
             doc.to_html(doc.body().unwrap()),
             "before  word<table><tbody>  </tbody></table>"
         );
+    }
+
+    #[test]
+    fn pending_table_text_counts_all_fostered_scalars_even_across_tokens() {
+        let parse = |input: &str| {
+            crate::parse_fragment(
+                QualName::html("div"),
+                input,
+                Url::parse("about:blank").unwrap(),
+                &Default::default(),
+            )
+        };
+        // The reference splits the tokenizer's character runs. The astral
+        // scalar is one character, and whitespace participates in the same run.
+        let mixed = parse("<table> &#x1f412;\t<tr><td>x</table>");
+        assert_eq!(mixed.errors.len(), 3);
+        assert_eq!(mixed.errors_dropped, 0);
+        assert_eq!(mixed.document.text_content(mixed.root), " 🐒\tx");
+        let spaces = parse("<table> \t<tr><td>x</table>");
+        assert!(spaces.errors.is_empty());
+    }
+
+    #[test]
+    fn template_table_text_after_a_row_uses_the_whole_pending_run() {
+        for (suffix, errors) in [(" \n", 0), (" x", 2)] {
+            let parsed = crate::parse_str(
+                &format!("<!doctype html><template><tr></tr>{suffix}</template>"),
+                Url::parse("about:blank").unwrap(),
+                &Default::default(),
+            );
+            assert_eq!(parsed.errors.len(), errors, "{suffix:?}");
+            let template = parsed.document.first_child(parsed.document.head().unwrap()).unwrap();
+            let content = parsed.document.element(template).unwrap().template_contents.unwrap();
+            assert_eq!(parsed.document.text_content(content), suffix);
+        }
     }
     #[test]
     fn table_text_budget_keeps_completed_chunks_and_merges_without_a_node() {

@@ -62,7 +62,9 @@ div
 #data
 <table>rim<tr><td>hub</td></tr></table>
 #errors
-non-space text in a table
+fostered table character r
+fostered table character i
+fostered table character m
 #document-fragment
 div
 #document
