@@ -44,20 +44,20 @@ Linux lavapipe and llvmpipe results await the WSL run. Hosted Mesa measurements 
 
 ### results-windows-vulkan-hardware.tsv
 
-NVIDIA GeForce RTX 5090 Laptop GPU | vulkan | DiscreteGpu | hardware | 1753 rows | 11.77s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
+NVIDIA GeForce RTX 5090 Laptop GPU | vulkan | DiscreteGpu | hardware | 1753 rows | 35.07s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
 
 WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f52c834086eb342427efafa641f2e1b563736b176836e169fe37a
 
-1753 observed files. pass 902, fail 523, unsupported 49, harness 279, error 0.
+1753 observed files. pass 1174, fail 251, unsupported 49, harness 279, error 0.
 
 | Selector | Inventoried | Selected | Observed | Run | Pass | Fail | Unsupported | Harness | Error | Optional | Ahem assumption | Pass without Ahem assumption | html | xht-as-html | xht-as-html+cdata |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | /css/CSS2/box/\* | 32 | 17 | 17 | 16 | 3 | 13 | 0 | 1 | 0 | 0 | 0 | 3 | 8 | 0 | 9 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 534 | 332 | 202 | 25 | 124 | 0 | 0 | 0 | 332 | 3 | 653 | 11 |
-| /css/CSS2/borders/\* | 841 | 506 | 506 | 445 | 300 | 145 | 5 | 56 | 0 | 0 | 0 | 300 | 3 | 481 | 19 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 416 | 261 | 155 | 0 | 98 | 0 | 0 | 0 | 261 | 8 | 493 | 13 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 534 | 442 | 92 | 25 | 124 | 0 | 0 | 0 | 442 | 3 | 653 | 11 |
+| /css/CSS2/borders/\* | 841 | 506 | 506 | 445 | 335 | 110 | 5 | 56 | 0 | 0 | 0 | 335 | 3 | 481 | 19 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 416 | 384 | 32 | 0 | 98 | 0 | 0 | 0 | 384 | 8 | 493 | 13 |
 | /css/css-sizing/box-sizing-\* | 20 | 10 | 10 | 10 | 6 | 4 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 3 | 7 |
-| /css/css-ui/box-sizing-\* | 24 | 23 | 23 | 4 | 0 | 4 | 19 | 0 | 0 | 0 | 0 | 0 | 23 | 0 | 0 |
+| /css/css-ui/box-sizing-\* | 24 | 23 | 23 | 4 | 4 | 0 | 19 | 0 | 0 | 0 | 0 | 4 | 23 | 0 | 0 |
 
 | Selector | xhtml-needs-xml-parser | border-style | drawer | flag | dpi | image-format | harness:script | harness:reftest-wait | harness:wpt-serve | harness:headers | harness:other-origin |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -72,69 +72,61 @@ WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f
 | --- | --- | --- | --- |
 | /css/CSS2/box/\* | fail | fail:== | 13 |
 | /css/CSS2/box/\* | harness | harness:headers | 1 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 202 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 92 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | harness | harness:headers | 124 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | border-style:inset | 1 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | xhtml-needs-xml-parser:tree-differs | 24 |
-| /css/CSS2/borders/\* | fail | fail:== | 145 |
+| /css/CSS2/borders/\* | fail | fail:== | 110 |
 | /css/CSS2/borders/\* | harness | harness:headers | 54 |
 | /css/CSS2/borders/\* | harness | harness:script | 2 |
 | /css/CSS2/borders/\* | unsupported | border-style:groove | 1 |
 | /css/CSS2/borders/\* | unsupported | border-style:ridge | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:entity | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:tree-differs | 2 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 155 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 32 |
 | /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:headers | 96 |
 | /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:script | 2 |
 | /css/css-sizing/box-sizing-\* | fail | fail:== | 4 |
-| /css/css-ui/box-sizing-\* | fail | fail:== | 4 |
 | /css/css-ui/box-sizing-\* | unsupported | image-format | 19 |
 
 | Filename family | Reason | Files |
 | --- | --- | --- |
-| border-\*-applies-to-\* | fail:== | 88 |
-| margin-right-\* | fail:== | 41 |
-| padding-right-\* | fail:== | 41 |
-| max-height-\* | fail:== | 29 |
-| min-height-\* | fail:== | 29 |
-| margin-bottom-\* | fail:== | 26 |
-| max-width-\* | fail:== | 24 |
-| min-width-\* | fail:== | 24 |
+| border-\*-applies-to-\* | fail:== | 72 |
 | box-sizing-\* | image-format | 19 |
-| border-bottom-\* | fail:== | 18 |
-| height-\* | fail:== | 17 |
 | margin-collapse-\* | xhtml-needs-xml-parser:tree-differs | 16 |
-| border-top-\* | fail:== | 14 |
-| width-\* | fail:== | 14 |
-| margin-applies-\* | fail:== | 10 |
-| padding-applies-\* | fail:== | 10 |
-| width-applies-\* | fail:== | 10 |
-| padding-bottom-\* | fail:== | 9 |
-| padding-left-\* | fail:== | 9 |
-| padding-top-\* | fail:== | 9 |
-| box-sizing-\* | fail:== | 8 |
-| margin-collapse-\* | fail:== | 8 |
-| margin-left-\* | fail:== | 8 |
-| margin-top-\* | fail:== | 8 |
+| border-bottom-\* | fail:== | 13 |
+| border-top-\* | fail:== | 13 |
+| margin-bottom-\* | fail:== | 11 |
+| margin-right-\* | fail:== | 10 |
+| padding-right-\* | fail:== | 9 |
+| padding-applies-\* | fail:== | 8 |
+| width-applies-\* | fail:== | 8 |
+| margin-applies-\* | fail:== | 7 |
+| margin-top-\* | fail:== | 7 |
+| padding-bottom-\* | fail:== | 7 |
+| padding-top-\* | fail:== | 7 |
 | border-conflict-\* | fail:== | 6 |
-| border-width-\* | fail:== | 6 |
+| margin-left-\* | fail:== | 6 |
+| max-height-\* | fail:== | 6 |
+| min-height-\* | fail:== | 6 |
 | negative-margin-\* | fail:== | 6 |
-| padding-\* | fail:== | 6 |
-| border-color-\* | fail:== | 5 |
-| margin-\* | fail:== | 5 |
-| border-right-\* | fail:== | 4 |
+| padding-left-\* | fail:== | 6 |
+| max-width-\* | fail:== | 5 |
+| box-sizing-\* | fail:== | 4 |
 | margin-\* | xhtml-needs-xml-parser:tree-differs | 4 |
 | margin-shorthand-\* | fail:== | 4 |
+| min-width-\* | fail:== | 4 |
 | padding-shorthand-\* | fail:== | 4 |
-| border-\* | fail:== | 3 |
 | height-applies-\* | fail:== | 3 |
-| height-percentage-\* | fail:== | 3 |
+| border-right-\* | fail:== | 2 |
+| border-width-\* | fail:== | 2 |
+| margin-collapse-\* | fail:== | 2 |
 | padding-\* | xhtml-needs-xml-parser:tree-differs | 2 |
 | padding-applies-\* | xhtml-needs-xml-parser:tree-differs | 2 |
 | rtl-span-\* | fail:== | 2 |
-| width-percentage-\* | fail:== | 2 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:entity | 1 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:tree-differs | 1 |
+| border-color-\* | fail:== | 1 |
 | border-conflict-\* | xhtml-needs-xml-parser:tree-differs | 1 |
 | border-left-\* | fail:== | 1 |
 | groove-default-\* | border-style:groove | 1 |
@@ -152,20 +144,20 @@ WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f
 
 ### results-windows-gl-hardware.tsv
 
-NVIDIA GeForce RTX 5090 Laptop GPU/PCIe/SSE2 | gl | Other | hardware | 1753 rows | 13.17s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
+NVIDIA GeForce RTX 5090 Laptop GPU/PCIe/SSE2 | gl | Other | hardware | 1753 rows | 14.97s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
 
 WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f52c834086eb342427efafa641f2e1b563736b176836e169fe37a
 
-1753 observed files. pass 902, fail 523, unsupported 49, harness 279, error 0.
+1753 observed files. pass 1174, fail 251, unsupported 49, harness 279, error 0.
 
 | Selector | Inventoried | Selected | Observed | Run | Pass | Fail | Unsupported | Harness | Error | Optional | Ahem assumption | Pass without Ahem assumption | html | xht-as-html | xht-as-html+cdata |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | /css/CSS2/box/\* | 32 | 17 | 17 | 16 | 3 | 13 | 0 | 1 | 0 | 0 | 0 | 3 | 8 | 0 | 9 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 534 | 332 | 202 | 25 | 124 | 0 | 0 | 0 | 332 | 3 | 653 | 11 |
-| /css/CSS2/borders/\* | 841 | 506 | 506 | 445 | 300 | 145 | 5 | 56 | 0 | 0 | 0 | 300 | 3 | 481 | 19 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 416 | 261 | 155 | 0 | 98 | 0 | 0 | 0 | 261 | 8 | 493 | 13 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 534 | 442 | 92 | 25 | 124 | 0 | 0 | 0 | 442 | 3 | 653 | 11 |
+| /css/CSS2/borders/\* | 841 | 506 | 506 | 445 | 335 | 110 | 5 | 56 | 0 | 0 | 0 | 335 | 3 | 481 | 19 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 416 | 384 | 32 | 0 | 98 | 0 | 0 | 0 | 384 | 8 | 493 | 13 |
 | /css/css-sizing/box-sizing-\* | 20 | 10 | 10 | 10 | 6 | 4 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 3 | 7 |
-| /css/css-ui/box-sizing-\* | 24 | 23 | 23 | 4 | 0 | 4 | 19 | 0 | 0 | 0 | 0 | 0 | 23 | 0 | 0 |
+| /css/css-ui/box-sizing-\* | 24 | 23 | 23 | 4 | 4 | 0 | 19 | 0 | 0 | 0 | 0 | 4 | 23 | 0 | 0 |
 
 | Selector | xhtml-needs-xml-parser | border-style | drawer | flag | dpi | image-format | harness:script | harness:reftest-wait | harness:wpt-serve | harness:headers | harness:other-origin |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -180,69 +172,61 @@ WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f
 | --- | --- | --- | --- |
 | /css/CSS2/box/\* | fail | fail:== | 13 |
 | /css/CSS2/box/\* | harness | harness:headers | 1 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 202 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 92 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | harness | harness:headers | 124 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | border-style:inset | 1 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | xhtml-needs-xml-parser:tree-differs | 24 |
-| /css/CSS2/borders/\* | fail | fail:== | 145 |
+| /css/CSS2/borders/\* | fail | fail:== | 110 |
 | /css/CSS2/borders/\* | harness | harness:headers | 54 |
 | /css/CSS2/borders/\* | harness | harness:script | 2 |
 | /css/CSS2/borders/\* | unsupported | border-style:groove | 1 |
 | /css/CSS2/borders/\* | unsupported | border-style:ridge | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:entity | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:tree-differs | 2 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 155 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 32 |
 | /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:headers | 96 |
 | /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:script | 2 |
 | /css/css-sizing/box-sizing-\* | fail | fail:== | 4 |
-| /css/css-ui/box-sizing-\* | fail | fail:== | 4 |
 | /css/css-ui/box-sizing-\* | unsupported | image-format | 19 |
 
 | Filename family | Reason | Files |
 | --- | --- | --- |
-| border-\*-applies-to-\* | fail:== | 88 |
-| margin-right-\* | fail:== | 41 |
-| padding-right-\* | fail:== | 41 |
-| max-height-\* | fail:== | 29 |
-| min-height-\* | fail:== | 29 |
-| margin-bottom-\* | fail:== | 26 |
-| max-width-\* | fail:== | 24 |
-| min-width-\* | fail:== | 24 |
+| border-\*-applies-to-\* | fail:== | 72 |
 | box-sizing-\* | image-format | 19 |
-| border-bottom-\* | fail:== | 18 |
-| height-\* | fail:== | 17 |
 | margin-collapse-\* | xhtml-needs-xml-parser:tree-differs | 16 |
-| border-top-\* | fail:== | 14 |
-| width-\* | fail:== | 14 |
-| margin-applies-\* | fail:== | 10 |
-| padding-applies-\* | fail:== | 10 |
-| width-applies-\* | fail:== | 10 |
-| padding-bottom-\* | fail:== | 9 |
-| padding-left-\* | fail:== | 9 |
-| padding-top-\* | fail:== | 9 |
-| box-sizing-\* | fail:== | 8 |
-| margin-collapse-\* | fail:== | 8 |
-| margin-left-\* | fail:== | 8 |
-| margin-top-\* | fail:== | 8 |
+| border-bottom-\* | fail:== | 13 |
+| border-top-\* | fail:== | 13 |
+| margin-bottom-\* | fail:== | 11 |
+| margin-right-\* | fail:== | 10 |
+| padding-right-\* | fail:== | 9 |
+| padding-applies-\* | fail:== | 8 |
+| width-applies-\* | fail:== | 8 |
+| margin-applies-\* | fail:== | 7 |
+| margin-top-\* | fail:== | 7 |
+| padding-bottom-\* | fail:== | 7 |
+| padding-top-\* | fail:== | 7 |
 | border-conflict-\* | fail:== | 6 |
-| border-width-\* | fail:== | 6 |
+| margin-left-\* | fail:== | 6 |
+| max-height-\* | fail:== | 6 |
+| min-height-\* | fail:== | 6 |
 | negative-margin-\* | fail:== | 6 |
-| padding-\* | fail:== | 6 |
-| border-color-\* | fail:== | 5 |
-| margin-\* | fail:== | 5 |
-| border-right-\* | fail:== | 4 |
+| padding-left-\* | fail:== | 6 |
+| max-width-\* | fail:== | 5 |
+| box-sizing-\* | fail:== | 4 |
 | margin-\* | xhtml-needs-xml-parser:tree-differs | 4 |
 | margin-shorthand-\* | fail:== | 4 |
+| min-width-\* | fail:== | 4 |
 | padding-shorthand-\* | fail:== | 4 |
-| border-\* | fail:== | 3 |
 | height-applies-\* | fail:== | 3 |
-| height-percentage-\* | fail:== | 3 |
+| border-right-\* | fail:== | 2 |
+| border-width-\* | fail:== | 2 |
+| margin-collapse-\* | fail:== | 2 |
 | padding-\* | xhtml-needs-xml-parser:tree-differs | 2 |
 | padding-applies-\* | xhtml-needs-xml-parser:tree-differs | 2 |
 | rtl-span-\* | fail:== | 2 |
-| width-percentage-\* | fail:== | 2 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:entity | 1 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:tree-differs | 1 |
+| border-color-\* | fail:== | 1 |
 | border-conflict-\* | xhtml-needs-xml-parser:tree-differs | 1 |
 | border-left-\* | fail:== | 1 |
 | groove-default-\* | border-style:groove | 1 |
@@ -676,4 +660,4 @@ The filenames group outcomes for triage. We inspected three Vulkan test/referenc
 
 10. **`min-width-*` (24 fail).** `006` and `094` reach the requested minimum width. Their two-square images show the same 3 px displacement in the second reference square. Twelve failures using the same reference have exactly the same diff PNG as the twelve max-width cases. The inline alignment fix would target 24 observed comparisons across these two families. `percentage-002` paints a 200×96 red rectangle from a 200% minimum instead of resolving against a zero-width absolutely positioned parent. Likely files and effort are `lhtml-css/src/properties.rs`, `lhtml-layout/src/inline.rs` (M, shared fix), `lhtml-layout/src/flow.rs` (L for the percentage case).
 
-The first focused layout candidate is top alignment for inline replaced elements. Two groups of twelve width tests share the same 576-pixel displacement, and both height families contain related image references. These cases give the change a small, identifiable rerun set. Floats and table layout account for more candidate comparisons and need broader work.
+The first focused layout candidate is top alignment for inline replaced elements. Two groups of twelve width tests share the same 576-pixel displacement, and both height families contain related image references. These cases give the change a small, identifiable rerun set. T34b met the targets for vertical alignment (64/65), relative positioning (30/30), absolute positioning and stacking (77/81), and floats and clearance (64/66), with one additional minimum-height case passing.

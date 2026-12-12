@@ -1455,8 +1455,8 @@ fail	/css/CSS2/normal-flow/max-width-applies-to-001.xht	fail:==/css/CSS2/referen
 fail	/css/CSS2/normal-flow/max-width-applies-to-002.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht
 fail	/css/CSS2/normal-flow/max-width-applies-to-003.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht
 fail	/css/CSS2/normal-flow/max-width-applies-to-004.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht
-fail	/css/CSS2/normal-flow/max-width-applies-to-005.xht	fail:==/css/reference/pass_if_square_96px_black.html
-fail	/css/CSS2/normal-flow/max-width-applies-to-006.xht	fail:==/css/reference/pass_if_square_96px_black.html
+pass	/css/CSS2/normal-flow/max-width-applies-to-005.xht	-
+pass	/css/CSS2/normal-flow/max-width-applies-to-006.xht	-
 pass	/css/CSS2/normal-flow/max-width-applies-to-007.xht	-
 harness	/css/CSS2/normal-flow/max-width-applies-to-008.xht	harness:headers
 pass	/css/CSS2/normal-flow/max-width-applies-to-009.xht	-
@@ -1623,8 +1623,8 @@ pass	/css/CSS2/normal-flow/min-width-applies-to-001.xht	-
 fail	/css/CSS2/normal-flow/min-width-applies-to-002.xht	fail:==/css/CSS2/reference/ref-if-there-is-no-red.xht
 fail	/css/CSS2/normal-flow/min-width-applies-to-003.xht	fail:==/css/CSS2/reference/ref-if-there-is-no-red.xht
 fail	/css/CSS2/normal-flow/min-width-applies-to-004.xht	fail:==/css/CSS2/reference/ref-if-there-is-no-red.xht
-fail	/css/CSS2/normal-flow/min-width-applies-to-005.xht	fail:==/css/reference/pass_if_square_96px_black.html
-fail	/css/CSS2/normal-flow/min-width-applies-to-006.xht	fail:==/css/reference/pass_if_square_96px_black.html
+pass	/css/CSS2/normal-flow/min-width-applies-to-005.xht	-
+pass	/css/CSS2/normal-flow/min-width-applies-to-006.xht	-
 pass	/css/CSS2/normal-flow/min-width-applies-to-007.xht	-
 harness	/css/CSS2/normal-flow/min-width-applies-to-008.xht	harness:headers
 pass	/css/CSS2/normal-flow/min-width-applies-to-009.xht	-
