@@ -73,7 +73,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/webkit01.dat | trees | 52 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit02.dat | trees | 48 | 0 | 1 | 98.0% |
 | local/tree-construction/original.dat | tree-errors | 9 | 0 | 1 | 90.0% |
-| upstream/tree-construction/adoption01.dat | tree-errors | 17 | 1 | 0 | 94.4% |
+| upstream/tree-construction/adoption01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/adoption02.dat | tree-errors | 2 | 1 | 0 | 66.7% |
 | upstream/tree-construction/blocks.dat | tree-errors | 48 | 0 | 0 | 100.0% |
 | upstream/tree-construction/comments01.dat | tree-errors | 16 | 0 | 0 | 100.0% |
@@ -91,7 +91,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/namespace-sensitivity.dat | tree-errors | 0 | 1 | 0 | 0.0% |
 | upstream/tree-construction/noscript01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
-| upstream/tree-construction/pending-spec-changes.dat | tree-errors | 2 | 1 | 0 | 66.7% |
+| upstream/tree-construction/pending-spec-changes.dat | tree-errors | 3 | 0 | 0 | 100.0% |
 | upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 33 | 0 | 0 | 100.0% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
@@ -104,7 +104,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tables01.dat | tree-errors | 16 | 3 | 0 | 84.2% |
 | upstream/tree-construction/template.dat | tree-errors | 109 | 3 | 0 | 97.3% |
 | upstream/tree-construction/tests1.dat | tree-errors | 108 | 4 | 0 | 96.4% |
-| upstream/tree-construction/tests10.dat | tree-errors | 47 | 7 | 0 | 87.0% |
+| upstream/tree-construction/tests10.dat | tree-errors | 52 | 2 | 0 | 96.3% |
 | upstream/tree-construction/tests11.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests12.dat | tree-errors | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | tree-errors | 7 | 0 | 0 | 100.0% |
@@ -112,10 +112,10 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests16.dat | tree-errors | 191 | 0 | 6 | 97.0% |
 | upstream/tree-construction/tests17.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests18.dat | tree-errors | 27 | 9 | 0 | 75.0% |
-| upstream/tree-construction/tests19.dat | tree-errors | 96 | 7 | 0 | 93.2% |
+| upstream/tree-construction/tests19.dat | tree-errors | 97 | 6 | 0 | 94.2% |
 | upstream/tree-construction/tests2.dat | tree-errors | 61 | 2 | 0 | 96.8% |
-| upstream/tree-construction/tests20.dat | tree-errors | 63 | 1 | 0 | 98.4% |
-| upstream/tree-construction/tests21.dat | tree-errors | 22 | 1 | 0 | 95.7% |
+| upstream/tree-construction/tests20.dat | tree-errors | 64 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests21.dat | tree-errors | 23 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests22.dat | tree-errors | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests23.dat | tree-errors | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests24.dat | tree-errors | 8 | 0 | 0 | 100.0% |
@@ -127,11 +127,11 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests6.dat | tree-errors | 48 | 4 | 0 | 92.3% |
 | upstream/tree-construction/tests7.dat | tree-errors | 31 | 3 | 0 | 91.2% |
 | upstream/tree-construction/tests8.dat | tree-errors | 10 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests9.dat | tree-errors | 20 | 7 | 0 | 74.1% |
+| upstream/tree-construction/tests9.dat | tree-errors | 21 | 6 | 0 | 77.8% |
 | upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 81 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tricky01.dat | tree-errors | 8 | 1 | 0 | 88.9% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit01.dat | tree-errors | 49 | 3 | 0 | 94.2% |
+| upstream/tree-construction/webkit01.dat | tree-errors | 50 | 2 | 0 | 96.2% |
 | upstream/tree-construction/webkit02.dat | tree-errors | 43 | 5 | 1 | 87.8% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |

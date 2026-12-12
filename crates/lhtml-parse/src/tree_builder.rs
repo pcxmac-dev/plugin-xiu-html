@@ -1723,14 +1723,16 @@ impl TreeBuilder {
             Token::EndTag(tag) => {
                 let foreign = self.open.last_foreign(&tag.name);
                 let html = self.open.last_boundary(Boundary::Html);
+                let current = self.current().and_then(|node| self.doc.element(node));
+                if current.is_some_and(|element| !element.name.local.eq_ignore_ascii_case(&tag.name)) {
+                    self.error("foreign end tag does not match the current node");
+                }
                 if foreign > html {
-                    let pos = foreign.unwrap();
-                    if pos + 1 != self.open.len() {
-                        self.error("foreign end tag closes elements left open");
-                    }
-                    self.open.truncate(pos, &self.doc);
-                } else if html.is_some() {
-                    return self.in_body_end(tag, &mut None);
+                    self.open.truncate(foreign.unwrap(), &self.doc);
+                } else if html.is_some_and(|pos| pos != 0 || self.context.is_none()) {
+                    // A real HTML ancestor hands the token to the current mode. The
+                    // synthetic fragment root merely terminates the walk.
+                    return Step::ReprocessHtml(Token::EndTag(tag));
                 }
             }
             Token::Eof => return self.by_mode(token, &mut None),
@@ -1763,6 +1765,24 @@ mod tests {
             let result = parse_str(&format!("<!doctype html>{input}"), url.clone(), &Default::default());
             assert_eq!(result.errors.len(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn foreign_end_tag_falls_back_to_the_current_insertion_mode() {
+        for (input, expected) in [
+            ("<!doctype html><math></html>", 3),
+            ("<!doctype html><table><caption><svg></table>", 2),
+        ] {
+            let parsed = parse_str(input, Url::parse("about:blank").unwrap(), &Default::default());
+            assert_eq!(parsed.errors.len(), expected, "{input}");
+        }
+        let fragment = crate::parse_fragment(
+            lhtml_dom::QualName::new(lhtml_dom::Namespace::Svg, "path"),
+            "<g></path>X",
+            Url::parse("about:blank").unwrap(),
+            &Default::default(),
+        );
+        assert_eq!(fragment.errors.len(), 2);
     }
 
     #[test]
