@@ -166,6 +166,7 @@ fn is_non_whitespace_control(c: u32) -> bool {
 pub struct Tokenizer {
     input: Vec<char>,
     pos: usize,
+    reported_input_error_at: Option<usize>,
     line: u32,
     column: u32,
     state: TokenizerState,
@@ -181,6 +182,7 @@ impl Tokenizer {
         Tokenizer {
             input: input.chars().collect(),
             pos: 0,
+            reported_input_error_at: None,
             line: 1,
             column: 1,
             state: TokenizerState::Data,
@@ -254,14 +256,26 @@ impl Tokenizer {
         self.input.get(self.pos + offset).copied()
     }
 
-    fn bump(&mut self) -> Option<char> {
+    /// Report preprocessing errors when the state first reads a character, including a
+    /// character that will be reconsumed. Lookahead alone does not consume input.
+    fn read_input(&mut self) -> Option<char> {
         let c = self.peek(0)?;
-        // The input stream reports these once, irrespective of the tokenization state.
-        if is_non_whitespace_control(c as u32) {
-            self.error(ParseErrorCode::ControlCharacterInInputStream);
+        let code = if is_non_whitespace_control(c as u32) {
+            ParseErrorCode::ControlCharacterInInputStream
         } else if c as u32 >= 0xfdd0 && is_noncharacter(c as u32) {
-            self.error(ParseErrorCode::NoncharacterInInputStream);
+            ParseErrorCode::NoncharacterInInputStream
+        } else {
+            return Some(c);
+        };
+        if self.reported_input_error_at != Some(self.pos) {
+            self.error(code);
+            self.reported_input_error_at = Some(self.pos);
         }
+        Some(c)
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.read_input()?;
         self.pos += 1;
         if c == '\n' {
             self.line += 1;
@@ -308,6 +322,12 @@ impl Tokenizer {
     fn error(&mut self, code: ParseErrorCode) {
         let position = self.position();
         self.errors.record(position, || code);
+    }
+
+    /// The state diagnoses this character before reconsuming it in another state.
+    fn error_on_current_input(&mut self, code: ParseErrorCode) {
+        self.read_input();
+        self.error(code);
     }
 
     // ---- the states ----
@@ -501,7 +521,7 @@ impl Tokenizer {
                         Markup::Text("</")
                     }
                     Some(_) => {
-                        self.error(ParseErrorCode::InvalidFirstCharacterOfTagName);
+                        self.error_on_current_input(ParseErrorCode::InvalidFirstCharacterOfTagName);
                         Markup::Token(self.bogus_comment(""))
                     }
                 }
@@ -522,7 +542,7 @@ impl Tokenizer {
             }
             Some(_) => {
                 self.bump();
-                self.error(ParseErrorCode::InvalidFirstCharacterOfTagName);
+                self.error_on_current_input(ParseErrorCode::InvalidFirstCharacterOfTagName);
                 Markup::Text("<")
             }
         }
@@ -553,7 +573,7 @@ impl Tokenizer {
                         break;
                     }
                     if self.peek(0).is_some() {
-                        self.error(ParseErrorCode::UnexpectedSolidusInTag);
+                        self.error_on_current_input(ParseErrorCode::UnexpectedSolidusInTag);
                     }
                 }
                 Some(_) => self.attribute(&mut tag.attrs),
@@ -610,7 +630,7 @@ impl Tokenizer {
                             None => break,
                             Some(c) if c == q => {
                                 if self.peek(0).is_some_and(|c| !is_space(c) && !matches!(c, '/' | '>')) {
-                                    self.error(ParseErrorCode::MissingWhitespaceBetweenAttributes);
+                                    self.error_on_current_input(ParseErrorCode::MissingWhitespaceBetweenAttributes);
                                 }
                                 break;
                             }
@@ -663,7 +683,7 @@ impl Tokenizer {
             self.bump();
             return Some(self.bogus_comment("[CDATA["));
         }
-        self.error(ParseErrorCode::IncorrectlyOpenedComment);
+        self.error_on_current_input(ParseErrorCode::IncorrectlyOpenedComment);
         Some(self.bogus_comment(""))
     }
 
@@ -706,7 +726,7 @@ impl Tokenizer {
                     self.bump_n(4);
                     text.push_str("<!");
                     if self.peek(0).is_some_and(|c| c != '>') {
-                        self.error(ParseErrorCode::NestedComment);
+                        self.error_on_current_input(ParseErrorCode::NestedComment);
                     }
                     state = CommentEnd;
                     continue;
@@ -760,7 +780,7 @@ impl Tokenizer {
     fn doctype(&mut self) -> Token {
         let mut d = DoctypeToken::default();
         if self.peek(0).is_some_and(|c| !is_space(c) && c != '>') {
-            self.error(ParseErrorCode::MissingWhitespaceBeforeDoctypeName);
+            self.error_on_current_input(ParseErrorCode::MissingWhitespaceBeforeDoctypeName);
         }
         self.skip_spaces();
         if self.peek(0) == Some('>') {
@@ -791,7 +811,7 @@ impl Tokenizer {
         }
         let public = self.lookahead_ignore_case("public");
         if !public && !self.lookahead_ignore_case("system") {
-            self.error(ParseErrorCode::InvalidCharacterSequenceAfterDoctypeName);
+            self.error_on_current_input(ParseErrorCode::InvalidCharacterSequenceAfterDoctypeName);
             d.force_quirks = true;
             self.bogus_doctype();
             return Token::Doctype(d);
@@ -824,7 +844,7 @@ impl Tokenizer {
         self.skip_spaces();
         if !self.doctype_end(&mut d) {
             // A bogus tail *after* a complete system identifier preserves the quirks flag.
-            self.error(ParseErrorCode::UnexpectedCharacterAfterDoctypeSystemIdentifier);
+            self.error_on_current_input(ParseErrorCode::UnexpectedCharacterAfterDoctypeSystemIdentifier);
             self.bogus_doctype();
         }
         Token::Doctype(d)
@@ -861,7 +881,7 @@ impl Tokenizer {
                     self.bump();
                 }
                 Some(_) => {
-                    self.error(if public {
+                    self.error_on_current_input(if public {
                         ParseErrorCode::MissingQuoteBeforeDoctypePublicIdentifier
                     } else {
                         ParseErrorCode::MissingQuoteBeforeDoctypeSystemIdentifier
@@ -929,7 +949,7 @@ impl Tokenizer {
                     digits += 1;
                 }
                 if digits == 0 {
-                    self.error(ParseErrorCode::AbsenceOfDigitsInNumericCharacterReference);
+                    self.error_on_current_input(ParseErrorCode::AbsenceOfDigitsInNumericCharacterReference);
                     out.push_str("&#");
                     if let Some(x) = prefix {
                         out.push(x);
@@ -939,7 +959,7 @@ impl Tokenizer {
                 if self.peek(0) == Some(';') {
                     self.bump();
                 } else {
-                    self.error(ParseErrorCode::MissingSemicolonAfterCharacterReference);
+                    self.error_on_current_input(ParseErrorCode::MissingSemicolonAfterCharacterReference);
                 }
                 match number {
                     0 => self.error(ParseErrorCode::NullCharacterReference),
@@ -1137,6 +1157,64 @@ mod tests {
             ]
         );
         assert_eq!(errors[0].position.column, 7);
+    }
+
+    #[test]
+    fn preprocessing_precedes_state_errors_on_the_same_character() {
+        use ParseErrorCode::*;
+        for (input, stream, state) in [
+            ("<\u{1}>", ControlCharacterInInputStream, InvalidFirstCharacterOfTagName),
+            (
+                "</\u{7f}>",
+                ControlCharacterInInputStream,
+                InvalidFirstCharacterOfTagName,
+            ),
+            (
+                "<!DOCTYPE x PUBLIC \u{1fffe}>",
+                NoncharacterInInputStream,
+                MissingQuoteBeforeDoctypePublicIdentifier,
+            ),
+            (
+                "<p x=''\u{b}>",
+                ControlCharacterInInputStream,
+                MissingWhitespaceBetweenAttributes,
+            ),
+            (
+                "&#\u{1}",
+                ControlCharacterInInputStream,
+                AbsenceOfDigitsInNumericCharacterReference,
+            ),
+        ] {
+            let mut t = Tokenizer::new(input);
+            while t.next_token() != Token::Eof {}
+            let errors = t.take_errors();
+            assert_eq!(errors.len(), 2, "{input:?}");
+            assert_eq!((&errors[0].code, &errors[1].code), (&stream, &state));
+            assert_eq!(errors[0].position, errors[1].position);
+        }
+    }
+
+    #[test]
+    fn lookahead_preserves_the_order_of_tag_and_reference_errors() {
+        use ParseErrorCode::*;
+        let mut t = Tokenizer::new("</x a a/>\u{b}&amp\u{7f}&#0;\u{1}");
+        assert!(matches!(t.next_token(), Token::EndTag(_)));
+        assert_eq!(
+            t.take_errors().into_iter().map(|e| e.code).collect::<Vec<_>>(),
+            [DuplicateAttribute, EndTagWithAttributes, EndTagWithTrailingSolidus]
+        );
+
+        assert_eq!(t.next_token(), Token::Characters("\u{b}&\u{7f}\u{fffd}\u{1}".into()));
+        assert_eq!(
+            t.take_errors().into_iter().map(|e| e.code).collect::<Vec<_>>(),
+            [
+                ControlCharacterInInputStream,
+                MissingSemicolonAfterCharacterReference,
+                ControlCharacterInInputStream,
+                NullCharacterReference,
+                ControlCharacterInInputStream,
+            ]
+        );
     }
 
     #[test]
