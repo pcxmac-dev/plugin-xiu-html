@@ -20,7 +20,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/domjs-unsafe.dat | trees | 49 | 0 | 0 | 100.0% |
 | upstream/tree-construction/entities01.dat | trees | 74 | 1 | 0 | 98.7% |
 | upstream/tree-construction/entities02.dat | trees | 24 | 2 | 0 | 92.3% |
-| upstream/tree-construction/foreign-fragment.dat | trees | 64 | 2 | 0 | 97.0% |
+| upstream/tree-construction/foreign-fragment.dat | trees | 66 | 0 | 0 | 100.0% |
 | upstream/tree-construction/html5test-com.dat | trees | 20 | 4 | 0 | 83.3% |
 | upstream/tree-construction/inbody01.dat | trees | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/isindex.dat | trees | 4 | 0 | 0 | 100.0% |
@@ -59,7 +59,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests23.dat | trees | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests24.dat | trees | 0 | 8 | 0 | 0.0% |
 | upstream/tree-construction/tests25.dat | trees | 26 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests26.dat | trees | 16 | 4 | 0 | 80.0% |
+| upstream/tree-construction/tests26.dat | trees | 20 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests3.dat | trees | 24 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests4.dat | trees | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests5.dat | trees | 16 | 0 | 1 | 94.1% |

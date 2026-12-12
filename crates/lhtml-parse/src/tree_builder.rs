@@ -1560,8 +1560,11 @@ impl TreeBuilder {
             }
             Token::Comment(text) => self.insert_comment(text, None),
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
-            Token::StartTag(tag) if breaks_out_of_foreign_content(&tag) => {
-                self.error("HTML start tag in foreign content");
+            ref tag
+                if matches!(tag, Token::StartTag(tag) if breaks_out_of_foreign_content(tag))
+                    || matches!(tag, Token::EndTag(tag) if matches!(tag.name.as_str(), "p" | "br")) =>
+            {
+                self.error("HTML tag in foreign content");
                 while let Some(element) = self.current().and_then(|c| self.doc.element(c)) {
                     let integration = matches!(
                         (element.name.ns, element.name.local.as_str()),
@@ -1573,7 +1576,7 @@ impl TreeBuilder {
                     }
                     self.open.pop(&self.doc);
                 }
-                return Step::ReprocessHtml(Token::StartTag(tag));
+                return Step::ReprocessHtml(token);
             }
             Token::StartTag(tag) => {
                 let ns = self
@@ -1677,6 +1680,14 @@ mod tests {
         assert_eq!(
             dump("<svg viewbox='0'><g xml:lang=en xlink:title=x /></svg>"),
             "| <html>\n|   <head>\n|   <body>\n|     <svg svg>\n|       viewBox=\"0\"\n|       <svg g>\n|         xlink title=\"x\"\n|         xml lang=\"en\"\n"
+        );
+    }
+
+    #[test]
+    fn paragraph_and_break_end_tags_leave_foreign_content() {
+        assert_eq!(
+            dump("<svg><g></br><math></p>after"),
+            "| <html>\n|   <head>\n|   <body>\n|     <svg svg>\n|       <svg g>\n|     <br>\n|     <math math>\n|     <p>\n|     \"after\"\n"
         );
     }
 
