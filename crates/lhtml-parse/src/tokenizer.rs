@@ -938,6 +938,10 @@ impl Tokenizer {
                     0 => self.error(ParseErrorCode::NullCharacterReference),
                     0x11_0000.. => self.error(ParseErrorCode::CharacterReferenceOutsideUnicodeRange),
                     0xd800..=0xdfff => self.error(ParseErrorCode::SurrogateCharacterReference),
+                    n if is_noncharacter(n) => self.error(ParseErrorCode::NoncharacterCharacterReference),
+                    n if n == 0x0d || is_non_whitespace_control(n) => {
+                        self.error(ParseErrorCode::ControlCharacterReference)
+                    }
                     _ => {}
                 }
                 out.push(numeric_value(number));
@@ -1121,6 +1125,20 @@ mod tests {
         assert_eq!(
             tokens("<a href=\"?a=1&copy=2\">"),
             vec![start("a", &[("href", "?a=1&copy=2")])]
+        );
+    }
+
+    #[test]
+    fn numeric_reference_diagnostics_precede_legacy_remapping() {
+        let mut t = Tokenizer::new("&#x80;&#13;&#x10ffff;&#9;");
+        assert_eq!(t.next_token(), Token::Characters("\u{20ac}\r\u{10ffff}\t".into()));
+        assert_eq!(
+            t.take_errors().iter().map(|e| &e.code).collect::<Vec<_>>(),
+            [
+                &ParseErrorCode::ControlCharacterReference,
+                &ParseErrorCode::ControlCharacterReference,
+                &ParseErrorCode::NoncharacterCharacterReference
+            ]
         );
     }
 

@@ -79,7 +79,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/comments01.dat | tree-errors | 16 | 0 | 0 | 100.0% |
 | upstream/tree-construction/doctype01.dat | tree-errors | 3 | 34 | 0 | 8.1% |
 | upstream/tree-construction/domjs-unsafe.dat | tree-errors | 48 | 1 | 0 | 98.0% |
-| upstream/tree-construction/entities01.dat | tree-errors | 41 | 34 | 0 | 54.7% |
+| upstream/tree-construction/entities01.dat | tree-errors | 75 | 0 | 0 | 100.0% |
 | upstream/tree-construction/entities02.dat | tree-errors | 26 | 0 | 0 | 100.0% |
 | upstream/tree-construction/foreign-fragment.dat | tree-errors | 61 | 5 | 0 | 92.4% |
 | upstream/tree-construction/html5test-com.dat | tree-errors | 24 | 0 | 0 | 100.0% |
@@ -92,7 +92,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/noscript01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
 | upstream/tree-construction/pending-spec-changes.dat | tree-errors | 1 | 2 | 0 | 33.3% |
-| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 21 | 12 | 0 | 63.6% |
+| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 22 | 11 | 0 | 66.7% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 0 | 4 | 0 | 0.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
@@ -151,15 +151,15 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | local/tokenizer/local.test | tokenizer-errors | 9 | 1 | 0 | 90.0% |
 | upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 22 | 2 | 0 | 91.7% |
 | upstream/tokenizer/domjs.test | tokenizer-errors | 58 | 1 | 0 | 98.3% |
-| upstream/tokenizer/entities.test | tokenizer-errors | 16 | 64 | 0 | 20.0% |
+| upstream/tokenizer/entities.test | tokenizer-errors | 80 | 0 | 0 | 100.0% |
 | upstream/tokenizer/escapeFlag.test | tokenizer-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tokenizer/namedEntities.test | tokenizer-errors | 4210 | 0 | 0 | 100.0% |
-| upstream/tokenizer/numericEntities.test | tokenizer-errors | 242 | 94 | 0 | 72.0% |
+| upstream/tokenizer/numericEntities.test | tokenizer-errors | 336 | 0 | 0 | 100.0% |
 | upstream/tokenizer/pendingSpecChanges.test | tokenizer-errors | 1 | 0 | 0 | 100.0% |
 | upstream/tokenizer/test1.test | tokenizer-errors | 68 | 1 | 0 | 98.6% |
 | upstream/tokenizer/test2.test | tokenizer-errors | 45 | 0 | 0 | 100.0% |
 | upstream/tokenizer/test3.test | tokenizer-errors | 1743 | 43 | 0 | 97.6% |
-| upstream/tokenizer/test4.test | tokenizer-errors | 78 | 7 | 0 | 91.8% |
+| upstream/tokenizer/test4.test | tokenizer-errors | 79 | 6 | 0 | 92.9% |
 | upstream/tokenizer/unicodeChars.test | tokenizer-errors | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokenizer-errors | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokenizer-errors | 0 | 0 | 4 | 0.0% |
