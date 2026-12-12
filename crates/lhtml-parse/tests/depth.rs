@@ -26,7 +26,7 @@ fn max_depth_including_templates(doc: &Document) -> usize {
 
 #[test]
 fn formatting_end_tag_closes_the_inner_b() {
-    for (spans, tail) in [(500, "<b><i></i></b>after"), (509, "<b></b><i></i>after")] {
+    for (spans, tail) in [(500, "<b><i></i></b><i>after</i>"), (509, "<b></b><i></i><i></i>after")] {
         let start = format!("<b>{}", "<span>".repeat(spans));
         assert_eq!(
             body_html(&format!("{start}<b><i></b>after")),
@@ -81,10 +81,20 @@ fn end_tag_closes_the_flattened_paragraph() {
 #[test]
 fn repeated_span_i_end_tags_do_not_close_ancestors() {
     let repeats = 8;
-    for (spans, pair) in [(500, "<span><i></i></span>"), (510, "<span></span><i></i>")] {
+    for (spans, formatted) in [
+        (
+            500,
+            format!(
+                "{}after{}",
+                "<span><i></i></span><i>".repeat(repeats),
+                "</i>".repeat(repeats)
+            ),
+        ),
+        (510, format!("{}after", "<span></span><i></i><i></i>".repeat(repeats))),
+    ] {
         let start = "<span>".repeat(spans);
         let input = format!("{start}{}after", "<span><i></span>".repeat(repeats));
-        let expected = format!("{start}{}after{}", pair.repeat(repeats), "</span>".repeat(spans));
+        let expected = format!("{start}{formatted}{}", "</span>".repeat(spans));
         assert_eq!(body_html(&input), expected);
     }
 }

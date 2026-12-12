@@ -116,6 +116,23 @@ impl OpenElements {
         }
     }
 
+    pub(super) fn position_of_html(&self, id: NodeId, name: &str) -> Option<usize> {
+        self.html
+            .get(name)?
+            .iter()
+            .rev()
+            .copied()
+            .find(|&pos| self.nodes[pos] == id)
+    }
+
+    pub(super) fn remove_at(&mut self, pos: usize, doc: &Document) {
+        let tail = self.nodes[pos + 1..].to_vec();
+        self.truncate(pos, doc);
+        for id in tail {
+            self.push(id, doc);
+        }
+    }
+
     pub(super) fn last_html(&self, name: &str) -> Option<usize> {
         self.html.get(name)?.last().copied()
     }

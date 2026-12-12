@@ -39,6 +39,9 @@ impl TreeBuilder {
     /// The context supplies the mode but can never itself be popped.
     fn insert_table_child(&mut self, tag: Tag, parents: &[&str], mode: InsertionMode) {
         self.pop_to(parents);
+        if matches!(mode, InCell | InCaption) {
+            self.formatting.push(None);
+        }
         self.insert_html(tag);
         self.mode = mode;
     }
@@ -49,6 +52,9 @@ impl TreeBuilder {
             return false;
         }
         self.pop_until(names);
+        if matches!(self.mode, InCell | InCaption) {
+            self.clear_formatting();
+        }
         self.mode = next;
         true
     }

@@ -4,7 +4,7 @@ fail	local/tree-construction/original.dat#10
 pass	local/tree-construction/original.dat#2
 pass	local/tree-construction/original.dat#3
 skip	local/tree-construction/original.dat#4
-fail	local/tree-construction/original.dat#5
+pass	local/tree-construction/original.dat#5
 pass	local/tree-construction/original.dat#6
 pass	local/tree-construction/original.dat#7
 fail	local/tree-construction/original.dat#8
@@ -21,8 +21,8 @@ fail	upstream/tree-construction/adoption01.dat#17
 fail	upstream/tree-construction/adoption01.dat#18
 pass	upstream/tree-construction/adoption01.dat#2
 pass	upstream/tree-construction/adoption01.dat#3
-fail	upstream/tree-construction/adoption01.dat#4
-fail	upstream/tree-construction/adoption01.dat#5
+pass	upstream/tree-construction/adoption01.dat#4
+pass	upstream/tree-construction/adoption01.dat#5
 fail	upstream/tree-construction/adoption01.dat#6
 fail	upstream/tree-construction/adoption01.dat#7
 fail	upstream/tree-construction/adoption01.dat#8
@@ -691,7 +691,7 @@ pass	upstream/tree-construction/tests1.dat#2
 fail	upstream/tree-construction/tests1.dat#20
 fail	upstream/tree-construction/tests1.dat#21
 fail	upstream/tree-construction/tests1.dat#22
-fail	upstream/tree-construction/tests1.dat#23
+pass	upstream/tree-construction/tests1.dat#23
 fail	upstream/tree-construction/tests1.dat#24
 fail	upstream/tree-construction/tests1.dat#25
 fail	upstream/tree-construction/tests1.dat#26
@@ -724,9 +724,9 @@ pass	upstream/tree-construction/tests1.dat#5
 pass	upstream/tree-construction/tests1.dat#50
 pass	upstream/tree-construction/tests1.dat#51
 pass	upstream/tree-construction/tests1.dat#52
-fail	upstream/tree-construction/tests1.dat#53
+pass	upstream/tree-construction/tests1.dat#53
 fail	upstream/tree-construction/tests1.dat#54
-fail	upstream/tree-construction/tests1.dat#55
+pass	upstream/tree-construction/tests1.dat#55
 pass	upstream/tree-construction/tests1.dat#56
 fail	upstream/tree-construction/tests1.dat#57
 fail	upstream/tree-construction/tests1.dat#58
@@ -771,8 +771,8 @@ pass	upstream/tree-construction/tests1.dat#92
 pass	upstream/tree-construction/tests1.dat#93
 fail	upstream/tree-construction/tests1.dat#94
 fail	upstream/tree-construction/tests1.dat#95
-fail	upstream/tree-construction/tests1.dat#96
-fail	upstream/tree-construction/tests1.dat#97
+pass	upstream/tree-construction/tests1.dat#96
+pass	upstream/tree-construction/tests1.dat#97
 fail	upstream/tree-construction/tests1.dat#98
 pass	upstream/tree-construction/tests1.dat#99
 pass	upstream/tree-construction/tests10.dat#1
@@ -1195,7 +1195,7 @@ pass	upstream/tree-construction/tests19.dat#79
 fail	upstream/tree-construction/tests19.dat#8
 fail	upstream/tree-construction/tests19.dat#80
 fail	upstream/tree-construction/tests19.dat#81
-fail	upstream/tree-construction/tests19.dat#82
+pass	upstream/tree-construction/tests19.dat#82
 fail	upstream/tree-construction/tests19.dat#83
 fail	upstream/tree-construction/tests19.dat#84
 pass	upstream/tree-construction/tests19.dat#85
@@ -1215,7 +1215,7 @@ pass	upstream/tree-construction/tests19.dat#97
 pass	upstream/tree-construction/tests19.dat#98
 pass	upstream/tree-construction/tests19.dat#99
 pass	upstream/tree-construction/tests2.dat#1
-fail	upstream/tree-construction/tests2.dat#10
+pass	upstream/tree-construction/tests2.dat#10
 fail	upstream/tree-construction/tests2.dat#11
 pass	upstream/tree-construction/tests2.dat#12
 fail	upstream/tree-construction/tests2.dat#13
@@ -1408,7 +1408,7 @@ pass	upstream/tree-construction/tests25.dat#6
 pass	upstream/tree-construction/tests25.dat#7
 fail	upstream/tree-construction/tests25.dat#8
 pass	upstream/tree-construction/tests25.dat#9
-fail	upstream/tree-construction/tests26.dat#1
+pass	upstream/tree-construction/tests26.dat#1
 fail	upstream/tree-construction/tests26.dat#10
 fail	upstream/tree-construction/tests26.dat#11
 fail	upstream/tree-construction/tests26.dat#12
@@ -1427,7 +1427,7 @@ fail	upstream/tree-construction/tests26.dat#5
 fail	upstream/tree-construction/tests26.dat#6
 fail	upstream/tree-construction/tests26.dat#7
 fail	upstream/tree-construction/tests26.dat#8
-fail	upstream/tree-construction/tests26.dat#9
+pass	upstream/tree-construction/tests26.dat#9
 pass	upstream/tree-construction/tests3.dat#1
 pass	upstream/tree-construction/tests3.dat#10
 fail	upstream/tree-construction/tests3.dat#11
@@ -1684,7 +1684,7 @@ pass	upstream/tree-construction/tests_innerHTML_1.dat#81
 pass	upstream/tree-construction/tests_innerHTML_1.dat#9
 pass	upstream/tree-construction/tricky01.dat#1
 pass	upstream/tree-construction/tricky01.dat#2
-fail	upstream/tree-construction/tricky01.dat#3
+pass	upstream/tree-construction/tricky01.dat#3
 fail	upstream/tree-construction/tricky01.dat#4
 fail	upstream/tree-construction/tricky01.dat#5
 fail	upstream/tree-construction/tricky01.dat#6

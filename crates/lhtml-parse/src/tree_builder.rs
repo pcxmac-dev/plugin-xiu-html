@@ -19,6 +19,7 @@
 //! parenting, document-mode table and template modes, the frameset modes, and the remaining
 //! foreign content rules. They come with the full algorithm (T32).
 
+mod formatting;
 mod fragment;
 mod open_elements;
 pub use lhtml_dom::TreeBuilderOptions;
@@ -345,6 +346,7 @@ pub struct TreeBuilder {
     mode: InsertionMode,
     original_mode: InsertionMode,
     open: OpenElements,
+    formatting: Vec<Option<NodeId>>,
     head: Option<NodeId>,
     form_open: bool,
     /// Each template's active insertion mode and the mode to resume when it closes.
@@ -400,6 +402,7 @@ impl TreeBuilder {
             mode: InsertionMode::Initial,
             original_mode: InsertionMode::Initial,
             open: OpenElements::default(),
+            formatting: Vec::new(),
             head: None,
             form_open: false,
             template_modes: Vec::new(),
@@ -621,8 +624,14 @@ impl TreeBuilder {
     }
 
     /// HTML 13.2.6.1: prefer the innermost template over the last table.
-    fn insertion_location(&self) -> (NodeId, Option<NodeId>) {
-        if self.foster && self.current_is(&["table", "tbody", "tfoot", "thead", "tr"]) {
+    fn insertion_location(&self, target: Option<NodeId>) -> (NodeId, Option<NodeId>) {
+        let node = target.or_else(|| self.current());
+        if self.foster
+            && node.and_then(|n| self.doc.element(n)).is_some_and(|e| {
+                e.name.ns == Namespace::Html
+                    && matches!(e.name.local.as_str(), "table" | "tbody" | "tfoot" | "thead" | "tr")
+            })
+        {
             let table = self.open.last_html("table");
             if let Some(template) = self.open.last_html("template")
                 && Some(template) > table
@@ -645,7 +654,10 @@ impl TreeBuilder {
             }
             return (self.open[0], None);
         }
-        (self.insertion_parent(), None)
+        let parent = target
+            .map(|n| self.doc.element(n).unwrap().template_contents.unwrap_or(n))
+            .unwrap_or_else(|| self.insertion_parent());
+        (parent, None)
     }
 
     pub fn limit_reached(&self) -> Option<crate::TreeLimit> {
@@ -676,7 +688,7 @@ impl TreeBuilder {
         if !self.fits(element_slots(&name), 0) {
             return None;
         }
-        let (parent, before) = self.insertion_location();
+        let (parent, before) = self.insertion_location(None);
         let id = self.doc.create_element(name, attrs);
         self.doc.insert_before(parent, id, before);
         self.open.push(id, &self.doc);
@@ -702,7 +714,7 @@ impl TreeBuilder {
         if text.is_empty() {
             return;
         }
-        let (parent, before) = self.insertion_location();
+        let (parent, before) = self.insertion_location(None);
         if parent == NodeId::DOCUMENT {
             return;
         }
@@ -796,6 +808,9 @@ impl TreeBuilder {
     fn close_p(&mut self) {
         if self.in_scope(&["p"], Boundary::Button) {
             self.generate_implied_end_tags(Some("p"));
+            if !self.current_is(&["p"]) {
+                self.error("paragraph end closes elements left open");
+            }
             self.pop_until(&["p"]);
         }
     }
@@ -962,6 +977,7 @@ impl TreeBuilder {
                 "template" => {
                     self.insert_html(tag);
                     self.frameset_ok = false;
+                    self.formatting.push(None);
                     self.template_modes.push(TemplateMode::new(self.mode));
                     self.mode = InsertionMode::InTemplate;
                 }
@@ -977,6 +993,7 @@ impl TreeBuilder {
                     if self.template_on_stack() {
                         self.generate_implied_end_tags(None);
                         self.pop_until(&["template"]);
+                        self.clear_formatting();
                         self.mode = self.template_modes.pop().map_or(InsertionMode::InBody, |t| t.resume);
                     } else {
                         self.error("template end tag without a template");
@@ -1163,7 +1180,10 @@ impl TreeBuilder {
                 if !text.chars().all(is_space) {
                     self.frameset_ok = false;
                 }
-                self.insert_text(&text);
+                if !text.is_empty() {
+                    self.reconstruct_formatting();
+                    self.insert_text(&text);
+                }
             }
             Token::Comment(text) => self.insert_comment(text, None),
             Token::Doctype(_) => self.error("unexpected DOCTYPE"),
@@ -1249,21 +1269,15 @@ impl TreeBuilder {
                     self.generate_implied_end_tags(None);
                     self.pop_until(&["button"]);
                 }
+                self.reconstruct_formatting();
                 self.insert_html(tag);
                 self.frameset_ok = false;
             }
-            "a" => {
-                if self.in_scope(&["a"], Boundary::Default) {
-                    self.error("nested a");
-                    self.any_other_end_tag("a");
-                }
-                self.insert_html(tag);
-            }
-            n if FORMATTING.contains(&n) => {
-                self.insert_html(tag);
-            }
+            n if FORMATTING.contains(&n) => self.start_formatting(tag),
             "applet" | "marquee" | "object" => {
+                self.reconstruct_formatting();
                 self.insert_html(tag);
+                self.formatting.push(None);
                 self.frameset_ok = false;
             }
             "table" => {
@@ -1275,10 +1289,12 @@ impl TreeBuilder {
                 self.frameset_ok = false;
             }
             "area" | "br" | "embed" | "img" | "keygen" | "wbr" => {
+                self.reconstruct_formatting();
                 self.insert_void(tag);
                 self.frameset_ok = false;
             }
             "input" => {
+                self.reconstruct_formatting();
                 if !tag.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")) {
                     self.frameset_ok = false;
                 }
@@ -1303,6 +1319,7 @@ impl TreeBuilder {
             }
             "xmp" => {
                 self.close_p();
+                self.reconstruct_formatting();
                 self.frameset_ok = false;
                 self.raw_text_element(tag, TokenizerState::RawText, switch);
             }
@@ -1312,6 +1329,7 @@ impl TreeBuilder {
             }
             "noembed" => self.raw_text_element(tag, TokenizerState::RawText, switch),
             "select" => {
+                self.reconstruct_formatting();
                 self.insert_html(tag);
                 self.frameset_ok = false;
             }
@@ -1319,6 +1337,7 @@ impl TreeBuilder {
                 if self.current_is(&["option"]) {
                     self.open.pop(&self.doc);
                 }
+                self.reconstruct_formatting();
                 self.insert_html(tag);
             }
             "rb" | "rtc" | "rp" | "rt" => {
@@ -1333,6 +1352,7 @@ impl TreeBuilder {
                 self.insert_html(tag);
             }
             "math" | "svg" => {
+                self.reconstruct_formatting();
                 let ns = if name == "math" {
                     Namespace::MathMl
                 } else {
@@ -1348,6 +1368,7 @@ impl TreeBuilder {
             }
             n if TABLE_PARTS.contains(&n) || n == "head" || n == "frame" => self.table_part_start(tag),
             _ => {
+                self.reconstruct_formatting();
                 self.insert_html(tag);
             }
         }
@@ -1360,6 +1381,9 @@ impl TreeBuilder {
         if !self.in_scope(&["table"], Boundary::Table) || matches!(tag.name.as_str(), "head" | "frame") {
             self.error("table part outside a table");
             return;
+        }
+        if matches!(tag.name.as_str(), "td" | "th" | "caption") {
+            self.formatting.push(None);
         }
         match tag.name.as_str() {
             "caption" | "colgroup" | "tbody" | "thead" | "tfoot" => {
@@ -1453,14 +1477,17 @@ impl TreeBuilder {
                 self.generate_implied_end_tags(None);
                 self.pop_until(HEADINGS);
             }
+            n if FORMATTING.contains(&n) => self.adopt_formatting(n),
             "applet" | "marquee" | "object" => {
                 if self.in_scope(&[name.as_str()], Boundary::Default) {
                     self.generate_implied_end_tags(None);
                     self.pop_until(&[name.as_str()]);
+                    self.clear_formatting();
                 }
             }
             "br" => {
                 self.error("br end tag");
+                self.reconstruct_formatting();
                 self.insert_void(Tag {
                     name: "br".to_string(),
                     ..Tag::default()
@@ -1469,6 +1496,9 @@ impl TreeBuilder {
             n if n == "table" || TABLE_PARTS.contains(&n) => {
                 if self.in_scope(&[n], Boundary::Table) {
                     self.pop_until(&[n]);
+                    if matches!(n, "td" | "th" | "caption") {
+                        self.clear_formatting();
+                    }
                 } else {
                     self.error("table end tag without an open element");
                 }
