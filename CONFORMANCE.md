@@ -1,25 +1,21 @@
 # HTML parser conformance
 
-Run `cargo run -p lhtml-conformance -- report` from the workspace to refresh the measurements below.
+Run `cargo run --offline -p lhtml-conformance -- report` from the workspace to refresh the measurements below.
 Point `LHTML_HTML5LIB_TESTS` at a local html5lib-tests checkout containing `tree-construction/` and
 `tokenizer/`. For a source archive, set `LHTML_HTML5LIB_REVISION` to its recorded full commit ID.
 The runner reads the corpus offline. The checked-in `local/` fixtures are original 0BSD examples.
 
 ## Upstream totals at 9329e64
 
-Each cell gives passes / failures / skips. The middle column runs the revised harness against
-the 0.4.0 parser, before fixing the table-text and duplicate-attribute diagnostics.
+Each cell gives passes / failures / skips, excluding local fixtures. The middle column uses
+the corrected tree counting rule with the 0.4.1 parser.
 
-| Comparison | 0.4.0 | Revised harness | 0.4.1 |
+| Comparison | 0.4.1 | Corrected tree harness | 0.4.2 |
 | --- | ---: | ---: | ---: |
 | Tree dumps | 1784 / 0 / 12 | 1784 / 0 / 12 | 1784 / 0 / 12 |
 | Token streams | 7028 / 0 / 8 | 7028 / 0 / 8 | 7028 / 0 / 8 |
-| Tree diagnostics | 1758 / 26 / 12 | 1471 / 313 / 12 | 1490 / 294 / 12 |
-| Tokenizer diagnostics | 7028 / 0 / 8 | 6881 / 147 / 8 | 6883 / 145 / 8 |
-
-0.4.0 counted only `#errors` for trees and compared tokenizer error counts. The revised harness
-adds nonblank `#new-errors` lines to the tree total and compares each tokenizer diagnostic's code,
-one-based line and column in emission order. Both versions score outputs and diagnostics independently.
+| Tree diagnostics | 1490 / 294 / 12 | 1772 / 12 / 12 | 1778 / 6 / 12 |
+| Tokenizer diagnostics | 6883 / 145 / 8 | 6883 / 145 / 8 | 7028 / 0 / 8 |
 
 <!-- BEGIN measured results -->
 
@@ -97,7 +93,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/domjs-unsafe.dat | tree-errors | 49 | 0 | 0 | 100.0% |
 | upstream/tree-construction/entities01.dat | tree-errors | 75 | 0 | 0 | 100.0% |
 | upstream/tree-construction/entities02.dat | tree-errors | 26 | 0 | 0 | 100.0% |
-| upstream/tree-construction/foreign-fragment.dat | tree-errors | 61 | 5 | 0 | 92.4% |
+| upstream/tree-construction/foreign-fragment.dat | tree-errors | 66 | 0 | 0 | 100.0% |
 | upstream/tree-construction/html5test-com.dat | tree-errors | 24 | 0 | 0 | 100.0% |
 | upstream/tree-construction/inbody01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/isindex.dat | tree-errors | 4 | 0 | 0 | 100.0% |
@@ -147,7 +143,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 81 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tricky01.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit01.dat | tree-errors | 51 | 1 | 0 | 98.1% |
+| upstream/tree-construction/webkit01.dat | tree-errors | 52 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit02.dat | tree-errors | 43 | 5 | 1 | 87.8% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
@@ -166,16 +162,16 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/xmlViolation.test | tokens | 0 | 0 | 4 | 0.0% |
 | local/tokenizer/local.test | tokenizer-errors | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 24 | 0 | 0 | 100.0% |
-| upstream/tokenizer/domjs.test | tokenizer-errors | 53 | 6 | 0 | 89.8% |
-| upstream/tokenizer/entities.test | tokenizer-errors | 78 | 2 | 0 | 97.5% |
+| upstream/tokenizer/domjs.test | tokenizer-errors | 59 | 0 | 0 | 100.0% |
+| upstream/tokenizer/entities.test | tokenizer-errors | 80 | 0 | 0 | 100.0% |
 | upstream/tokenizer/escapeFlag.test | tokenizer-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tokenizer/namedEntities.test | tokenizer-errors | 4210 | 0 | 0 | 100.0% |
 | upstream/tokenizer/numericEntities.test | tokenizer-errors | 336 | 0 | 0 | 100.0% |
 | upstream/tokenizer/pendingSpecChanges.test | tokenizer-errors | 1 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test1.test | tokenizer-errors | 66 | 3 | 0 | 95.7% |
-| upstream/tokenizer/test2.test | tokenizer-errors | 41 | 4 | 0 | 91.1% |
-| upstream/tokenizer/test3.test | tokenizer-errors | 1671 | 115 | 0 | 93.6% |
-| upstream/tokenizer/test4.test | tokenizer-errors | 70 | 15 | 0 | 82.4% |
+| upstream/tokenizer/test1.test | tokenizer-errors | 69 | 0 | 0 | 100.0% |
+| upstream/tokenizer/test2.test | tokenizer-errors | 45 | 0 | 0 | 100.0% |
+| upstream/tokenizer/test3.test | tokenizer-errors | 1786 | 0 | 0 | 100.0% |
+| upstream/tokenizer/test4.test | tokenizer-errors | 85 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeChars.test | tokenizer-errors | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokenizer-errors | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokenizer-errors | 0 | 0 | 4 | 0.0% |
@@ -199,7 +195,7 @@ The tree README requires “one line per parse error that a conformant checker w
 errors.” That wording, added in `4fffa16`, conflicts with subsequent fixture maintenance.
 [Pinned tree format](https://github.com/html5lib/html5lib-tests/blob/9329e64/tree-construction/README.md)
 
-Commit `3438ae3` settles the count for this revision: “Currently, the number of errors in the
+Commit `3438ae3` explains the counting rule. “Currently, the number of errors in the
 `#errors` section of the test is the correct number of errors.” It added an EOF diagnostic to
 the legacy list while keeping the same occurrence in the new list. Commit `8d9655a` did the same
 for repeated NULs. Commit `71bd617` introduced the new entries to identify standard error codes.
@@ -229,32 +225,36 @@ a skip becoming a failure, or a recorded case disappearing from an available sui
 newly discovered cases are reported. With the corpus unset, both upstream suites are **not run**.
 The report writes observed TSVs and case differences to `target/lhtml-conformance/`.
 
-## Remaining diagnostic differences
+## Six remaining tree diagnostic differences
 
-Of the 294 tree-count differences, 288 cases contain 317 additional expectations under `#new-errors`.
-The summed scorer includes every one. For example, `comments01.dat` label 3 lists `eof-in-comment`
-in both sections for the same EOF. The corpus documents this overlap in its history.
-[Tree test format](https://github.com/html5lib/html5lib-tests/blob/9329e64/tree-construction/README.md)
-and [corpus commit 3438ae3](https://github.com/html5lib/html5lib-tests/commit/3438ae3).
+`webkit02.dat` cases 45–49 each expect zero errors. Each input starts a document with an element
+before a doctype, which requires a parse error in the initial insertion mode. The parser emits
+3, 4, 3, 3 and 3 errors respectively. [Fixtures](https://github.com/html5lib/html5lib-tests/blob/9329e64/tree-construction/webkit02.dat),
+[initial insertion mode](https://html.spec.whatwg.org/multipage/parsing.html#the-initial-insertion-mode).
 
-Five cases in `webkit02.dat` (labels 45–49) lack a doctype but list zero errors. In `adoption02.dat`
-label 3, the corpus also expects a premature `</table>` diagnostic. The table is in table scope, so
-the parser pops through the table and resets the insertion mode. [Initial insertion mode](https://html.spec.whatwg.org/multipage/parsing.html#the-initial-insertion-mode)
-and [in table](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-intable).
+`adoption02.dat` case 3 expects five errors for `<nobr><table><marquee></table><nobr>`.
+The parser emits four for the missing doctype, the fostered `marquee`, the nested `nobr` and
+the open `nobr` at EOF. The additional expectation is a premature `</table>`. The table
+is in table scope beneath the marquee, so the in-table end-tag rule pops through it and resets
+the insertion mode. All six cases remain recorded failures.
+[Fixture](https://github.com/html5lib/html5lib-tests/commit/9329e64),
+[table scope](https://html.spec.whatwg.org/multipage/parsing.html#has-an-element-in-table-scope),
+[in table](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-intable).
 
-In table text, the standard directs the parser to “reprocess the character tokens in the list of
-pending table character tokens” using the in-table “anything else” entry, which begins “Parse
-error.” For mixed runs the corpus counts one diagnostic per reprocessed character, including
-whitespace. The local `original.dat` label 6 expected one for `rim`; its corrected expectation is
-three. Eighteen of the 19 former pending-text failures now pass. The remaining case has the expected
-18 legacy errors and three additional NUL expectations. Whitespace alone after a template row also
-passes (`template.dat` label 111). [In table text](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-intabletext)
-and [template regression fixture](https://github.com/html5lib/html5lib-tests/commit/038c066).
+## Tokenizer diagnostic positions and order
 
-Of the 145 tokenizer diagnostic failures, 105 differ only in position and 40 only in emission
-order. In `domjs.test` label `1@Data`, the parser reports the question-mark diagnostic at column 1
-and the corpus expects column 2. In `test3.test` label `73@Data`, the input-stream and tag-name
-diagnostics arrive in reverse order at the same position.
+The tokenizer tracks one-based line and character positions after newline normalization.
+A state error on the current input character uses that character's position. For example,
+`<?` reports the question mark at column 2. At EOF the cursor is one character past the input.
+The fixture comparison converts columns to UTF-16 code units. Corpus commit `457a78a` places EOF
+after a single supplementary character at column 3. [HTML tokenizer](https://html.spec.whatwg.org/multipage/parsing.html#tokenization),
+[tokenizer fixture format](https://github.com/html5lib/html5lib-tests/blob/9329e64/tokenizer/README.md),
+[EOF position correction](https://github.com/html5lib/html5lib-tests/commit/457a78a).
+
+When a state diagnoses and reconsumes a control character, preprocessing reports the input-stream
+error first and only once. In `test3.test` case `73@Data`, both errors occur at column 2.
+Correcting state positions recovered 86 passes, converting fixture columns recovered 19,
+and fixing emission order recovered 40. [Input preprocessing](https://html.spec.whatwg.org/multipage/parsing.html#preprocessing-the-input-stream).
 
 ## Tree differences addressed in 0.4.0
 

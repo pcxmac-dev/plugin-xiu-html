@@ -399,7 +399,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lhtml-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "lhtml-css",
  "lhtml-display-list",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-conformance"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "lhtml-dom",
  "lhtml-parse",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-css"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "lhtml-dom",
  "url",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-display-list"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "postcard",
  "serde",
@@ -444,14 +444,14 @@ dependencies = [
 
 [[package]]
 name = "lhtml-dom"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "url",
 ]
 
 [[package]]
 name = "lhtml-engine"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "encoding_rs",
  "lhtml-css",
@@ -469,14 +469,14 @@ dependencies = [
 
 [[package]]
 name = "lhtml-image"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "png",
 ]
 
 [[package]]
 name = "lhtml-layout"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "lhtml-css",
  "lhtml-dom",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-paint"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "lhtml-css",
  "lhtml-display-list",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-parse"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "encoding_rs",
  "lhtml-dom",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-resource"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "rustix",
  "url",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "lhtml-text"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "cosmic-text",
  "sha2",

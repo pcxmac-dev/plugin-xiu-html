@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.2 (2026-12-11)
+
+T119 measured html5lib-tests `9329e64` offline. Counts are passes / failures / skips.
+
+| Upstream comparison | 0.4.1 | 0.4.2 |
+| --- | ---: | ---: |
+| Tree dumps | 1784 / 0 / 12 | 1784 / 0 / 12 |
+| Token streams | 7028 / 0 / 8 | 7028 / 0 / 8 |
+| Tree diagnostics | 1490 / 294 / 12 | 1778 / 6 / 12 |
+| Tokenizer diagnostics | 6883 / 145 / 8 | 7028 / 0 / 8 |
+
+Tree diagnostics use the total from `#errors` and require a separate emission for each annotated
+code in `#new-errors`. The tree builder names unacknowledged self-closing flags with the standard
+error code. The tokenizer locates errors at the triggering character and emits input-stream errors
+before state errors on the same character. The harness compares columns in the corpus's UTF-16
+units. Six upstream tree diagnostic expectations still differ. [Evidence and cases](CONFORMANCE.md).
+
 ## 0.4.1 (2026-12-11)
 
 T117 measured html5lib-tests `9329e64` offline. Counts are passes / failures / skips.
