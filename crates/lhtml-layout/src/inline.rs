@@ -264,9 +264,10 @@ fn apply_word_spacing(run: &mut ShapedRun, text: &str, spacing: f32) {
         }
         let last = cluster.last_mut().unwrap();
         let first_char = text.get(last.cluster as usize..).and_then(|s| s.chars().next());
+        // CSS Text word separators: U+0020, U+00A0, U+1361, U+10100, U+10101, U+1039F, U+103D0, U+1091F.
         if matches!(
             first_char,
-            Some(' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}')
+            Some(' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{103d0}' | '\u{1091f}')
         ) {
             last.advance += spacing;
             shift += spacing;

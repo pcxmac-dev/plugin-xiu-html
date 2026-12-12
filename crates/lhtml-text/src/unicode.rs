@@ -33,10 +33,12 @@ pub fn line_breaks(text: &str) -> Vec<(usize, BreakOpportunity)> {
         .collect()
 }
 
-/// CSS Text's `word-break: break-all`. Give alphabetic and numeric units the ID
-/// (ideographic) line-break class, then let UAX #14 enforce its punctuation and space rules.
-/// unicode-linebreak accepts only text. The parallel offsets map its answer back to the
-/// original UTF-8, and admit breaks only between extended grapheme clusters.
+/// CSS Text's `word-break: break-all`. Treat line-break classes AL, NU, and SA, and
+/// Hebrew letters (HL: they are letter units), as ID, then let UAX #14 keep its
+/// punctuation and space rules. Ambiguous (AI) and Unknown (XX) stay out of that
+/// set: the default breaker resolves them like AL, and AL does not break against
+/// itself. unicode-linebreak accepts only text. The parallel offsets map its answer
+/// back to the original UTF-8, and admit breaks only between extended grapheme clusters.
 pub fn break_all_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
     use unicode_linebreak::{BreakClass, break_property};
 
@@ -47,12 +49,9 @@ pub fn break_all_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
         let mut chars = unit.chars();
         let first = chars.next().unwrap();
         match break_property(first as u32) {
-            BreakClass::Alphabetic
-            | BreakClass::Ambiguous
-            | BreakClass::Numeric
-            | BreakClass::ComplexContext
-            | BreakClass::HebrewLetter
-            | BreakClass::Unknown => proxy.push('田'),
+            BreakClass::Alphabetic | BreakClass::Numeric | BreakClass::ComplexContext | BreakClass::HebrewLetter => {
+                proxy.push('田')
+            }
             _ => proxy.push(first),
         }
         proxy.extend(chars);
@@ -76,25 +75,44 @@ pub fn normal_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
     word_opportunities(text, false)
 }
 
-/// CSS Text's `word-break: keep-all` additionally suppresses implicit breaks between
-/// letters and numbers (including CJK). Punctuation and spaces keep their normal rules.
+/// CSS Text's `word-break: keep-all` suppresses an implicit break only when both
+/// typographic units are letter units or of class NU, AL, AI, ID, SA, or HL.
+/// Mandatory breaks stay, as do breaks beside a space or any other class.
 pub fn keep_all_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
     word_opportunities(text, true)
+}
+
+/// Sticky for `word-break: keep-all`: a CSS letter unit, or line-break class NU, AL,
+/// AI, ID, SA, or HL. The class check covers ideographs that are not letters (U+3012).
+fn keep_all_sticky(unit: &str) -> bool {
+    let Some(first) = unit.chars().next() else {
+        return false;
+    };
+    first.is_alphanumeric()
+        || matches!(
+            unicode_linebreak::break_property(first as u32),
+            unicode_linebreak::BreakClass::Numeric
+                | unicode_linebreak::BreakClass::Alphabetic
+                | unicode_linebreak::BreakClass::Ambiguous
+                | unicode_linebreak::BreakClass::Ideographic
+                | unicode_linebreak::BreakClass::ComplexContext
+                | unicode_linebreak::BreakClass::HebrewLetter
+        )
 }
 
 fn word_opportunities(text: &str, keep_all: bool) -> Vec<(usize, BreakOpportunity)> {
     let mut boundaries = line_breaks(text).into_iter().peekable();
     let mut retained = Vec::new();
-    let mut previous_letter = false;
+    let mut previous_sticky = false;
     for (start, unit) in text.grapheme_indices(true) {
-        let letter = keep_all && unit.chars().next().is_some_and(char::is_alphanumeric);
+        let sticky = keep_all && keep_all_sticky(unit);
         while boundaries.next_if(|&(pos, _)| pos < start).is_some() {}
         if let Some((pos, kind)) = boundaries.next_if(|&(pos, _)| pos == start)
-            && (kind == BreakOpportunity::Mandatory || !(previous_letter && letter))
+            && (kind == BreakOpportunity::Mandatory || !(previous_sticky && sticky))
         {
             retained.push((pos, kind));
         }
-        previous_letter = letter;
+        previous_sticky = sticky;
     }
     // The final grapheme can also contain an unwanted opportunity before end of text.
     retained.extend(boundaries.find(|&(pos, _)| pos == text.len()));

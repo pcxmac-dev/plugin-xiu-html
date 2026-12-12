@@ -103,7 +103,10 @@ fn word_spacing_moves_glyphs_and_resolves_inherited_percentages_at_the_used_font
         "<!doctype html><body style='font-size:20px;word-spacing:50%'>\
         <span style='font-size:10px'>a  b&nbsp;c</span><span style='word-spacing:-3px'>d e</span>\
         <span style='word-spacing:normal'>f g</span>\
-        <span style='letter-spacing:2px;word-spacing:3px'>h i</span></body>",
+        <span style='letter-spacing:2px;word-spacing:3px'>h i</span>\
+        <span style='font-size:10px;word-spacing:10px'>a b</span>\
+        <span style='font-size:10px;word-spacing:10px'>a\u{103D0}b</span>\
+        <span style='font-size:10px;word-spacing:10px'>a\u{1091F}b</span></body>",
         &mut FixedTextSystem::new(),
     );
     let positions = |index: usize| fragments[index].glyphs.iter().map(|g| g.x).collect::<Vec<_>>();
@@ -112,4 +115,8 @@ fn word_spacing_moves_glyphs_and_resolves_inherited_percentages_at_the_used_font
     assert_eq!(positions(1), [0.0, 20.0, 37.0]);
     assert_eq!(positions(2), [0.0, 20.0, 40.0]);
     assert_eq!(positions(3), [0.0, 22.0, 47.0]);
+    // 10px advance plus 10px word-spacing. U+103D0 and U+1091F match U+0020.
+    assert_eq!(positions(4), [0.0, 10.0, 30.0]);
+    assert_eq!(positions(5), positions(4));
+    assert_eq!(positions(6), positions(4));
 }

@@ -198,6 +198,16 @@ fn css_wrap_opportunities() {
     }
     assert_eq!(wrapped("word-break:break-all", "x abcdef", 40), ["x ab", "cdef"]);
     assert_eq!(wrapped("word-break:break-all", "ab!", 10), ["a", "b!"]);
+    // U+00A7 is class AI and U+0378 is XX. Neither is remapped to ideographic.
+    // U+00A1 is OP in Unicode 15, so it does not exercise the Ambiguous arm.
+    assert_eq!(
+        wrapped("word-break:break-all", "\u{00A7}\u{00A7}", 10),
+        ["\u{00A7}\u{00A7}"]
+    );
+    assert_eq!(
+        wrapped("word-break:break-all", "\u{0378}\u{0378}", 10),
+        ["\u{0378}\u{0378}"]
+    );
     assert_eq!(wrapped("word-break:normal", "中文日本", 20), ["中文", "日本"]);
     assert_eq!(
         wrapped("word-break:normal", "中文<span>日本</span>", 20),
@@ -205,6 +215,11 @@ fn css_wrap_opportunities() {
     );
     assert_eq!(wrapped("word-break:keep-all", "中文 日本", 20), ["中文 ", "日本"]);
     assert_eq!(wrapped("word-break:keep-all", "中文日本", 20), ["中文日本"]);
+    // U+3012 is line-break class ID and not a letter, so keep-all still forbids the break.
+    assert_eq!(
+        wrapped("word-break:keep-all", "\u{3012}\u{3012}", 10),
+        ["\u{3012}\u{3012}"]
+    );
     assert_eq!(
         wrapped("word-break:keep-all", "中文<span>日本</span>", 20),
         ["中文日本"]
