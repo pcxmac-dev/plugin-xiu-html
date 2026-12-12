@@ -23,12 +23,13 @@ const METRICS: FontMetrics = FontMetrics {
     strikeout_thickness: 0.05,
 };
 
-/// The fixed text system. Its one face is [`FontId`]`(0)`, every weight and style drawn the
-/// same (no variations, nothing synthesized); a glyph's id is its cluster's first code
-/// point.
+/// The fixed text system. One set of square glyphs, with an optional
+/// second instance for generic serif line metrics. Every weight and
+/// style draws alike. A glyph's id is its cluster's first code point.
 #[derive(Clone, Debug)]
 pub struct FixedTextSystem {
     face: FaceInfo,
+    serif: Option<FaceInfo>,
 }
 
 impl FixedTextSystem {
@@ -36,6 +37,7 @@ impl FixedTextSystem {
 
     pub fn new() -> FixedTextSystem {
         FixedTextSystem {
+            serif: None,
             face: FaceInfo {
                 id: FontId(0),
                 family: Self::FAMILY.to_string(),
@@ -52,6 +54,26 @@ impl FixedTextSystem {
                 synthesis: FontSynthesis::default(),
             },
         }
+    }
+
+    /// Keep the square glyphs and advances, but give the generic serif
+    /// fallback a 14px ascent and 4px descent at the default 16px size.
+    /// This keeps the normal line and baseline on whole pixels at that
+    /// size. Named faces (including Ahem) retain
+    /// the unspaced em square. Both instances share the same glyph data.
+    pub fn with_serif_leading() -> Self {
+        let mut fixed = Self::new();
+        fixed.serif = Some(FaceInfo {
+            id: FontId(1),
+            ..fixed.face.clone()
+        });
+        fixed
+    }
+
+    fn select(&self, query: &FontQuery) -> FontId {
+        FontId(u32::from(
+            self.serif.is_some() && matches!(query.families.first(), Some(crate::Family::Serif)),
+        ))
     }
 }
 
@@ -76,16 +98,29 @@ fn is_zero_width(c: char) -> bool {
 }
 
 impl TextSystem for FixedTextSystem {
-    fn match_font(&mut self, _query: &FontQuery) -> Option<FontId> {
-        Some(FontId(0))
+    fn match_font(&mut self, query: &FontQuery) -> Option<FontId> {
+        Some(self.select(query))
     }
 
     fn face(&self, font: FontId) -> Option<&FaceInfo> {
-        (font == FontId(0)).then_some(&self.face)
+        match font.0 {
+            0 => Some(&self.face),
+            1 => self.serif.as_ref(),
+            _ => None,
+        }
     }
 
     fn metrics(&mut self, font: FontId) -> Option<FontMetrics> {
-        (font == FontId(0)).then_some(METRICS)
+        self.face(font)?;
+        Some(if font == FontId(1) {
+            FontMetrics {
+                ascent: 14. / 16.,
+                descent: 4. / 16.,
+                ..METRICS
+            }
+        } else {
+            METRICS
+        })
     }
 
     fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun {
@@ -98,6 +133,8 @@ impl TextSystem for FixedTextSystem {
         if request.direction == Direction::Rtl {
             clusters.reverse();
         }
+        let font = self.select(request.font);
+        let metrics = self.metrics(font).unwrap();
         let mut glyphs = Vec::with_capacity(clusters.len());
         let mut x = 0.0;
         for (offset, cluster) in clusters {
@@ -110,7 +147,7 @@ impl TextSystem for FixedTextSystem {
                 size + request.letter_spacing
             };
             glyphs.push(ShapedGlyph {
-                font: FontId(0),
+                font,
                 glyph_id: first as u32,
                 cluster: offset as u32,
                 x,
@@ -122,8 +159,8 @@ impl TextSystem for FixedTextSystem {
         ShapedRun {
             glyphs,
             width: x,
-            ascent: METRICS.ascent * size,
-            descent: METRICS.descent * size,
+            ascent: metrics.ascent * size,
+            descent: metrics.descent * size,
             direction: request.direction,
         }
     }
@@ -135,14 +172,14 @@ impl TextSystem for FixedTextSystem {
 
     fn instance(&mut self, font: FontId, _variations: &[FontVariation], _synthesis: FontSynthesis) -> Option<FontId> {
         // boxes have no instances
-        (font == FontId(0)).then_some(font)
+        self.face(font).map(|_| font)
     }
 }
 
 impl GlyphRasterizer for FixedTextSystem {
     fn rasterize(&mut self, font: FontId, glyph_id: u32, size: f32, _subpixel: (f32, f32)) -> Option<GlyphImage> {
         let c = char::from_u32(glyph_id)?;
-        if font != FontId(0) || is_blank(c) || is_zero_width(c) || !size.is_finite() {
+        if self.face(font).is_none() || is_blank(c) || is_zero_width(c) || !size.is_finite() {
             return None;
         }
         let side = size.round().max(0.0) as u32;

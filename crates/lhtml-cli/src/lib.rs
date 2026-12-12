@@ -48,7 +48,7 @@ pub type CliEngine = Engine<Box<dyn Glyphs>>;
 /// An engine with the machine's fonts, or with every glyph a 1em box (`fixed`).
 pub fn engine(fixed: bool) -> CliEngine {
     let text: Box<dyn Glyphs> = if fixed {
-        Box::new(FixedTextSystem::new())
+        Box::new(FixedTextSystem::with_serif_leading())
     } else {
         Box::new(CosmicTextSystem::with_system_fonts())
     };
@@ -508,6 +508,20 @@ mod tests {
         assert_eq!(notes, RasterNotes::default());
         let inked = image.pixels.chunks(4).filter(|p| p[..3] != [255, 255, 255]).count();
         (list, inked)
+    }
+
+    #[test]
+    fn fixed_serif_strut_reserves_descent_below_baseline_images() {
+        let mut engine = engine(true);
+        for (family, expected) in [("serif", 50), ("Ahem", 48), ("sans-serif", 48)] {
+            let html = format!(
+                "<!doctype html><body style='margin:0'>\
+                 <div style='width:100px;background:black;font:40px {family}'>\
+                 <img style='width:40px;height:40px'></div>"
+            );
+            let (_, pixels) = render_with(&mut engine, &html);
+            assert_eq!(pixels, 100 * expected, "{family}");
+        }
     }
 
     #[test]
