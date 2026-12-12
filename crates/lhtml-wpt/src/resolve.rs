@@ -6,7 +6,7 @@ use std::path::Path;
 
 use lhtml_resource::{
     Destination, LocalFileProvider, MAX_FILE_BYTES, Resource, ResourceError, ResourceRequest, ResourceResolver,
-    decode_data_url_limited,
+    decode_data_url_limited, media_type_for_extension,
 };
 use url::Url;
 
@@ -53,6 +53,7 @@ fn inert_headers(bytes: &[u8], media_type: Option<&str>) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
+    let mut saw_type = false;
     !text.is_empty()
         && text.lines().all(|line| {
             let Some((name, value)) = line.split_once(':') else {
@@ -63,11 +64,25 @@ fn inert_headers(bytes: &[u8], media_type: Option<&str>) -> bool {
             }
             let value = value.trim();
             if name.eq_ignore_ascii_case("Cache-Control") {
-                return !value.is_empty();
+                // Restrict the offline subset to comma-separated directives
+                // with token arguments. Quoted fields require a real parser.
+                let token = |s: &str| {
+                    !s.is_empty()
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+                };
+                return value.split(',').all(|directive| {
+                    let directive = directive.trim();
+                    match directive.split_once('=') {
+                        Some((name, arg)) => token(name) && token(arg),
+                        None => token(directive),
+                    }
+                });
             }
-            if !name.eq_ignore_ascii_case("Content-Type") {
+            if saw_type || !name.eq_ignore_ascii_case("Content-Type") {
                 return false;
             }
+            saw_type = true;
             let mut parts = value.split(';');
             let mime = parts.next().unwrap().trim();
             if !media_type.is_some_and(|ty| ty.eq_ignore_ascii_case(mime)) {
@@ -142,18 +157,28 @@ impl WptResolver {
         Ok(false)
     }
 
-    fn serve(&self, url: &Url, destination: Destination, limit: u64) -> Result<Resource, String> {
+    fn serve(&self, url: &Url, destination: Destination, limit: u64) -> Result<Resource, ResourceError> {
+        let deny = |reason: &str| ResourceError::Denied {
+            url: url.clone(),
+            reason: reason.into(),
+        };
         if url.scheme() != "data"
             && (url.scheme() != "http" || url.host_str() != Some("web-platform.test") || url.port() != Some(8000))
         {
-            return Err("harness:other-origin".into());
+            return Err(deny("harness:other-origin"));
         }
         if url.query().is_some() {
-            return Err("harness:wpt-serve".into());
+            return Err(deny("harness:wpt-serve"));
         }
         let asset_error = |error| match error {
-            ResourceError::NotFound { .. } => format!("error:missing-asset:{}", url.path()),
-            _ => format!("error:resource:{}", url.path()),
+            ResourceError::NotFound { .. } => deny(&format!("error:missing-asset:{}", url.path())),
+            // Keep the byte charge for the loader without exposing a file URL.
+            ResourceError::TooLarge { limit, bytes_read, .. } => ResourceError::TooLarge {
+                url: url.clone(),
+                limit,
+                bytes_read,
+            },
+            _ => deny(&format!("error:resource:{}", url.path())),
         };
         if url.scheme() == "data" {
             return decode_data_url_limited(url, limit).map_err(asset_error);
@@ -166,21 +191,27 @@ impl WptResolver {
         let path = self
             .files
             .path_for(&file)
-            .map_err(|_| format!("error:resource:{}", url.path()))?;
+            .map_err(|_| deny(&format!("error:resource:{}", url.path())))?;
         let name = path.file_name().and_then(|x| x.to_str()).unwrap_or("");
         if name.ends_with(".py") || name.ends_with(".asis") || name.contains(".sub.") || url.path().contains(".sub.") {
-            return Err("harness:wpt-serve".into());
+            return Err(deny("harness:wpt-serve"));
         }
-        let mut resource = self
-            .files
-            .fetch_with_limit(&ResourceRequest::new(file, destination), limit)
-            .map_err(asset_error)?;
+        let request = ResourceRequest::new(file, destination);
+        let media_type = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(media_type_for_extension);
         if self
-            .needs_headers(&path, resource.media_type.as_deref())
-            .map_err(|_| format!("error:resource:{}", url.path()))?
+            .needs_headers(&path, media_type)
+            .map_err(|_| deny(&format!("error:resource:{}", url.path())))?
         {
-            return Err("harness:headers".into());
+            // Preserve missing-asset precedence without reading a refused body.
+            return match self.files.fetch_with_limit(&request, 0) {
+                Ok(_) | Err(ResourceError::TooLarge { bytes_read: 0, .. }) => Err(deny("harness:headers")),
+                Err(e) => Err(asset_error(e)),
+            };
         }
+        let mut resource = self.files.fetch_with_limit(&request, limit).map_err(asset_error)?;
         resource.url = url.clone();
         Ok(resource)
     }
@@ -197,9 +228,13 @@ impl ResourceResolver for WptResolver {
         let result = self.serve(&url, request.destination, limit);
         self.requests.borrow_mut().push(RequestLog {
             url: url.clone(),
-            outcome: result.as_ref().err().cloned().unwrap_or_else(|| "ok".into()),
+            outcome: match &result {
+                Ok(_) => "ok".into(),
+                Err(ResourceError::Denied { reason, .. }) => reason.clone(),
+                Err(_) => format!("error:resource:{}", url.path()),
+            },
         });
-        result.map_err(|reason| ResourceError::Denied { url, reason })
+        result
     }
 }
 
@@ -308,6 +343,35 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_refusal_precedes_payload_and_preserves_budget_errors() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/synthetic/headers");
+        let resolver = WptResolver::new(&root).unwrap();
+        let mismatch = ResourceRequest::new(document_url("/mismatch.txt").unwrap(), Destination::Document);
+        assert!(matches!(
+            resolver.fetch_with_limit(&mismatch, 0),
+            Err(ResourceError::Denied { reason, .. }) if reason == "harness:headers"
+        ));
+        let data = ResourceRequest::new(Url::parse("data:,abcd").unwrap(), Destination::Other);
+        assert!(matches!(
+            resolver.fetch_with_limit(&data, 3),
+            Err(ResourceError::TooLarge {
+                bytes_read: 4,
+                limit: 3,
+                ..
+            })
+        ));
+        let css = ResourceRequest::new(document_url("/plain.css").unwrap(), Destination::Style);
+        assert!(matches!(
+            resolver.fetch_with_limit(&css, 1),
+            Err(ResourceError::TooLarge {
+                bytes_read: 0,
+                limit: 1,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn header_allowlist_rejects_malformed_or_changed_types() {
         assert!(inert_headers(
             b"cache-control: no-cache\r\nCONTENT-TYPE: text/CSS\r\n",
@@ -319,6 +383,9 @@ mod tests {
             "Content-Type: text/css;charset=latin1",
             "Content-Type: text/css;charset=utf-8;other=1",
             "Cache-Control:",
+            "Cache-Control: max-age=",
+            "Cache-Control: no cache",
+            "Content-Type: text/css\nContent-Type: text/css",
             "Cache-Control: public\rX-Extra: foo",
             "Cache-Control: public\n\n",
             "Cache-Control no-cache",
