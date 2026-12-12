@@ -102,7 +102,7 @@ fn repeated_span_i_end_tags_do_not_close_ancestors() {
 #[test]
 fn form_at_the_cap_rejects_nesting_and_closes_cleanly() {
     for (divs, tail) in [
-        (500, "<form><span>a</span></form><form>b</form>"),
+        (500, "<form><span>a<form>b</form></span></form>"),
         (510, "<form></form><span></span>a<form></form>b"),
     ] {
         let start = "<div>".repeat(divs);

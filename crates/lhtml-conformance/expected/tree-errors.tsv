@@ -562,7 +562,7 @@ pass	upstream/tree-construction/template.dat#105
 pass	upstream/tree-construction/template.dat#106
 pass	upstream/tree-construction/template.dat#107
 pass	upstream/tree-construction/template.dat#108
-fail	upstream/tree-construction/template.dat#109
+pass	upstream/tree-construction/template.dat#109
 pass	upstream/tree-construction/template.dat#11
 pass	upstream/tree-construction/template.dat#110
 fail	upstream/tree-construction/template.dat#111
@@ -973,7 +973,7 @@ pass	upstream/tree-construction/tests16.dat#193
 pass	upstream/tree-construction/tests16.dat#194
 pass	upstream/tree-construction/tests16.dat#195
 fail	upstream/tree-construction/tests16.dat#196
-fail	upstream/tree-construction/tests16.dat#197
+pass	upstream/tree-construction/tests16.dat#197
 pass	upstream/tree-construction/tests16.dat#2
 pass	upstream/tree-construction/tests16.dat#20
 pass	upstream/tree-construction/tests16.dat#21
@@ -1489,7 +1489,7 @@ fail	upstream/tree-construction/tests6.dat#16
 pass	upstream/tree-construction/tests6.dat#17
 pass	upstream/tree-construction/tests6.dat#18
 fail	upstream/tree-construction/tests6.dat#19
-fail	upstream/tree-construction/tests6.dat#2
+pass	upstream/tree-construction/tests6.dat#2
 pass	upstream/tree-construction/tests6.dat#20
 pass	upstream/tree-construction/tests6.dat#21
 fail	upstream/tree-construction/tests6.dat#22

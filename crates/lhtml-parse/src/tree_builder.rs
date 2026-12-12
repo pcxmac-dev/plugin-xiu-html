@@ -360,7 +360,7 @@ pub struct TreeBuilder {
     open: OpenElements,
     formatting: Vec<Option<NodeId>>,
     head: Option<NodeId>,
-    form_open: bool,
+    form: Option<FormPointer>,
     /// Each template's active insertion mode and the mode to resume when it closes.
     template_modes: Vec<TemplateMode>,
     frameset_ok: bool,
@@ -374,6 +374,12 @@ pub struct TreeBuilder {
     context: Option<NodeId>,
     /// The first encoding a `<meta>` asked for.
     encoding_request: Option<&'static encoding_rs::Encoding>,
+}
+
+#[derive(Debug, PartialEq)]
+enum FormPointer {
+    FragmentAncestor,
+    Element(NodeId),
 }
 
 #[derive(Debug)]
@@ -416,7 +422,7 @@ impl TreeBuilder {
             open: OpenElements::default(),
             formatting: Vec::new(),
             head: None,
-            form_open: false,
+            form: None,
             template_modes: Vec::new(),
             frameset_ok: true,
             base_seen: false,
@@ -452,7 +458,9 @@ impl TreeBuilder {
         if !builder.fits(element_slots(&context) + 1, 0) {
             return builder;
         }
-        builder.form_open = in_form || (context.ns == Namespace::Html && context.local == "form");
+        if in_form || (context.ns == Namespace::Html && context.local == "form") {
+            builder.form = Some(FormPointer::FragmentAncestor);
+        }
         let context = builder.doc.create_element(context, attrs);
         let root = builder.doc.create_element(QualName::html("html"), Vec::new());
         builder.doc.append_child(NodeId::DOCUMENT, root);
@@ -1284,13 +1292,13 @@ impl TreeBuilder {
             }
             "form" => {
                 let in_template = self.template_on_stack();
-                if self.form_open && !in_template {
+                if self.form.is_some() && !in_template {
                     self.error("nested form");
                 } else {
                     self.close_p();
                     let form = self.insert_html(tag);
                     if !in_template {
-                        self.form_open = form.is_some();
+                        self.form = form.map(FormPointer::Element);
                     }
                 }
             }
@@ -1524,13 +1532,25 @@ impl TreeBuilder {
                 self.pop_until(&[n]);
             }
             "form" => {
-                let was_open = std::mem::take(&mut self.form_open);
-                if !was_open || !self.in_scope(&["form"], Boundary::Default) {
+                let in_template = self.template_on_stack();
+                let pointer = if in_template { None } else { self.form.take() };
+                let Some(pos) = self.open.find_html(&["form"], Boundary::Default) else {
                     self.error("form end tag without a form");
+                    return Step::Done;
+                };
+                if !in_template && pointer != Some(FormPointer::Element(self.open[pos])) {
+                    self.error("form end tag without its form in scope");
                     return Step::Done;
                 }
                 self.generate_implied_end_tags(None);
-                self.pop_until(&["form"]);
+                if pos + 1 != self.open.len() {
+                    self.error("form end tag with elements left open");
+                }
+                if in_template {
+                    self.open.truncate(pos, &self.doc);
+                } else {
+                    self.open.remove_at(pos, &self.doc);
+                }
             }
             "p" => {
                 if !self.in_scope(&["p"], Boundary::Button) {
@@ -1698,6 +1718,13 @@ mod tests {
             dump("<ul><li>a<li>b</ul>"),
             "| <html>\n|   <head>\n|   <body>\n|     <ul>\n|       <li>\n|         \"a\"\n|       <li>\n|         \"b\"\n"
         );
+    }
+
+    #[test]
+    fn closing_a_template_form_preserves_the_outer_pointer() {
+        let doc = dump("<form><template><form><span></form><em></template><form><hr>");
+        assert_eq!(doc.matches("<form>").count(), 2);
+        assert!(doc.contains("|           <form>\n|             <span>\n|           <em>\n|       <hr>"));
     }
 
     #[test]

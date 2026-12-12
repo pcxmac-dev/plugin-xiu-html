@@ -277,8 +277,11 @@ impl TreeBuilder {
                         }
                         Token::StartTag(tag) if tag.name == "form" => {
                             self.error("form in table");
-                            if !self.form_open && !self.template_on_stack() && self.insert_html(tag).is_some() {
-                                self.form_open = true;
+                            if self.form.is_none()
+                                && !self.template_on_stack()
+                                && let Some(id) = self.insert_html(tag)
+                            {
+                                self.form = Some(FormPointer::Element(id));
                                 self.open.pop(&self.doc);
                             }
                         }
