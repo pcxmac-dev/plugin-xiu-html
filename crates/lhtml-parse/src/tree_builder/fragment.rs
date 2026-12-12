@@ -51,6 +51,12 @@ impl TreeBuilder {
             self.error("table end tag without an open element");
             return false;
         }
+        if matches!(self.mode, InCell | InCaption) {
+            self.generate_implied_end_tags(None);
+            if !self.current_is(names) {
+                self.error("elements left open at cell or caption end");
+            }
+        }
         self.pop_until(names);
         if matches!(self.mode, InCell | InCaption) {
             self.clear_formatting();
@@ -157,7 +163,9 @@ impl TreeBuilder {
                     if self.close_table_part(names, next) {
                         return Step::Reprocess(token);
                     }
-                } else if !TABLE_PARTS.contains(&end) {
+                } else if TABLE_PARTS.contains(&end) || matches!(end, "html" | "body") {
+                    self.error("unexpected end tag in cell or caption");
+                } else {
                     return self.in_body(token, switch);
                 }
             }
@@ -167,6 +175,9 @@ impl TreeBuilder {
                 Token::Characters(text) => {
                     let (space, rest) = split_leading_space(&text);
                     self.insert_text(space);
+                    if !rest.is_empty() && !self.current_is(&["colgroup"]) {
+                        self.error("no open column group");
+                    }
                     if !rest.is_empty() && self.current_is(&["colgroup"]) {
                         self.open.pop(&self.doc);
                         self.mode = InTable;
@@ -192,6 +203,7 @@ impl TreeBuilder {
             }
             InRow if section_start || start == "tr" || end == "table" || end == "tr" || SECTIONS.contains(&end) => {
                 if SECTIONS.contains(&end) && !self.in_scope(&[end], Boundary::Table) {
+                    self.error("table section end outside table scope");
                     return Step::Done;
                 }
                 if self.close_table_part(&["tr"], InTableBody) && end != "tr" {
@@ -205,6 +217,7 @@ impl TreeBuilder {
                         self.insert_table_child(tag, parents, InRow);
                     }
                 } else {
+                    self.error("cell start tag without a row");
                     self.insert_table_child(
                         Tag {
                             name: "tr".into(),
@@ -251,6 +264,12 @@ impl TreeBuilder {
                     );
                     return Step::Reprocess(token);
                 } else if start == "table" || end == "table" {
+                    if start == "table" {
+                        self.error("table start while in table");
+                        if !self.in_scope(&["table"], Boundary::Table) {
+                            return Step::Done;
+                        }
+                    }
                     if self.close_table_part(&["table"], InBody) {
                         self.reset_fragment_mode();
                         if start == "table" {
@@ -303,6 +322,25 @@ impl TreeBuilder {
 mod tests {
     use super::*;
     use url::Url;
+
+    #[test]
+    fn table_modes_report_missing_rows_and_unclosed_cell_and_caption_contents() {
+        let url = Url::parse("about:blank").unwrap();
+        for (input, expected) in [
+            ("<td>x</table>", 1),
+            ("<tr><td><button></table>", 1),
+            ("<caption><span></caption></table>", 1),
+            ("<caption><p></caption></table>", 0),
+            ("<table></table>", 1),
+        ] {
+            let parsed = crate::parse_str(
+                &format!("<!doctype html><table>{input}"),
+                url.clone(),
+                &Default::default(),
+            );
+            assert_eq!(parsed.errors.len(), expected, "{input}");
+        }
+    }
 
     #[test]
     fn foster_text_waits_for_the_whole_run_and_merges_before_the_table() {
