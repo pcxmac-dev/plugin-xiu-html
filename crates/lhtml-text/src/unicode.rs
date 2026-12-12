@@ -21,8 +21,6 @@ pub enum BreakOpportunity {
 
 /// Every line breaking opportunity in `text` by UAX #14's default rules, as the byte offset
 /// the next line would start at, in order. The end of the text is always mandatory.
-/// CSS's `line-break`, `word-break` and `overflow-wrap` tailorings are layout's to apply on
-/// top (GAPS.md).
 pub fn line_breaks(text: &str) -> Vec<(usize, BreakOpportunity)> {
     unicode_linebreak::linebreaks(text)
         .map(|(offset, opportunity)| {
@@ -33,6 +31,74 @@ pub fn line_breaks(text: &str) -> Vec<(usize, BreakOpportunity)> {
             (offset, opportunity)
         })
         .collect()
+}
+
+/// CSS Text's `word-break: break-all`. Give alphabetic and numeric units the ID
+/// (ideographic) line-break class, then let UAX #14 enforce its punctuation and space rules.
+/// unicode-linebreak accepts only text. The parallel offsets map its answer back to the
+/// original UTF-8, and admit breaks only between extended grapheme clusters.
+pub fn break_all_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
+    use unicode_linebreak::{BreakClass, break_property};
+
+    let mut proxy = String::with_capacity(text.len());
+    let mut boundaries = Vec::new();
+    for (start, unit) in text.grapheme_indices(true) {
+        boundaries.push((proxy.len(), start));
+        let mut chars = unit.chars();
+        let first = chars.next().unwrap();
+        match break_property(first as u32) {
+            BreakClass::Alphabetic
+            | BreakClass::Ambiguous
+            | BreakClass::Numeric
+            | BreakClass::ComplexContext
+            | BreakClass::HebrewLetter
+            | BreakClass::Unknown => proxy.push('田'),
+            _ => proxy.push(first),
+        }
+        proxy.extend(chars);
+    }
+    boundaries.push((proxy.len(), text.len()));
+    let mut boundaries = boundaries.into_iter().peekable();
+    line_breaks(&proxy)
+        .into_iter()
+        .filter_map(|(offset, kind)| {
+            while boundaries.next_if(|&(pos, _)| pos < offset).is_some() {}
+            boundaries
+                .next_if(|&(pos, _)| pos == offset)
+                .map(|(_, start)| (start, kind))
+        })
+        .collect()
+}
+
+/// UAX #14 opportunities between CSS typographic character units. UAX #14 alone
+/// can offer a break inside a grapheme, such as a space followed by a combining mark.
+pub fn normal_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
+    word_opportunities(text, false)
+}
+
+/// CSS Text's `word-break: keep-all` additionally suppresses implicit breaks between
+/// letters and numbers (including CJK). Punctuation and spaces keep their normal rules.
+pub fn keep_all_opportunities(text: &str) -> Vec<(usize, BreakOpportunity)> {
+    word_opportunities(text, true)
+}
+
+fn word_opportunities(text: &str, keep_all: bool) -> Vec<(usize, BreakOpportunity)> {
+    let mut boundaries = line_breaks(text).into_iter().peekable();
+    let mut retained = Vec::new();
+    let mut previous_letter = false;
+    for (start, unit) in text.grapheme_indices(true) {
+        let letter = keep_all && unit.chars().next().is_some_and(char::is_alphanumeric);
+        while boundaries.next_if(|&(pos, _)| pos < start).is_some() {}
+        if let Some((pos, kind)) = boundaries.next_if(|&(pos, _)| pos == start)
+            && (kind == BreakOpportunity::Mandatory || !(previous_letter && letter))
+        {
+            retained.push((pos, kind));
+        }
+        previous_letter = letter;
+    }
+    // The final grapheme can also contain an unwanted opportunity before end of text.
+    retained.extend(boundaries.find(|&(pos, _)| pos == text.len()));
+    retained
 }
 
 /// A run of text at one bidi embedding level, in logical order.

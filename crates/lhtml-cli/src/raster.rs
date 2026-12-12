@@ -187,6 +187,8 @@ fn map_fonts(list: &DisplayList, text: &mut dyn Glyphs, notes: &mut RasterNotes)
                     ListFontStyle::Oblique => FontStyle::Oblique,
                 },
                 stretch: desc.stretch,
+                variations: Default::default(),
+                optical_size: None,
             };
             let id = text.match_font(&query);
             let same = id

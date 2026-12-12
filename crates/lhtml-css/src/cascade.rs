@@ -2,6 +2,7 @@
 //! origin, sorted by origin and importance, specificity and order; the winners computed,
 //! the rest inherited or initial.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use crate::properties::{
 use crate::selectors::{DomElement, MatchingContext, Specificity, matches};
 use crate::stylesheet::{Importance, Origin, StyleRule, StyleSheet, parse_style_attribute};
 use crate::ua::{quirks_stylesheet, ua_stylesheet};
-use crate::values::LengthContext;
+use crate::values::{FontUnitMetrics, LengthContext};
 
 /// Where a declaration ranks: origin and importance first (CSS Cascade 4, 6.1).
 fn rank(origin: Origin, importance: Importance) -> u8 {
@@ -114,6 +115,19 @@ impl Stylist {
 
     /// Recompute a branch against its already-styled parent, including new descendants.
     pub fn style_subtree(&self, doc: &Document, root: NodeId, map: &mut StyleMap) {
+        self.style_subtree_with_metrics(doc, root, map, |_| FontUnitMetrics::default());
+    }
+
+    /// Style a branch (or the whole document) with the selected face's font-relative
+    /// unit scales. The font provider is consulted only for declarations using ex/ch.
+    pub fn style_subtree_with_metrics(
+        &self,
+        doc: &Document,
+        root: NodeId,
+        map: &mut StyleMap,
+        metrics: impl FnMut(&ComputedValues) -> FontUnitMetrics,
+    ) {
+        let metrics = RefCell::new(metrics);
         let quirks_mode = doc.quirks_mode();
         let mut sheets: Vec<(&StyleSheet, Origin)> = vec![(ua_stylesheet(), Origin::UserAgent)];
         if quirks_mode == QuirksMode::Quirks {
@@ -155,7 +169,7 @@ impl Stylist {
                 .parent(node)
                 .and_then(|p| map.get(p).cloned())
                 .unwrap_or_else(|| initial.clone());
-            let style = cx.cascade(node, &parent, root_font_size);
+            let style = cx.cascade(node, &parent, root_font_size, &|s| metrics.borrow_mut()(s));
             if doc.parent(node) == Some(NodeId::DOCUMENT) {
                 root_font_size = style.font_size;
             }
@@ -183,7 +197,13 @@ struct Applicable<'d> {
 }
 
 impl Cascade<'_> {
-    fn cascade(&self, node: NodeId, parent: &ComputedValues, root_font_size: f32) -> ComputedValues {
+    fn cascade(
+        &self,
+        node: NodeId,
+        parent: &ComputedValues,
+        root_font_size: f32,
+        metrics: &dyn Fn(&ComputedValues) -> FontUnitMetrics,
+    ) -> ComputedValues {
         let element = DomElement { doc: self.doc, node };
         let mut hints = Vec::new();
         self.hints.hints(self.doc, node, &mut hints);
@@ -291,10 +311,25 @@ impl Cascade<'_> {
             }
         }
         style.custom = custom;
+        // A namespaced xml:lang takes precedence. An explicitly empty attribute
+        // makes the language unknown, even when an ancestor declared one.
+        let lang = self.doc.element(node).and_then(|e| {
+            e.attrs
+                .iter()
+                .find(|a| a.name.ns == Some(lhtml_dom::Namespace::Xml) && a.name.local == "lang")
+                .map(|a| a.value.as_str())
+                .or_else(|| e.attr("lang"))
+        });
+        style.language = match lang {
+            Some("") => None,
+            Some(tag) => Some(Arc::from(tag)),
+            None => parent.language.clone(),
+        };
         let quirks_mode = self.doc.quirks_mode();
         let mut cx = ComputeContext {
             parent,
             lengths: LengthContext {
+                font_metrics: &|| metrics(parent),
                 font_size: parent.font_size,
                 root_font_size,
                 viewport_width: self.media.width,
@@ -310,22 +345,33 @@ impl Cascade<'_> {
                 other => Some(other.clone()),
             }
         };
-        // font-size first: em units elsewhere are relative to it
-        if let Some(declaration) = winners[LonghandId::FontSize.index()]
-            && let Some(declaration) = resolve(declaration, &style)
-        {
-            style.apply(&declaration, &cx);
+        // Font properties first. A font-relative font-size uses the parent face and
+        // size; other lengths use this element's selected face at its computed size.
+        let font_properties = [
+            LonghandId::FontSize,
+            LonghandId::FontFamily,
+            LonghandId::FontWeight,
+            LonghandId::FontStyle,
+            LonghandId::FontVariationSettings,
+            LonghandId::FontOpticalSizing,
+        ];
+        for id in font_properties {
+            if let Some(declaration) = winners[id.index()].take()
+                && let Some(declaration) = resolve(declaration, &style)
+            {
+                style.apply(&declaration, &cx);
+            }
         }
         cx.lengths.font_size = style.font_size;
+        let units = OnceCell::new();
         for &id in LonghandId::ALL {
-            if id == LonghandId::FontSize {
-                continue;
-            }
             let Some(declaration) = winners[id.index()] else {
                 continue;
             };
             match resolve(declaration, &style) {
-                Some(declaration) => style.apply(&declaration, &cx),
+                Some(declaration) => {
+                    style.apply_with_metrics(&declaration, &cx, &|s| *units.get_or_init(|| metrics(s)));
+                }
                 // invalid at computed-value time: unset
                 None => {
                     if id.inherited() {
@@ -448,6 +494,29 @@ mod tests {
             second.margin_left,
             ComputedLengthOrAuto::Length(ComputedLength::Px(32.0))
         );
+    }
+
+    #[test]
+    fn relative_units_select_the_parent_then_the_element_face() {
+        let (doc, ids) = page(&[("p", &[])]);
+        let mut stylist = Stylist::new(MediaContext::screen(800.0, 600.0));
+        stylist.add_stylesheet(author(
+            "body {font-size:20px} p {font-size:2ch; font-weight:bold; padding:1ex 1ch}",
+        ));
+        let mut styles = StyleMap::default();
+        let mut weights = Vec::new();
+        stylist.style_subtree_with_metrics(&doc, NodeId::DOCUMENT, &mut styles, |style| {
+            weights.push(style.font_weight);
+            FontUnitMetrics {
+                x_height: (style.font_weight == 700).then_some(0.6),
+                zero_advance: (style.font_weight == 400).then_some(0.75),
+            }
+        });
+        let p = styles.get(ids[2]).unwrap();
+        assert_eq!(weights, [400, 700]);
+        assert_eq!(p.font_size, 30.0);
+        assert_eq!(p.padding_top, ComputedLength::Px(18.0));
+        assert_eq!(p.padding_left, ComputedLength::Px(15.0)); // this face lacks a zero
     }
 
     #[test]

@@ -87,6 +87,15 @@ pub enum FontStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontOpticalSizing {
+    Auto,
+    None,
+}
+
+/// Low-level OpenType coordinates, keyed by case-sensitive, four-byte axis tags.
+pub type FontVariationSettings = Arc<BTreeMap<[u8; 4], f32>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     Start,
     End,
@@ -104,6 +113,20 @@ pub enum WhiteSpace {
     PreWrap,
     PreLine,
     BreakSpaces,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WordBreak {
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverflowWrap {
+    Normal,
+    BreakWord,
+    Anywhere,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,13 +228,13 @@ impl CssWideKeyword {
 pub type CustomProperties = Arc<BTreeMap<String, Arc<Vec<ComponentValue>>>>;
 
 /// What computing a value needs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ComputeContext<'a> {
     /// The parent's computed values (the initial values for the root).
     pub parent: &'a ComputedValues,
     /// Font sizes and the viewport for lengths. While `font-size` itself is computed, its
     /// `font_size` is the parent's; afterwards it is the element's own.
-    pub lengths: LengthContext,
+    pub lengths: LengthContext<'a>,
     pub quirks_mode: QuirksMode,
 }
 
@@ -298,6 +321,8 @@ macro_rules! longhands {
         pub struct ComputedValues {
             $($(#[doc = $doc])* pub $field: $computed,)*
             pub custom: CustomProperties,
+            /// The inherited document language for shaping. An empty lang attribute resets it.
+            pub language: Option<Arc<str>>,
         }
 
         impl ComputedValues {
@@ -306,6 +331,7 @@ macro_rules! longhands {
                 ComputedValues {
                     $($field: $initial,)*
                     custom: CustomProperties::default(),
+                    language: None,
                 }
             }
 
@@ -326,8 +352,22 @@ macro_rules! longhands {
             /// Applies a declaration that has won the cascade for its property.
             /// `WithVariables` and `Custom` are resolved by the cascade before this.
             pub fn apply(&mut self, declaration: &PropertyDeclaration, cx: &ComputeContext<'_>) {
+                self.apply_with_metrics(declaration, cx, &|_| (cx.lengths.font_metrics)());
+            }
+
+            /// Resolves ex/ch against the style as it stands after its font properties
+            /// have been computed. The caller supplies the parent's face for font-size.
+            pub(crate) fn apply_with_metrics(
+                &mut self,
+                declaration: &PropertyDeclaration,
+                cx: &ComputeContext<'_>,
+                metrics: &dyn Fn(&Self) -> crate::values::FontUnitMetrics,
+            ) {
                 match declaration {
-                    $(PropertyDeclaration::$variant(value) => self.$field = $compute(value, cx),)*
+                    $(PropertyDeclaration::$variant(value) => {
+                        let lengths = LengthContext { font_metrics: &|| metrics(self), ..cx.lengths };
+                        self.$field = $compute(value, &ComputeContext { lengths, ..*cx });
+                    },)*
                     PropertyDeclaration::CssWide(id, keyword) => {
                         let inherit = match keyword {
                             CssWideKeyword::Inherit => true,
@@ -467,15 +507,33 @@ longhands! {
     /// `font-style`
     FontStyle("font-style", font_style: FontStyle => FontStyle,
         inherited: true, initial: FontStyle::Normal, parse: parse_font_style, compute: keep);
+    /// `font-optical-sizing`
+    FontOpticalSizing("font-optical-sizing", font_optical_sizing: FontOpticalSizing => FontOpticalSizing,
+        inherited: true, initial: FontOpticalSizing::Auto, parse: parse_font_optical_sizing, compute: keep);
+    /// `font-variation-settings`
+    FontVariationSettings("font-variation-settings", font_variation_settings: FontVariationSettings => FontVariationSettings,
+        inherited: true, initial: FontVariationSettings::default(), parse: parse_font_variation_settings, compute: keep);
     /// `line-height`
     LineHeight("line-height", line_height: LineHeight => ComputedLineHeight,
         inherited: true, initial: ComputedLineHeight::Normal, parse: parse_line_height, compute: compute_line_height);
+    /// Extra advance per typographic character, in px.
+    LetterSpacing("letter-spacing", letter_spacing: Length => f32,
+        inherited: true, initial: 0.0, parse: parse_letter_spacing, compute: compute_length);
+    /// Extra advance at word separators. Percentages resolve against the used font size.
+    WordSpacing("word-spacing", word_spacing: LengthPercentage => ComputedLength,
+        inherited: true, initial: ComputedLength::ZERO, parse: parse_word_spacing, compute: compute_length_percentage);
     /// `text-align`
     TextAlign("text-align", text_align: TextAlign => TextAlign,
         inherited: true, initial: TextAlign::Start, parse: parse_text_align, compute: keep);
     /// `white-space`
     WhiteSpace("white-space", white_space: WhiteSpace => WhiteSpace,
         inherited: true, initial: WhiteSpace::Normal, parse: parse_white_space, compute: keep);
+    /// `word-break`
+    WordBreak("word-break", word_break: WordBreak => WordBreak,
+        inherited: true, initial: WordBreak::Normal, parse: parse_word_break, compute: keep);
+    /// `overflow-wrap`
+    OverflowWrap("overflow-wrap", overflow_wrap: OverflowWrap => OverflowWrap,
+        inherited: true, initial: OverflowWrap::Normal, parse: parse_overflow_wrap, compute: keep);
     /// `visibility`
     Visibility("visibility", visibility: Visibility => Visibility,
         inherited: true, initial: Visibility::Visible, parse: parse_visibility, compute: keep);
@@ -823,6 +881,37 @@ fn parse_font_style(input: &mut ValueParser<'_>) -> Option<FontStyle> {
     )
 }
 
+fn parse_font_optical_sizing(input: &mut ValueParser<'_>) -> Option<FontOpticalSizing> {
+    keyword_of(
+        input,
+        &[("auto", FontOpticalSizing::Auto), ("none", FontOpticalSizing::None)],
+    )
+}
+
+fn parse_font_variation_settings(input: &mut ValueParser<'_>) -> Option<FontVariationSettings> {
+    let mut settings = BTreeMap::new();
+    if input.keyword("normal") {
+        return Some(Arc::new(settings));
+    }
+    loop {
+        let Token::String(name) = input.next_token()? else {
+            return None;
+        };
+        let tag = <[u8; 4]>::try_from(name.as_bytes()).ok()?;
+        let value = input.number()?;
+        if !tag.iter().all(|byte| (0x20..=0x7e).contains(byte)) || !value.is_finite() {
+            return None;
+        }
+        settings.insert(tag, value);
+        if input.is_exhausted() {
+            return Some(Arc::new(settings));
+        }
+        if !matches!(input.next_token(), Some(Token::Comma)) {
+            return None;
+        }
+    }
+}
+
 fn parse_line_height(input: &mut ValueParser<'_>) -> Option<LineHeight> {
     if input.keyword("normal") {
         return Some(LineHeight::Normal);
@@ -831,6 +920,20 @@ fn parse_line_height(input: &mut ValueParser<'_>) -> Option<LineHeight> {
         return (n >= 0.0).then_some(LineHeight::Number(n));
     }
     input.non_negative_length_percentage().map(LineHeight::Length)
+}
+
+fn parse_letter_spacing(input: &mut ValueParser<'_>) -> Option<Length> {
+    if input.keyword("normal") {
+        return Some(Length::px(0.0));
+    }
+    input.length()
+}
+
+fn parse_word_spacing(input: &mut ValueParser<'_>) -> Option<LengthPercentage> {
+    if input.keyword("normal") {
+        return Some(LengthPercentage::zero());
+    }
+    input.length_percentage()
 }
 
 fn parse_text_align(input: &mut ValueParser<'_>) -> Option<TextAlign> {
@@ -868,6 +971,28 @@ fn parse_visibility(input: &mut ValueParser<'_>) -> Option<Visibility> {
             ("visible", Visibility::Visible),
             ("hidden", Visibility::Hidden),
             ("collapse", Visibility::Collapse),
+        ],
+    )
+}
+
+fn parse_word_break(input: &mut ValueParser<'_>) -> Option<WordBreak> {
+    keyword_of(
+        input,
+        &[
+            ("normal", WordBreak::Normal),
+            ("break-all", WordBreak::BreakAll),
+            ("keep-all", WordBreak::KeepAll),
+        ],
+    )
+}
+
+fn parse_overflow_wrap(input: &mut ValueParser<'_>) -> Option<OverflowWrap> {
+    keyword_of(
+        input,
+        &[
+            ("normal", OverflowWrap::Normal),
+            ("break-word", OverflowWrap::BreakWord),
+            ("anywhere", OverflowWrap::Anywhere),
         ],
     )
 }
@@ -1381,6 +1506,7 @@ mod tests {
         let cx = ComputeContext {
             parent: &parent,
             lengths: LengthContext {
+                font_metrics: &crate::values::FontUnitMetrics::default,
                 font_size: 16.0,
                 root_font_size: 16.0,
                 viewport_width: 800.0,

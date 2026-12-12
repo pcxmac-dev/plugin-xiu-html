@@ -7,9 +7,8 @@
 //!   matching by family, weight, style and stretch, shaping a run with its direction,
 //!   script and language, font metrics) and [`GlyphRasterizer`] (a glyph's image, for the
 //!   CLI's test rasterizer; Xiu draws glyphs itself).
-//! - Font instances: a [`FontId`] names a face at the variation coordinates it is shaped
-//!   with (a variable face's `wght`) and with the synthesis its drawer applies (bold,
-//!   oblique), so what is drawn is what layout measured ([`FaceInfo`]).
+//! - Font instances: a [`FontId`] names a face with the variation coordinates and
+//!   synthesis its drawer applies ([`FaceInfo`]). The cosmic shaper accepts weight only.
 //! - Unicode below layout ([`unicode`]): line breaking opportunities (UAX #14), bidi
 //!   levels (UAX #9), script runs (UAX #24) and graphemes (UAX #29).
 //! - Two implementations: [`CosmicTextSystem`] over cosmic-text 0.19, the text stack Xiu
@@ -75,6 +74,10 @@ pub struct FontQuery {
     pub style: FontStyle,
     /// A percentage of the normal width (100).
     pub stretch: f32,
+    /// Requested coordinates after face matching. Unknown axes are ignored by each face.
+    pub variations: std::sync::Arc<std::collections::BTreeMap<[u8; 4], f32>>,
+    /// Automatic optical size when enabled, overridden by an explicit `opsz` coordinate.
+    pub optical_size: Option<f32>,
 }
 
 impl Default for FontQuery {
@@ -84,6 +87,8 @@ impl Default for FontQuery {
             weight: 400,
             style: FontStyle::Normal,
             stretch: 100.0,
+            variations: Default::default(),
+            optical_size: None,
         }
     }
 }
@@ -111,6 +116,8 @@ pub struct FontVariation {
 impl FontVariation {
     /// The weight axis.
     pub const WGHT: [u8; 4] = *b"wght";
+    /// The optical size axis.
+    pub const OPSZ: [u8; 4] = *b"opsz";
 
     pub const fn new(tag: [u8; 4], value: f32) -> FontVariation {
         FontVariation { tag, value }
@@ -154,9 +161,8 @@ impl FontSynthesis {
     }
 }
 
-/// What a face instance is: a face, at the variation coordinates it was shaped with, with
-/// the synthesis its drawer applies. It is what the display list's font table carries for
-/// it.
+/// A face and the variation coordinates and synthesis its drawer applies, as carried in
+/// the display list's font table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceInfo {
     pub id: FontId,
@@ -173,8 +179,7 @@ pub struct FaceInfo {
     /// [`fingerprint`] of the font file's bytes: the face's identity across machines.
     pub fingerprint: [u8; 32],
     pub source: FaceSource,
-    /// The axis values it was shaped with: a variable face's `wght` (from the weight asked,
-    /// within the axis's range); empty for a face without axes.
+    /// Axis coordinates for this instance, clamped to the face's supported ranges.
     pub variations: Vec<FontVariation>,
     pub synthesis: FontSynthesis,
 }
@@ -187,7 +192,10 @@ pub struct FontMetrics {
     /// Below the baseline, positive.
     pub descent: f32,
     pub line_gap: f32,
+    /// The face's x-height (or the top of its x glyph), with the CSS 0.5em fallback.
     pub x_height: f32,
+    /// Horizontal advance of this face's U+0030, absent if it has no zero or advance.
+    pub zero_advance: Option<f32>,
     pub cap_height: f32,
     /// From the baseline to the underline's top, positive below.
     pub underline_offset: f32,
@@ -288,8 +296,8 @@ pub trait TextSystem {
     fn metrics(&mut self, font: FontId) -> Option<FontMetrics>;
     /// Shapes one run, falling back to other faces for characters the first lacks. The text
     /// holds no paragraph separator: layout splits lines at forced breaks first. Each glyph
-    /// names the instance it was shaped with: the request's weight on a variable face, and
-    /// the synthesis the face needs for the request's weight and style.
+    /// names the instance to draw, with the variations and synthesis chosen for its face.
+    /// The shaping backend's supported axes are documented in GAPS.md.
     fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun;
     /// Adds font data (a web font, a font shipped with the browser build); the faces it
     /// held.

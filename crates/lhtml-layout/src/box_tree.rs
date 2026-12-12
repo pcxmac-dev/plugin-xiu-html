@@ -500,6 +500,7 @@ pub(crate) fn anonymous_style(parent: &ComputedValues) -> ComputedValues {
         }
     }
     style.custom = parent.custom.clone();
+    style.language = parent.language.clone();
     style.display = Display::Block;
     style
 }

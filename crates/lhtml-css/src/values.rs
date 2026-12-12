@@ -65,9 +65,18 @@ impl LengthUnit {
     }
 }
 
-/// What resolving a length needs: the font sizes and the viewport.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LengthContext {
+/// Font-relative unit scales, in ems of the selected face. A missing metric uses 0.5em.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontUnitMetrics {
+    pub x_height: Option<f32>,
+    pub zero_advance: Option<f32>,
+}
+
+/// What resolving a length needs: the font sizes, face metrics and viewport.
+#[derive(Clone, Copy)]
+pub struct LengthContext<'a> {
+    /// Looked up only when a declaration uses a face-dependent unit.
+    pub font_metrics: &'a dyn Fn() -> FontUnitMetrics,
     /// The element's computed `font-size` (its parent's, when `font-size` itself is resolved).
     pub font_size: f32,
     /// The root element's computed `font-size`.
@@ -91,9 +100,8 @@ impl Length {
         }
     }
 
-    /// The length in CSS pixels, clamped to [`MAX_LENGTH`]. `ex` and `ch` use 0.5em until the
-    /// text interface's font metrics reach the cascade (GAPS.md's expected list).
-    pub fn to_px(self, cx: &LengthContext) -> f32 {
+    /// The length in CSS pixels, clamped to [`MAX_LENGTH`].
+    pub fn to_px(self, cx: &LengthContext<'_>) -> f32 {
         let v = self.value;
         clamp_length(match self.unit {
             LengthUnit::Px => v,
@@ -105,7 +113,8 @@ impl Length {
             LengthUnit::Pc => v * 16.0,
             LengthUnit::Em => v * cx.font_size,
             LengthUnit::Rem => v * cx.root_font_size,
-            LengthUnit::Ex | LengthUnit::Ch => v * cx.font_size * 0.5,
+            LengthUnit::Ex => v * cx.font_size * (cx.font_metrics)().x_height.unwrap_or(0.5),
+            LengthUnit::Ch => v * cx.font_size * (cx.font_metrics)().zero_advance.unwrap_or(0.5),
             LengthUnit::Vw => v * cx.viewport_width / 100.0,
             LengthUnit::Vh => v * cx.viewport_height / 100.0,
             LengthUnit::Vmin => v * cx.viewport_width.min(cx.viewport_height) / 100.0,
@@ -126,7 +135,7 @@ impl LengthPercentage {
         LengthPercentage::Length(Length::px(0.0))
     }
 
-    pub fn compute(&self, cx: &LengthContext) -> ComputedLength {
+    pub fn compute(&self, cx: &LengthContext<'_>) -> ComputedLength {
         match *self {
             LengthPercentage::Length(l) => ComputedLength::Px(l.to_px(cx)),
             LengthPercentage::Percentage(p) => ComputedLength::Percent(p),
@@ -142,7 +151,7 @@ pub enum LengthPercentageOrAuto {
 }
 
 impl LengthPercentageOrAuto {
-    pub fn compute(&self, cx: &LengthContext) -> ComputedLengthOrAuto {
+    pub fn compute(&self, cx: &LengthContext<'_>) -> ComputedLengthOrAuto {
         match self {
             LengthPercentageOrAuto::Auto => ComputedLengthOrAuto::Auto,
             LengthPercentageOrAuto::LengthPercentage(lp) => ComputedLengthOrAuto::Length(lp.compute(cx)),
@@ -673,6 +682,7 @@ mod tests {
     #[test]
     fn lengths_resolve_to_pixels() {
         let cx = LengthContext {
+            font_metrics: &FontUnitMetrics::default,
             font_size: 20.0,
             root_font_size: 16.0,
             viewport_width: 800.0,
@@ -681,6 +691,8 @@ mod tests {
         let px = |value, unit| Length { value, unit }.to_px(&cx);
         assert_eq!(px(2.0, LengthUnit::Em), 40.0);
         assert_eq!(px(1.0, LengthUnit::Rem), 16.0);
+        assert_eq!(px(1.0, LengthUnit::Ex), 10.0);
+        assert_eq!(px(1.0, LengthUnit::Ch), 10.0);
         assert_eq!(px(1.0, LengthUnit::In), 96.0);
         assert_eq!(px(12.0, LengthUnit::Pt), 16.0);
         assert_eq!(px(10.0, LengthUnit::Vw), 80.0);

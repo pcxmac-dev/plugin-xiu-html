@@ -72,21 +72,24 @@ fn text_fragments(html: &str, text: &mut dyn TextSystem) -> Vec<TextFragment> {
 fn shaping_gets_the_content_language_and_script_of_each_run() {
     let mut recorder = RecordedRuns::default();
     let fragments = text_fragments(
-        "<!doctype html><html lang=sr><body><span>abβγ</span><i lang=tr>x</i><b lang=''>y</b></body>",
+        "<!doctype html><html lang=sr><body><span>abβγ</span><i lang=tr>x</i><b lang=''>y</b>\
+         <svg lang='de' xml:lang='fr'><text>z</text></svg></body>",
         &mut recorder,
     );
-    let runs: Vec<_> = recorder
+    let mut runs: Vec<_> = recorder
         .runs
         .iter()
         .map(|(s, script, lang)| (s.as_str(), script.as_ref().map(Script::as_str), lang.as_deref()))
         .collect();
+    runs.sort_unstable();
     assert_eq!(
         runs,
         [
             ("ab", Some("Latn"), Some("sr")),
-            ("βγ", Some("Grek"), Some("sr")),
             ("x", Some("Latn"), Some("tr")),
             ("y", Some("Latn"), None),
+            ("z", Some("Latn"), Some("fr")),
+            ("βγ", Some("Grek"), Some("sr")),
         ]
     );
     let glyphs = &fragments[0].glyphs;
@@ -99,7 +102,8 @@ fn word_spacing_moves_glyphs_and_resolves_inherited_percentages_at_the_used_font
     let fragments = text_fragments(
         "<!doctype html><body style='font-size:20px;word-spacing:50%'>\
         <span style='font-size:10px'>a  b&nbsp;c</span><span style='word-spacing:-3px'>d e</span>\
-        <span style='word-spacing:normal'>f g</span></body>",
+        <span style='word-spacing:normal'>f g</span>\
+        <span style='letter-spacing:2px;word-spacing:3px'>h i</span></body>",
         &mut FixedTextSystem::new(),
     );
     let positions = |index: usize| fragments[index].glyphs.iter().map(|g| g.x).collect::<Vec<_>>();
@@ -107,4 +111,5 @@ fn word_spacing_moves_glyphs_and_resolves_inherited_percentages_at_the_used_font
     assert_eq!(fragments[0].rect.width, 60.0);
     assert_eq!(positions(1), [0.0, 20.0, 37.0]);
     assert_eq!(positions(2), [0.0, 20.0, 40.0]);
+    assert_eq!(positions(3), [0.0, 22.0, 47.0]);
 }

@@ -43,7 +43,7 @@ mod fragment;
 mod inline;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{FontFamily, GenericFamily};
+use lhtml_css::properties::{FontFamily, FontOpticalSizing, GenericFamily};
 use lhtml_text::{Family, FontQuery, FontStyle};
 
 pub use box_tree::{
@@ -145,8 +145,7 @@ impl Edges {
     }
 }
 
-/// What the text system is asked for to draw an element's text: its `font-family` list,
-/// `font-weight` and `font-style` (`font-stretch` is not in the registry yet).
+/// The font matching inputs and variation coordinates for an element's text.
 pub fn font_query(style: &ComputedValues) -> FontQuery {
     let families = style
         .font_family
@@ -170,6 +169,8 @@ pub fn font_query(style: &ComputedValues) -> FontQuery {
             lhtml_css::properties::FontStyle::Oblique => FontStyle::Oblique,
         },
         stretch: 100.0,
+        variations: style.font_variation_settings.clone(),
+        optical_size: (style.font_optical_sizing == FontOpticalSizing::Auto).then_some(style.font_size),
     }
 }
 

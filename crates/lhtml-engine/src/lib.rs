@@ -601,11 +601,22 @@ impl<T: TextSystem + Send> Engine<T> {
             )));
         }
         let mut dirty = std::collections::HashSet::new();
+        let mut font_metrics = |style: &lhtml_css::ComputedValues| {
+            let metrics = self
+                .text
+                .match_font(&lhtml_layout::font_query(style))
+                .and_then(|face| self.text.metrics(face));
+            lhtml_css::values::FontUnitMetrics {
+                x_height: metrics.map(|m| m.x_height),
+                zero_advance: metrics.and_then(|m| m.zero_advance),
+            }
+        };
         if changed.is_empty() {
-            session.styles = stylist.style_document(&session.document);
+            session.styles = StyleMap::default();
+            stylist.style_subtree_with_metrics(&session.document, NodeId::DOCUMENT, &mut session.styles, font_metrics);
         } else {
             for &n in changed {
-                stylist.style_subtree(&session.document, n, &mut session.styles);
+                stylist.style_subtree_with_metrics(&session.document, n, &mut session.styles, &mut font_metrics);
                 dirty.insert(n);
                 dirty.extend(session.document.ancestors(n));
                 dirty.extend(session.document.descendants(n));

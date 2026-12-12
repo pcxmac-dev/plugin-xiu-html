@@ -457,8 +457,8 @@ pub struct FontDescriptor {
     /// The font file's: glyph ids mean something only in that file.
     pub fingerprint: Fingerprint,
     pub source: FontSource,
-    /// The axis values the runs were shaped at: a variable face's `wght` for the weight
-    /// asked; empty for a face without axes. At most [`MAX_VARIATIONS`].
+    /// The instance's axis coordinates for drawing, including any requested optical size.
+    /// Empty for a face without axes. At most [`MAX_VARIATIONS`].
     pub variations: Vec<FontVariation>,
     pub synthesis: FontSynthesis,
 }

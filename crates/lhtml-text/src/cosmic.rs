@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use cosmic_text::skrifa::prelude::{FontRef, MetadataProvider, Size, Tag};
+use cosmic_text::skrifa::raw::TableProvider;
 use cosmic_text::{
     Attrs, AttrsList, CacheKeyFlags, FeatureTag, FontFeatures, FontSystem, Hinting, ShapeLine, Shaping, Wrap, fontdb,
 };
@@ -60,8 +62,15 @@ struct BaseFace {
     /// The face's names, weight, style, stretch, index, fingerprint and source (`id`,
     /// `variations` and `synthesis` are the instance's).
     info: FaceInfo,
-    /// The `wght` axis's range, for a variable face.
-    weight_axis: Option<(f32, f32)>,
+    /// Supported design axes in the font's order, including their usable ranges.
+    axes: Arc<[AxisRange]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AxisRange {
+    tag: [u8; 4],
+    min: f32,
+    max: f32,
 }
 
 /// An instance's identity: its face, its variations and its synthesis (floats as bits).
@@ -80,6 +89,8 @@ pub struct CosmicTextSystem {
     /// Our face table: the instances matched, shaped or asked for so far.
     faces: Vec<FaceInfo>,
     db_ids: Vec<fontdb::ID>,
+    /// Font-relative units and line metrics are independent of size for a given instance.
+    metrics: HashMap<FontId, FontMetrics>,
     instances: HashMap<InstanceKey, FontId>,
     bases: HashMap<fontdb::ID, BaseFace>,
     /// Lower-cased family name to the database's spelling: CSS compares family names
@@ -122,6 +133,7 @@ impl CosmicTextSystem {
             scale: ScaleContext::new(),
             faces: Vec::new(),
             db_ids: Vec::new(),
+            metrics: HashMap::new(),
             instances: HashMap::new(),
             bases: HashMap::new(),
             family_names: HashMap::new(),
@@ -194,23 +206,28 @@ impl CosmicTextSystem {
         }
     }
 
-    /// A database face as read once: its names and the rest, and its weight axis.
+    /// A database face as read once, including its variation axis ranges.
     fn base_face(&mut self, id: fontdb::ID) -> Option<BaseFace> {
         if let Some(base) = self.bases.get(&id) {
             return Some(base.clone());
         }
         let db = self.fonts.db();
         let face = db.face(id)?;
-        let (fingerprint, weight_axis) = db
+        let (fingerprint, axes) = db
             .with_face_data(id, |data, index| {
-                let axis = swash::FontRef::from_index(data, index as usize).and_then(|font| {
-                    font.variations()
-                        .find_by_tag(swash::Tag::from_be_bytes(FontVariation::WGHT))
-                        .map(|axis| (axis.min_value(), axis.max_value()))
-                });
-                (fingerprint(data), axis)
+                let axes = swash::FontRef::from_index(data, index as usize)
+                    .into_iter()
+                    .flat_map(|font| font.variations())
+                    .filter(|axis| axis.min_value() <= axis.max_value())
+                    .map(|axis| AxisRange {
+                        tag: axis.tag().to_be_bytes(),
+                        min: axis.min_value(),
+                        max: axis.max_value(),
+                    })
+                    .collect();
+                (fingerprint(data), axes)
             })
-            .unwrap_or(([0; 32], None));
+            .unwrap_or_default();
         let info = FaceInfo {
             id: FontId(u32::MAX),
             family: face.families.first().map(|(n, _)| n.clone()).unwrap_or_default(),
@@ -233,34 +250,39 @@ impl CosmicTextSystem {
             variations: Vec::new(),
             synthesis: FontSynthesis::default(),
         };
-        let base = BaseFace { info, weight_axis };
+        let base = BaseFace { info, axes };
         self.bases.insert(id, base.clone());
         Some(base)
     }
 
-    /// The instance of a database face for a weight and style asked: a variable face at that
-    /// weight (within its axis), with the synthesis the face needs. `fake_italic` is
-    /// cosmic-text's own decision for a shaped glyph.
-    fn instance_at(
-        &mut self,
-        id: fontdb::ID,
-        weight: u16,
-        style: FontStyle,
-        fake_italic: Option<bool>,
-    ) -> Option<FontId> {
+    /// The chosen face at its supported coordinates and with the requested synthesis.
+    /// Explicit axis values override weight and optical size. `fake_italic` comes from
+    /// cosmic-text for a shaped glyph.
+    fn instance_at(&mut self, id: fontdb::ID, query: &FontQuery, fake_italic: Option<bool>) -> Option<FontId> {
         let base = self.base_face(id)?;
-        let weight = weight.clamp(1, 1000);
-        let variations = match base.weight_axis {
-            Some((min, max)) if min <= max => vec![FontVariation::new(
-                FontVariation::WGHT,
-                f32::from(weight).clamp(min, max),
-            )],
-            _ => Vec::new(),
-        };
-        let heaviest = base
-            .weight_axis
-            .map_or(base.info.weight, |(_, max)| max.clamp(0.0, 1000.0) as u16);
-        let mut synthesis = FontSynthesis::for_request(weight, style, heaviest, base.info.style);
+        let weight = query.weight.clamp(1, 1000);
+        let mut variations = Vec::new();
+        let mut heaviest = base.info.weight;
+        for axis in base.axes.iter() {
+            let automatic = match axis.tag {
+                FontVariation::WGHT => {
+                    heaviest = axis.max.clamp(0.0, 1000.0) as u16;
+                    Some(f32::from(weight))
+                }
+                FontVariation::OPSZ => query.optical_size,
+                _ => None,
+            };
+            if let Some(value) = query
+                .variations
+                .get(&axis.tag)
+                .copied()
+                .or(automatic)
+                .filter(|v| v.is_finite())
+            {
+                variations.push(FontVariation::new(axis.tag, value.clamp(axis.min, axis.max)));
+            }
+        }
+        let mut synthesis = FontSynthesis::for_request(weight, query.style, heaviest, base.info.style);
         if let Some(fake) = fake_italic {
             synthesis.oblique_degrees = if fake { FontSynthesis::OBLIQUE_DEGREES } else { 0.0 };
         }
@@ -393,11 +415,11 @@ impl TextSystem for CosmicTextSystem {
                 style,
             });
             if let Some(id) = found {
-                return self.instance_at(id, query.weight, query.style, None);
+                return self.instance_at(id, query, None);
             }
         }
         let any = self.fonts.db().faces().next()?.id;
-        self.instance_at(any, query.weight, query.style, None)
+        self.instance_at(any, query, None)
     }
 
     fn face(&self, font: FontId) -> Option<&FaceInfo> {
@@ -405,31 +427,53 @@ impl TextSystem for CosmicTextSystem {
     }
 
     fn metrics(&mut self, font: FontId) -> Option<FontMetrics> {
+        if let Some(cached) = self.metrics.get(&font) {
+            return Some(*cached);
+        }
         let id = self.db_id(font)?;
-        // cosmic-text reads a variable face's metrics at the weight it loads it with
-        let weight = fontdb::Weight(instance_weight(&self.faces[font.0 as usize]));
-        let loaded = self.fonts.get_font(id, weight)?;
-        let m = loaded.metrics();
+        let info = &self.faces[font.0 as usize];
+        let loaded = self.fonts.get_font(id, fontdb::Weight(instance_weight(info)))?;
+        let face = FontRef::from_index(loaded.data(), info.face_index).ok()?;
+        let location = face
+            .axes()
+            .location(info.variations.iter().map(|v| (Tag::new(&v.tag), v.value)));
+        let m = face.metrics(Size::unscaled(), &location);
         let upem = f32::from(m.units_per_em);
         if upem <= 0.0 {
             return None;
         }
         let ascent = m.ascent / upem;
         let descent = -m.descent / upem;
-        let x_height = m.x_height.map_or(0.5, |v| v / upem);
+        let charmap = face.charmap();
+        let glyphs = face.glyph_metrics(Size::unscaled(), &location);
+        let x_height = m
+            .x_height
+            .filter(|&v| v > 0.0)
+            .or_else(|| glyphs.bounds(charmap.map('x')?).map(|b| b.y_max).filter(|&v| v > 0.0))
+            .map_or(0.5, |v| v / upem);
+        // An absent hmtx reads as zero in skrifa. A real zero-width glyph is valid.
+        let zero_advance = face
+            .hmtx()
+            .ok()
+            .filter(|t| !t.h_metrics().is_empty())
+            .and_then(|_| glyphs.advance_width(charmap.map('0')?))
+            .map(|v| v / upem);
         let underline = m.underline.map(|d| (-d.offset / upem, d.thickness / upem));
         let strikeout = m.strikeout.map(|d| (d.offset / upem, d.thickness / upem));
-        Some(FontMetrics {
+        let metrics = FontMetrics {
             ascent,
             descent,
             line_gap: m.leading / upem,
             x_height,
+            zero_advance,
             cap_height: m.cap_height.map_or(ascent * 0.9, |v| v / upem),
             underline_offset: underline.map_or(0.1, |u| u.0),
             underline_thickness: underline.map_or(0.05, |u| u.1),
             strikeout_offset: strikeout.map_or(x_height / 2.0 + 0.025, |s| s.0),
             strikeout_thickness: strikeout.map_or(0.05, |s| s.1),
-        })
+        };
+        self.metrics.insert(font, metrics);
+        Some(metrics)
     }
 
     fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun {
@@ -443,7 +487,25 @@ impl TextSystem for CosmicTextSystem {
         let Some(primary) = self.match_font(request.font) else {
             return run;
         };
-        let family = self.faces[primary.0 as usize].family.clone();
+        let face = &self.faces[primary.0 as usize];
+        let family = face.family.clone();
+        let mut shaping_weight = fontdb::Weight(request.font.weight.clamp(1, 1000));
+        // Attrs uses the same integer for face selection and the weight axis. Pass an
+        // explicit coordinate only when doing so preserves the CSS-matched face.
+        if request.font.variations.contains_key(&FontVariation::WGHT)
+            && face.variations.iter().any(|v| v.tag == FontVariation::WGHT)
+        {
+            let weight = fontdb::Weight(instance_weight(face));
+            let selected = self.fonts.db().query(&fontdb::Query {
+                families: &[fontdb::Family::Name(&family)],
+                weight,
+                style: style_of(request.font.style),
+                stretch: stretch_keyword(request.font.stretch),
+            });
+            if selected == self.db_id(primary) {
+                shaping_weight = weight;
+            }
+        }
         // cosmic-text finds a paragraph's direction from its first strong character: a mark
         // of the direction asked comes first, and its glyphs are dropped below
         let mark = match request.direction {
@@ -460,7 +522,7 @@ impl TextSystem for CosmicTextSystem {
         }
         let mut attrs = Attrs::new()
             .family(fontdb::Family::Name(&family))
-            .weight(fontdb::Weight(request.font.weight.clamp(1, 1000)))
+            .weight(shaping_weight)
             .style(style_of(request.font.style))
             .stretch(stretch_keyword(request.font.stretch))
             .font_features(features);
@@ -476,16 +538,15 @@ impl TextSystem for CosmicTextSystem {
         let dropped: f32 = line.glyphs.iter().filter(|g| g.end <= prefix).map(|g| g.w).sum();
         let shift = kept.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
         let shift = if shift.is_finite() { shift } else { 0.0 };
-        // each glyph's instance: its face (fallback may bring others), the weight cosmic-text
-        // shaped a variable face at, and whether it fakes italic
-        let mut instances: HashMap<(fontdb::ID, u16, bool), Option<FontId>> = HashMap::new();
+        // Apply the run's query separately to each fallback face and synthesis.
+        let mut instances: HashMap<(fontdb::ID, bool), Option<FontId>> = HashMap::new();
         for g in kept {
             let fake_italic = g.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC);
-            let key = (g.font_id, g.font_weight.0, fake_italic);
+            let key = (g.font_id, fake_italic);
             let font = match instances.get(&key) {
                 Some(font) => *font,
                 None => {
-                    let font = self.instance_at(g.font_id, g.font_weight.0, request.font.style, Some(fake_italic));
+                    let font = self.instance_at(g.font_id, request.font, Some(fake_italic));
                     instances.insert(key, font);
                     font
                 }
@@ -524,7 +585,15 @@ impl TextSystem for CosmicTextSystem {
                     fontdb::Style::Oblique => FontStyle::Oblique,
                 };
                 let weight = face.weight.0;
-                self.instance_at(id, weight, style, None)
+                self.instance_at(
+                    id,
+                    &FontQuery {
+                        weight,
+                        style,
+                        ..Default::default()
+                    },
+                    None,
+                )
             })
             .collect()
     }
@@ -787,6 +856,19 @@ mod tests {
         assert_ne!(face.fingerprint, [0; 32]);
         let metrics = text.metrics(font).unwrap();
         assert!(metrics.ascent > 0.0 && metrics.descent >= 0.0);
+        if face.variations.is_empty() {
+            let bytes = text.font_file(font).unwrap();
+            let raw = swash::FontRef::from_index(&bytes, face.face_index as usize)
+                .unwrap()
+                .metrics(&[]);
+            if raw.x_height > 0.0 {
+                assert_eq!(metrics.x_height, raw.x_height / f32::from(raw.units_per_em));
+            }
+        }
+        let zero = text.shape(&request("0", &query));
+        if zero.glyphs.first().is_some_and(|g| g.font == font && g.glyph_id != 0) {
+            assert!((zero.width / 40.0 - metrics.zero_advance.unwrap()).abs() < 0.001);
+        }
         let request = ShapeRequest {
             text: "Hello world",
             font: &query,

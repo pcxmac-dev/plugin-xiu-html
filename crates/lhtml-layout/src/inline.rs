@@ -2,13 +2,16 @@
 //! and 10.8) at UAX #14's opportunities, each line's height from the strut and the inline
 //! boxes on it, aligned by `text-align`; and inline content's intrinsic widths.
 
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{ComputedLineHeight, TextAlign, WhiteSpace};
-use lhtml_text::unicode::line_breaks;
-use lhtml_text::{BreakOpportunity, Direction, ShapeRequest, ShapedGlyph};
+use lhtml_css::properties::{ComputedLineHeight, OverflowWrap, TextAlign, WhiteSpace, WordBreak};
+use lhtml_text::unicode::{
+    break_all_opportunities, grapheme_boundaries, keep_all_opportunities, normal_opportunities, script_runs,
+};
+use lhtml_text::{BreakOpportunity, Direction, FontQuery, Script, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem};
 
 use crate::box_tree::{BoxId, BoxKind, BoxTree, wraps};
 use crate::flow::{ContainingBlock, Layout, border, margins_auto_zero, padding};
@@ -21,6 +24,13 @@ const FIT_EPSILON: f32 = 1e-3;
 /// A piece of a text box from one line breaking opportunity to the next, shaped.
 #[derive(Clone, Debug)]
 pub(crate) struct Segment {
+    whole: TextPiece,
+    /// Optional subdivisions used only when a whole shaped word would overflow.
+    parts: Vec<TextPiece>,
+}
+
+#[derive(Clone, Debug)]
+struct TextPiece {
     /// Byte offsets in the box's text.
     pub(crate) start: usize,
     pub(crate) end: usize,
@@ -29,6 +39,9 @@ pub(crate) struct Segment {
     pub(crate) trailing: f32,
     /// Their `x` from the segment's start, clusters from its start.
     pub(crate) glyphs: Vec<ShapedGlyph>,
+    /// An ordinary word-break opportunity precedes this piece. Other subdivisions
+    /// are emergency opportunities from overflow-wrap.
+    regular: bool,
 }
 
 /// An element's first available font's vertical metrics at its size, in px.
@@ -44,9 +57,16 @@ pub(crate) struct FontInfo {
 enum Item {
     Start(BoxId),
     End(BoxId),
-    Text(BoxId),
+    Text(BoxId, Boundary),
     Atomic(BoxId),
     Break,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Boundary {
+    None,
+    Emergency,
+    Ordinary,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +76,7 @@ enum Piece {
     Text {
         id: BoxId,
         segment: usize,
+        part: Option<usize>,
     },
     /// An index in the laid-out atomic inlines.
     Atomic(usize),
@@ -73,6 +94,33 @@ struct LineSpec {
     has_content: bool,
 }
 
+impl LineSpec {
+    fn finish(&mut self, x: &mut f32, hang: &mut f32, lines: &mut Vec<Self>) {
+        self.width = *x - *hang;
+        lines.push(std::mem::take(self));
+        *x = 0.0;
+        *hang = 0.0;
+    }
+
+    fn add_text(&mut self, piece: Piece, text: &TextPiece, x: &mut f32, hang: &mut f32) {
+        self.pieces.push(piece);
+        self.has_content = true;
+        *x += text.width;
+        *hang = text.trailing;
+    }
+}
+
+/// Each group begins at a regular opportunity and may contain emergency breaks.
+fn regular_groups(mut parts: &[TextPiece]) -> impl Iterator<Item = &[TextPiece]> {
+    std::iter::from_fn(move || {
+        let (_, tail) = parts.split_first()?;
+        let end = tail.iter().position(|part| part.regular).map_or(parts.len(), |i| i + 1);
+        let (group, rest) = parts.split_at(end);
+        parts = rest;
+        Some(group)
+    })
+}
+
 fn collect(tree: &BoxTree, id: BoxId, out: &mut Vec<Item>) {
     for &child in &tree.get(id).children {
         match &tree.get(child).kind {
@@ -81,12 +129,62 @@ fn collect(tree: &BoxTree, id: BoxId, out: &mut Vec<Item>) {
                 collect(tree, child, out);
                 out.push(Item::End(child));
             }
-            BoxKind::Text(_) => out.push(Item::Text(child)),
+            BoxKind::Text(_) => out.push(Item::Text(child, Boundary::None)),
             BoxKind::LineBreak => out.push(Item::Break),
             BoxKind::InlineBlock | BoxKind::Replaced(_) => out.push(Item::Atomic(child)),
             // block-level boxes were wrapped apart from inline content when the tree was built
             BoxKind::Block | BoxKind::AnonymousBlock => {}
         }
+    }
+}
+
+/// Inline element boundaries do not create a break by themselves. Check the
+/// neighboring text together so a span can bisect a word or a grapheme.
+fn inline_items(tree: &BoxTree, id: BoxId) -> Vec<Item> {
+    let mut items = Vec::new();
+    collect(tree, id, &mut items);
+    let mut previous = None;
+    for item in &mut items {
+        match *item {
+            Item::Text(b, ref mut boundary) => {
+                let text = text_of(tree, b);
+                let style = &tree.get(b).style;
+                *boundary = match previous {
+                    Some(Item::Atomic(_)) => Boundary::Ordinary,
+                    Some(Item::Text(left, _)) => text_boundary(text_of(tree, left), text, style),
+                    _ => Boundary::None,
+                };
+                previous = Some(*item);
+            }
+            Item::Atomic(_) | Item::Break => previous = Some(*item),
+            Item::Start(_) | Item::End(_) => {}
+        }
+    }
+    items
+}
+
+fn text_boundary(left: &str, right: &str, style: &ComputedValues) -> Boundary {
+    if !wraps(style.white_space) {
+        return Boundary::None;
+    }
+    // Each box's text is scanned at most twice across all adjacent pairs.
+    let joined = [left, right].concat();
+    let opportunities = match style.word_break {
+        WordBreak::Normal => normal_opportunities(&joined),
+        WordBreak::KeepAll => keep_all_opportunities(&joined),
+        WordBreak::BreakAll => break_all_opportunities(&joined),
+    };
+    if opportunities
+        .binary_search_by_key(&left.len(), |&(offset, _)| offset)
+        .is_ok()
+    {
+        Boundary::Ordinary
+    } else if style.overflow_wrap != OverflowWrap::Normal
+        && grapheme_boundaries(&joined).binary_search(&left.len()).is_ok()
+    {
+        Boundary::Emergency
+    } else {
+        Boundary::None
     }
 }
 
@@ -106,6 +204,163 @@ fn text_of(tree: &BoxTree, id: BoxId) -> &str {
         BoxKind::Text(text) => text,
         _ => "",
     }
+}
+
+/// Intersect a line-break segment with the text box's script runs. Each request
+/// has one script and language, while glyph clusters remain relative to the segment.
+fn shape_segment(
+    system: &mut dyn TextSystem,
+    text: &str,
+    range: Range<usize>,
+    scripts: &[(Range<usize>, Script)],
+    style: &ComputedValues,
+    query: &FontQuery,
+) -> ShapedRun {
+    let mut segment = ShapedRun::default();
+    let spacing = style.word_spacing.resolve(Some(style.font_size));
+    let first = scripts.partition_point(|(r, _)| r.end <= range.start);
+    for (r, script) in &scripts[first..] {
+        if r.start >= range.end {
+            break;
+        }
+        let start = r.start.max(range.start);
+        let slice = &text[start..r.end.min(range.end)];
+        let mut run = system.shape(&ShapeRequest {
+            text: slice,
+            font: query,
+            size: style.font_size,
+            direction: Direction::Ltr,
+            script: Some(*script),
+            language: style.language.as_deref(),
+            features: &[],
+            letter_spacing: style.letter_spacing,
+        });
+        if spacing != 0.0 {
+            apply_word_spacing(&mut run, slice, spacing);
+        }
+        for g in &mut run.glyphs {
+            g.x += segment.width;
+            g.cluster += (start - range.start) as u32;
+        }
+        segment.width += run.width;
+        segment.ascent = segment.ascent.max(run.ascent);
+        segment.descent = segment.descent.max(run.descent);
+        if segment.glyphs.is_empty() {
+            segment.glyphs = run.glyphs;
+        } else {
+            segment.glyphs.append(&mut run.glyphs);
+        }
+    }
+    segment
+}
+
+/// Insert space after the entire shaped cluster so combining marks keep their
+/// placement. The shaper has already applied letter spacing to its advances.
+fn apply_word_spacing(run: &mut ShapedRun, text: &str, spacing: f32) {
+    let mut shift = 0.0;
+    for cluster in run.glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
+        for glyph in &mut *cluster {
+            glyph.x += shift;
+        }
+        let last = cluster.last_mut().unwrap();
+        let first_char = text.get(last.cluster as usize..).and_then(|s| s.chars().next());
+        if matches!(
+            first_char,
+            Some(' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}')
+        ) {
+            last.advance += spacing;
+            shift += spacing;
+        }
+    }
+    run.width += shift;
+}
+
+/// The additional boundaries inside a normally shaped segment, with ordinary breaks
+/// taking precedence over emergency ones at the same byte offset.
+fn additional_breaks(text: &str, style: &ComputedValues) -> Vec<(usize, bool)> {
+    if !wraps(style.white_space) {
+        return Vec::new();
+    }
+    let ordinary = if style.word_break == WordBreak::BreakAll {
+        break_all_opportunities(text)
+    } else {
+        Vec::new()
+    };
+    if style.overflow_wrap == OverflowWrap::Normal {
+        return ordinary.into_iter().map(|(end, _)| (end, true)).collect();
+    }
+    let mut ordinary = ordinary.into_iter().peekable();
+    grapheme_boundaries(text)
+        .into_iter()
+        .map(|end| {
+            let regular = ordinary.next_if(|&(offset, _)| offset == end).is_some();
+            (end, regular)
+        })
+        .collect()
+}
+
+/// Subdivide a shaped word at the available breaks, keeping its original kerning and
+/// joining forms. Only a cut through a shaper cluster (e.g. a ligature) needs new glyphs.
+fn split_at_breaks(
+    whole: &TextPiece,
+    breaks: &[(usize, bool)],
+    text: &str,
+    hangs: bool,
+    mut shape: impl FnMut(std::ops::Range<usize>) -> lhtml_text::ShapedRun,
+) -> Vec<TextPiece> {
+    if breaks.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::with_capacity(breaks.len() + 1);
+    let mut start = whole.start;
+    let mut regular = true;
+    for &(end, next_regular) in breaks.iter().chain(std::iter::once(&(whole.end, true))) {
+        parts.push(TextPiece {
+            start,
+            end,
+            width: 0.0,
+            trailing: 0.0,
+            glyphs: Vec::new(),
+            regular,
+        });
+        regular = next_regular;
+        start = end;
+    }
+    let mut pen = 0.0;
+    for glyph in &whole.glyphs {
+        let offset = whole.start + glyph.cluster as usize;
+        let index = breaks.partition_point(|&(end, _)| end <= offset);
+        let part = &mut parts[index];
+        part.glyphs.push(ShapedGlyph {
+            x: glyph.x - pen + part.width,
+            cluster: (offset - part.start) as u32,
+            ..*glyph
+        });
+        pen += glyph.advance;
+        part.width += glyph.advance;
+    }
+    // A piece without a cluster starting at its boundary shares a glyph with its
+    // predecessor. Re-shape both sides for the split form, leaving the whole run intact.
+    let mut through_cluster = false;
+    for part in parts.iter_mut().rev() {
+        let starts_cluster = part.glyphs.iter().any(|glyph| glyph.cluster == 0);
+        if !starts_cluster || through_cluster {
+            let split = shape(part.start..part.end);
+            part.glyphs = split.glyphs;
+            part.width = split.width;
+        }
+        through_cluster = !starts_cluster;
+        if hangs {
+            let kept = text[part.start..part.end].trim_end_matches(' ').len();
+            part.trailing = part
+                .glyphs
+                .iter()
+                .filter(|glyph| glyph.cluster as usize >= kept)
+                .map(|g| g.advance)
+                .sum();
+        }
+    }
+    parts
 }
 
 impl Layout<'_> {
@@ -158,9 +413,16 @@ impl Layout<'_> {
         let text = text_of(tree, id);
         let style = tree.get(id).style.clone();
         let query = font_query(&style);
+        let scripts = script_runs(text);
         // preserved spaces at a line's end hang except under break-spaces and pre
         let hangs = !matches!(style.white_space, WhiteSpace::BreakSpaces | WhiteSpace::Pre);
-        let mut ends: Vec<usize> = line_breaks(text)
+        let opportunities = if style.word_break == WordBreak::KeepAll && wraps(style.white_space) {
+            keep_all_opportunities(text)
+        } else {
+            normal_opportunities(text)
+        };
+        let subdivisions = additional_breaks(text, &style);
+        let mut ends: Vec<usize> = opportunities
             .into_iter()
             .filter(|&(offset, opportunity)| {
                 opportunity == BreakOpportunity::Allowed && offset > 0 && offset < text.len()
@@ -172,16 +434,7 @@ impl Layout<'_> {
         let mut start = 0;
         for end in ends {
             let slice = &text[start..end];
-            let run = self.text.shape(&ShapeRequest {
-                text: slice,
-                font: &query,
-                size: style.font_size,
-                direction: Direction::Ltr,
-                script: None,
-                language: None,
-                features: &[],
-                letter_spacing: 0.0,
-            });
+            let run = shape_segment(self.text, text, start..end, &scripts, &style, &query);
             let kept = slice.trim_end_matches(' ').len();
             let trailing = if hangs {
                 run.glyphs
@@ -192,13 +445,22 @@ impl Layout<'_> {
             } else {
                 0.0
             };
-            segments.push(Segment {
+            let whole = TextPiece {
                 start,
                 end,
                 width: run.width,
                 trailing,
                 glyphs: run.glyphs,
+                regular: true,
+            };
+            let first = subdivisions.partition_point(|&(offset, _)| offset <= start);
+            // Hanging spaces stay attached to the last visible unit.
+            let limit = if hangs { start + kept } else { end };
+            let last = subdivisions[first..].partition_point(|&(offset, _)| offset < limit);
+            let parts = split_at_breaks(&whole, &subdivisions[first..first + last], text, hangs, |range| {
+                shape_segment(self.text, text, range, &scripts, &style, &query)
             });
+            segments.push(Segment { whole, parts });
             start = end;
         }
         let segments = Rc::new(segments);
@@ -209,8 +471,7 @@ impl Layout<'_> {
     /// A block container's inline content as line boxes, stacked from y = 0.
     pub(crate) fn inline_content(&mut self, id: BoxId, cb: ContainingBlock) -> Vec<LineFragment> {
         let tree = self.tree;
-        let mut items = Vec::new();
-        collect(tree, id, &mut items);
+        let items = inline_items(tree, id);
         let (specs, atomics) = self.break_lines(&items, cb);
         let mut atomics: Vec<Option<BoxFragment>> = atomics.into_iter().map(Some).collect();
         let block_style = tree.get(id).style.clone();
@@ -241,15 +502,8 @@ impl Layout<'_> {
         let mut line = LineSpec::default();
         let mut x = 0.0;
         let mut hang = 0.0;
-        // whether the line may break before the next text (after a space or an atomic)
-        let mut break_after_previous = false;
-        let finish = |line: &mut LineSpec, x: &mut f32, hang: &mut f32, lines: &mut Vec<LineSpec>| {
-            line.width = *x - *hang;
-            lines.push(std::mem::take(line));
-            *x = 0.0;
-            *hang = 0.0;
-        };
-        for &item in items {
+        let continuations = self.word_continuations(items, available);
+        for (item_index, &item) in items.iter().enumerate() {
             match item {
                 Item::Start(b) => {
                     line.pieces.push(Piece::Start(b));
@@ -263,51 +517,135 @@ impl Layout<'_> {
                 }
                 Item::Break => {
                     line.forced = true;
-                    finish(&mut line, &mut x, &mut hang, &mut lines);
-                    break_after_previous = false;
+                    line.finish(&mut x, &mut hang, &mut lines);
                 }
                 Item::Atomic(b) => {
                     let fragment = self.atomic(b, cb);
                     let width = fragment.margin_box().width;
                     if wraps(tree.get(b).style.white_space) && line.has_content && x + width > available + FIT_EPSILON {
-                        finish(&mut line, &mut x, &mut hang, &mut lines);
+                        line.finish(&mut x, &mut hang, &mut lines);
                     }
                     line.pieces.push(Piece::Atomic(atomics.len()));
                     atomics.push(fragment);
                     line.has_content = true;
                     x += width;
                     hang = 0.0;
-                    break_after_previous = true;
                 }
-                Item::Text(b) => {
-                    let text = text_of(tree, b);
-                    let wrap = wraps(tree.get(b).style.white_space);
-                    for (i, segment) in self.segments(b).iter().enumerate() {
-                        let may_break = wrap
-                            && if i == 0 {
-                                break_after_previous && !text[segment.start..].starts_with(' ')
-                            } else {
-                                true
-                            };
-                        if may_break
-                            && line.has_content
-                            && x + segment.width - segment.trailing > available + FIT_EPSILON
-                        {
-                            finish(&mut line, &mut x, &mut hang, &mut lines);
+                Item::Text(b, before) => {
+                    let style = &tree.get(b).style;
+                    let wrap = wraps(style.white_space);
+                    let segments = self.segments(b);
+                    for (i, segment) in segments.iter().enumerate() {
+                        let may_break = wrap && (i != 0 || before == Boundary::Ordinary);
+                        let whole = &segment.whole;
+                        let fits = |x: f32, width: f32| x + width <= available + FIT_EPSILON;
+                        let width = whole.width - whole.trailing;
+                        let tail = if i + 1 == segments.len() {
+                            continuations[item_index]
+                        } else {
+                            0.0
+                        };
+                        let has_break_all = style.word_break == WordBreak::BreakAll
+                            && segment.parts.iter().skip(1).any(|part| part.regular);
+                        let ordinary_overflow = may_break && !has_break_all && !fits(x, width + tail);
+                        let emergency_overflow =
+                            before == Boundary::Emergency && segment.parts.is_empty() && !fits(x, width);
+                        if line.has_content && (ordinary_overflow || emergency_overflow) {
+                            line.finish(&mut x, &mut hang, &mut lines);
                         }
-                        line.pieces.push(Piece::Text { id: b, segment: i });
-                        line.has_content = true;
-                        x += segment.width;
-                        hang = segment.trailing;
+                        let piece = |part| Piece::Text {
+                            id: b,
+                            segment: i,
+                            part,
+                        };
+                        if segment.parts.is_empty() || fits(x, width + tail) {
+                            line.add_text(piece(None), whole, &mut x, &mut hang);
+                            continue;
+                        }
+                        let mut index = 0;
+                        for group in regular_groups(&segment.parts) {
+                            let width = group.iter().map(|p| p.width).sum::<f32>() - group[group.len() - 1].trailing;
+                            let width = if index + group.len() == segment.parts.len() {
+                                width + tail
+                            } else {
+                                width
+                            };
+                            if (index != 0 || may_break) && line.has_content && !fits(x, width) {
+                                line.finish(&mut x, &mut hang, &mut lines);
+                            }
+                            for part in group {
+                                if line.has_content
+                                    && !fits(x, part.width - part.trailing)
+                                    && (index != 0 || before == Boundary::Emergency)
+                                {
+                                    line.finish(&mut x, &mut hang, &mut lines);
+                                }
+                                line.add_text(piece(Some(index)), part, &mut x, &mut hang);
+                                index += 1;
+                            }
+                        }
                     }
-                    break_after_previous = text.ends_with(' ');
                 }
             }
         }
         if !line.pieces.is_empty() {
-            finish(&mut line, &mut x, &mut hang, &mut lines);
+            line.finish(&mut x, &mut hang, &mut lines);
         }
         (lines, atomics)
+    }
+
+    /// The following width up to an ordinary break when a word continues in the
+    /// next inline box. Without this lookahead an emergency break late in the word
+    /// could hide a space earlier on the same line.
+    fn word_continuations(&mut self, items: &[Item], available: f32) -> Vec<f32> {
+        let tree = self.tree;
+        let mut widths = vec![0.0; items.len()];
+        if items
+            .iter()
+            .filter(|item| matches!(item, Item::Text(..)))
+            .take(2)
+            .count()
+            < 2
+        {
+            return widths;
+        }
+        // Shape in document order, including when a font is first seen in a later span.
+        for item in items {
+            if let Item::Text(b, _) = item {
+                self.segments(*b);
+            }
+        }
+        let mut following = None;
+        for (index, &item) in items.iter().enumerate().rev() {
+            match item {
+                Item::Text(b, before) => {
+                    widths[index] = following.unwrap_or(0.0);
+                    if before == Boundary::Ordinary {
+                        following = None;
+                        continue;
+                    }
+                    let segments = &self.segments[&b];
+                    let first = &segments[0];
+                    let ordinary = first.parts.iter().skip(1).position(|part| part.regular);
+                    following = Some(if let Some(pos) = ordinary {
+                        let head = &first.parts[..=pos];
+                        head.iter().map(|p| p.width).sum::<f32>() - head[pos].trailing
+                    } else if segments.len() == 1 && following.is_some() {
+                        first.whole.width + widths[index]
+                    } else {
+                        first.whole.width - first.whole.trailing
+                    });
+                }
+                Item::Start(b) | Item::End(b) => {
+                    if let Some(width) = &mut following {
+                        let (left, right) = inline_edges(&tree.get(b).style, available);
+                        *width += if matches!(item, Item::Start(_)) { left } else { right };
+                    }
+                }
+                Item::Break | Item::Atomic(_) => following = None,
+            }
+        }
+        widths
     }
 
     /// Places one line's pieces: the line's height from the strut and everything on it,
@@ -394,9 +732,10 @@ impl Layout<'_> {
                     }
                     last_text = None;
                 }
-                Piece::Text { id, segment } => {
+                Piece::Text { id, segment, part } => {
                     let segments = self.segments(id);
                     let segment = &segments[segment];
+                    let segment = part.map_or(&segment.whole, |index| &segment.parts[index]);
                     let text = &text_of(tree, id)[segment.start..segment.end];
                     match last_text {
                         Some((box_id, index, text_start)) if box_id == id => {
@@ -497,8 +836,7 @@ impl Layout<'_> {
     /// width (its widest line when only forced breaks break it).
     pub(crate) fn inline_intrinsic_widths(&mut self, id: BoxId) -> (f32, f32) {
         let tree = self.tree;
-        let mut items = Vec::new();
-        collect(tree, id, &mut items);
+        let items = inline_items(tree, id);
         let (mut min, mut max) = (0.0f32, 0.0f32);
         let (mut line, mut unbreakable, mut hang) = (0.0f32, 0.0f32, 0.0f32);
         for item in items {
@@ -524,16 +862,35 @@ impl Layout<'_> {
                     unbreakable = 0.0;
                     hang = 0.0;
                 }
-                Item::Text(b) => {
-                    let wrap = wraps(tree.get(b).style.white_space);
-                    for segment in self.segments(b).iter() {
-                        if wrap {
+                Item::Text(b, before) => {
+                    let style = &tree.get(b).style;
+                    let wrap = wraps(style.white_space);
+                    for (i, segment) in self.segments(b).iter().enumerate() {
+                        if wrap
+                            && (i != 0
+                                || before == Boundary::Ordinary
+                                || before == Boundary::Emergency && style.overflow_wrap == OverflowWrap::Anywhere)
+                        {
                             unbreakable = 0.0;
                         }
-                        unbreakable += segment.width;
-                        min = min.max(unbreakable - segment.trailing);
-                        line += segment.width;
-                        hang = segment.trailing;
+                        let whole = &segment.whole;
+                        if segment.parts.is_empty()
+                            || (style.word_break != WordBreak::BreakAll
+                                && style.overflow_wrap != OverflowWrap::Anywhere)
+                        {
+                            unbreakable += whole.width;
+                            min = min.max(unbreakable - whole.trailing);
+                        } else {
+                            for (j, part) in segment.parts.iter().enumerate() {
+                                if j != 0 && (part.regular || style.overflow_wrap == OverflowWrap::Anywhere) {
+                                    unbreakable = 0.0;
+                                }
+                                unbreakable += part.width;
+                                min = min.max(unbreakable - part.trailing);
+                            }
+                        }
+                        line += whole.width;
+                        hang = whole.trailing;
                     }
                 }
             }

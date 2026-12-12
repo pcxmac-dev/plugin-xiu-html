@@ -15,6 +15,7 @@ const METRICS: FontMetrics = FontMetrics {
     descent: 0.2,
     line_gap: 0.0,
     x_height: 0.8,
+    zero_advance: Some(1.0),
     cap_height: 0.8,
     underline_offset: 0.1,
     underline_thickness: 0.05,

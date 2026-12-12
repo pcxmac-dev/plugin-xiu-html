@@ -512,20 +512,13 @@ mod tests {
 
     #[test]
     fn css_variations_reach_the_font_table() {
-        let mut system = CosmicTextSystem::with_system_fonts();
-        let query = lhtml_text::FontQuery {
-            families: vec![lhtml_text::Family::Named("Sitka".into())],
-            ..Default::default()
-        };
-        // Sitka Variable has both optical size and weight axes. Font files are not redistributed.
-        let Some(font) = system.match_font(&query) else { return };
-        if !system
-            .face(font)
-            .is_some_and(|face| face.family == "Sitka" && !face.variations.is_empty())
-        {
+        // Exercise a real variable face on installations that ship it.
+        let Some(data) =
+            std::env::var_os("WINDIR").and_then(|dir| std::fs::read(Path::new(&dir).join("Fonts/SitkaVF.ttf")).ok())
+        else {
             return;
-        }
-        let mut engine: CliEngine = Engine::new(Box::new(system));
+        };
+        let mut engine: CliEngine = Engine::new(Box::new(CosmicTextSystem::with_fonts([data])));
         let axes = |list: DisplayList| {
             list.fonts[0]
                 .variations
@@ -539,6 +532,7 @@ mod tests {
             axes(render_with(&mut engine, &html).0)
         };
         assert_eq!(render("", "").get("opsz"), Some(&18.0));
+        assert_eq!(render("font-variation-settings:'opsz' 8", "").get("opsz"), Some(&8.0));
         assert!(!render("font-optical-sizing:none", "").contains_key("opsz"));
         let inherited = render(
             "font-optical-sizing:none;font-variation-settings:'opsz' 7, 'wght' 550, 'opsz' 9, 'XXXX' 5",

@@ -83,6 +83,28 @@ fn lines(laid: &Laid) -> Vec<(Rect, Vec<String>)> {
 }
 
 #[test]
+fn inherited_font_axes_reach_the_query_without_system_fonts() {
+    let html = r#"<body style="font-variation-settings:'wdth' 75, 'opsz' 7, 'wdth' 81.5; font-optical-sizing:none">
+        <span>inherited</span><p style="font-size:24px; font-optical-sizing:auto; font-variation-settings:normal">reset"#;
+    let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///axes.html").unwrap());
+    let styles = Stylist::new(MediaContext::screen(800.0, 600.0)).style_document(&doc);
+    let query = |name: &str| {
+        let node = doc
+            .descendants(NodeId::DOCUMENT)
+            .find(|&n| doc.local_name(n) == Some(name))
+            .unwrap();
+        font_query(styles.get(node).unwrap())
+    };
+    let inherited = query("span");
+    assert_eq!(inherited.optical_size, None);
+    assert_eq!(inherited.variations.get(b"wdth"), Some(&81.5));
+    assert_eq!(inherited.variations.get(b"opsz"), Some(&7.0));
+    let reset = query("p");
+    assert_eq!(reset.optical_size, Some(24.0));
+    assert!(reset.variations.is_empty());
+}
+
+#[test]
 fn sibling_margins_collapse() {
     let laid = lay_out(
         "<!doctype html><body style='margin:0'>\
@@ -155,7 +177,7 @@ fn text_wraps_at_spaces_and_lines_stack() {
 fn css_wrap_opportunities() {
     let wrapped = |css: &str, text: &str, width: u32| {
         let laid = lay_out(&format!(
-            "<!doctype html><body style='margin:0;font-size:10px;{css}'><div style='width:{width}px'>{text}</div>"
+            "<!doctype html><meta charset=utf-8><body style='margin:0;font-size:10px;{css}'><div style='width:{width}px'>{text}</div>"
         ));
         lines(&laid)
             .into_iter()
@@ -163,6 +185,11 @@ fn css_wrap_opportunities() {
             .collect::<Vec<_>>()
     };
     assert_eq!(wrapped("overflow-wrap:normal", "abcdef", 30), ["abcdef"]);
+    assert_eq!(
+        wrapped("overflow-wrap:anywhere", "a \u{301}b", 10),
+        ["a", " \u{301}", "b"]
+    );
+    assert_eq!(wrapped("overflow-wrap:normal", "a <i>\u{301}b</i>", 10), ["a \u{301}b"]);
     for value in ["break-word", "anywhere"] {
         let css = format!("overflow-wrap:{value}");
         assert_eq!(wrapped(&css, "x abcdef", 40), ["x ", "abcd", "ef"]);
@@ -172,12 +199,31 @@ fn css_wrap_opportunities() {
     assert_eq!(wrapped("word-break:break-all", "x abcdef", 40), ["x ab", "cdef"]);
     assert_eq!(wrapped("word-break:break-all", "ab!", 10), ["a", "b!"]);
     assert_eq!(wrapped("word-break:normal", "中文日本", 20), ["中文", "日本"]);
+    assert_eq!(
+        wrapped("word-break:normal", "中文<span>日本</span>", 20),
+        ["中文", "日本"]
+    );
     assert_eq!(wrapped("word-break:keep-all", "中文 日本", 20), ["中文 ", "日本"]);
     assert_eq!(wrapped("word-break:keep-all", "中文日本", 20), ["中文日本"]);
+    assert_eq!(
+        wrapped("word-break:keep-all", "中文<span>日本</span>", 20),
+        ["中文日本"]
+    );
     assert_eq!(
         wrapped("white-space:nowrap;overflow-wrap:anywhere", "abcdef", 20),
         ["abcdef"]
     );
+    assert_eq!(wrapped("word-break:break-all", "ab<span>c</span>", 20), ["ab", "c"]);
+    assert_eq!(wrapped("overflow-wrap:anywhere", "ab<span>c</span>", 20), ["ab", "c"]);
+    assert_eq!(
+        wrapped("overflow-wrap:anywhere", "a<span>b</span><span>cde</span>", 20),
+        ["ab", "cd", "e"]
+    );
+    assert_eq!(
+        wrapped("overflow-wrap:anywhere", "x abc<span>def</span>", 40),
+        ["x ", "abcd", "ef"]
+    );
+    assert_eq!(wrapped("word-break:break-all", "ab<span>!</span>", 20), ["a", "b!"]);
 }
 
 #[test]
@@ -192,6 +238,10 @@ fn css_wrap_min_content() {
             "<!doctype html><body style='font-size:10px;{css}'><div style='width:1px'><span id=ib style='display:inline-block'>abcdef</span></div>"
         ));
         assert_eq!(by_id(&laid, "ib").width, min, "{css}");
+        let split = lay_out(&format!(
+            "<!doctype html><body style='font-size:10px;{css}'><div style='width:1px'><span id=ib style='display:inline-block'>abc<i>def</i></span></div>"
+        ));
+        assert_eq!(by_id(&split, "ib").width, min, "inline boundary under {css}");
     }
 }
 
