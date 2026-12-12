@@ -945,3 +945,90 @@ fn relative_percentages_respect_the_length_limit() {
 }
 
 mod table;
+
+#[test]
+fn horizontal_margins_follow_the_containing_blocks_direction() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <div id=outer style='width:100px;direction:rtl'>\
+         <div id=a style='direction:ltr;width:20px;margin:0 10px 0 3px'></div>\
+         <img id=b style='display:block;width:20px;height:1px;margin-right:-5px'>\
+         <div id=c style='width:140px;margin:auto'></div>\
+         <div id=d style='width:80px;margin-left:50px;margin-right:auto'></div>\
+         <div id=e style='max-width:50px;margin-right:10%'></div>\
+         </div>",
+    );
+    assert_eq!(by_id(&laid, "outer").x, 0.);
+    assert_eq!(by_id(&laid, "a").x, 70.);
+    assert_eq!(by_id(&laid, "b").x, 85.);
+    assert_eq!(by_id(&laid, "c").x, -40.);
+    assert_eq!(by_id(&laid, "d").x, 20.);
+    assert_eq!(by_id(&laid, "e").x, 40.);
+    compare_relayout(
+        "<!doctype html><body style='margin:0'><div id=dirty style='width:100px'>\
+         <div style='direction:ltr;width:40px'></div></div>",
+        "width:100px;direction:rtl",
+    );
+}
+
+#[test]
+fn automatic_start_margin_cannot_absorb_negative_free_space() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px'>\
+         <div id=a style='width:80px;margin-left:auto;margin-right:50px'></div>\
+         <div id=b style='width:200px;margin-left:auto;margin-right:-160px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a").x, 0.);
+    assert_eq!(by_id(&laid, "b").x, 60.);
+}
+
+#[test]
+fn rtl_inline_keeps_its_right_edge_on_the_first_line_and_left_edge_on_the_last() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div style='width:100px;direction:rtl'>\
+         <span id=a style='margin:0 7px 0 5px;padding:0 2px 0 1px;border-left:4px solid;border-right:3px solid'>\
+         <i id=x>a</i><br><i id=y>b</i></span></div>\
+         <div style='width:100px;direction:rtl;text-align:end'><i id=z>c</i></div>",
+    );
+    assert_eq!(by_id(&laid, "a").x, 78.);
+    assert_eq!(by_id(&laid, "x").x, 78.);
+    assert_eq!(by_id(&laid, "y").x, 90.);
+    assert_eq!(by_id(&laid, "z").x, 0.);
+}
+
+#[test]
+fn inline_continuations_surround_the_hoisted_block_and_share_the_node_budget() {
+    let html = "<!doctype html><body style='margin:0;font-size:10px'>\
+                <div style='width:100px'><span id=s style='border:2px solid;padding:0 3px'>\
+                <i>a<div id=dirty style='width:20px;height:6px'></div>b</i></span></div>";
+    let laid = lay_out(html);
+    let parts: Vec<_> = boxes(&laid)
+        .into_iter()
+        .filter(|(node, _, _)| node.is_some_and(|n| laid.doc.attr(n, "id") == Some("s")))
+        .map(|(_, kind, rect)| (kind, rect))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (FragmentKind::Inline, Rect::new(0., -2., 15., 14.)),
+            (FragmentKind::Inline, Rect::new(0., 14., 15., 14.)),
+        ]
+    );
+    assert_eq!(by_id(&laid, "dirty"), Rect::new(0., 10., 20., 6.));
+    compare_relayout(html, "height:18px");
+    let pieces = "<span>a<div></div>b<div></div>c<div></div>d</span>";
+    assert!(limited_layout(pieces, 3, 100, 100).1);
+    assert!(!limited_layout(pieces, 4, 100, 100).1);
+}
+
+#[test]
+fn an_empty_split_inline_end_keeps_its_border_even_at_zero_advance() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div id=container><span id=end style='font-size:40px;border-right:40px solid;margin-right:-40px'>\
+         <div></div></span></div>",
+    );
+    assert_eq!(by_id(&laid, "end"), Rect::new(0., 0., 40., 40.));
+    assert_eq!(by_id(&laid, "container").height, 40.);
+}

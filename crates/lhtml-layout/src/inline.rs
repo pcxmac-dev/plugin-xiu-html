@@ -7,13 +7,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{ComputedLineHeight, OverflowWrap, TextAlign, VerticalAlign, WhiteSpace, WordBreak};
+use lhtml_css::properties::{
+    ComputedLineHeight, Direction as CssDirection, OverflowWrap, TextAlign, VerticalAlign, WhiteSpace, WordBreak,
+};
 use lhtml_text::unicode::{
     break_all_opportunities, grapheme_boundaries, keep_all_opportunities, normal_opportunities, script_runs,
 };
 use lhtml_text::{BreakOpportunity, Direction, FontQuery, Script, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem};
 
-use crate::box_tree::{BoxId, BoxKind, BoxTree, wraps};
+use crate::box_tree::{BoxId, BoxKind, BoxTree, LayoutBox, wraps};
 use crate::flow::{Budget, ContainingBlock, Layout, border, margins_auto_zero, padding};
 use crate::fragment::{BoxFragment, Fragment, FragmentKind, LineFragment, TextFragment};
 use crate::{Rect, font_query};
@@ -209,7 +211,7 @@ fn collect(tree: &BoxTree, id: BoxId, out: &mut Vec<Item>) {
             BoxKind::Text(_) => out.push(Item::Text(child, Boundary::None)),
             BoxKind::LineBreak => out.push(Item::Break(child)),
             _ if b.style.position.is_absolute() => out.push(Item::Placeholder(child)),
-            BoxKind::Inline => {
+            BoxKind::Inline | BoxKind::InlinePart { .. } => {
                 out.push(Item::Start(child));
                 collect(tree, child, out);
                 out.push(Item::End(child));
@@ -271,15 +273,42 @@ fn text_boundary(left: &str, right: &str, style: &ComputedValues) -> Boundary {
     }
 }
 
-/// An inline box's start and end edges: margin, border and padding on each side.
-fn inline_edges(style: &ComputedValues, cb_width: f32) -> (f32, f32) {
-    let padding = padding(style, cb_width);
-    let border = border(style);
-    let margin = margins_auto_zero(style, cb_width);
-    (
-        margin.left + border.left + padding.left,
-        margin.right + border.right + padding.right,
-    )
+/// Logical advances. A block split can suppress an edge before line breaking.
+fn inline_edges(b: &LayoutBox, cb_width: f32) -> (f32, f32) {
+    let padding = padding(&b.style, cb_width);
+    let border = border(&b.style);
+    let margin = margins_auto_zero(&b.style, cb_width);
+    let left = margin.left + border.left + padding.left;
+    let right = margin.right + border.right + padding.right;
+    let (start, end) = match b.style.direction {
+        CssDirection::Ltr => (left, right),
+        CssDirection::Rtl => (right, left),
+    };
+    let (first, last) = b.inline_ends();
+    (if first { start } else { 0. }, if last { end } else { 0. })
+}
+
+/// A line with a decorated inline edge is not empty (§9.4.2), even if
+/// a negative margin cancels that edge's advance.
+fn decorated_edge(piece: &Piece, tree: &BoxTree, width: f32) -> bool {
+    let (id, start) = match *piece {
+        Piece::Start(id) => (id, true),
+        Piece::End(id) => (id, false),
+        _ => return false,
+    };
+    let b = tree.get(id);
+    let (first, last) = b.inline_ends();
+    if (start && !first) || (!start && !last) {
+        return false;
+    }
+    let padding = padding(&b.style, width);
+    let border = border(&b.style);
+    let margin = margins_auto_zero(&b.style, width);
+    if start == (b.style.direction == CssDirection::Ltr) {
+        margin.left != 0. || border.left != 0. || padding.left != 0.
+    } else {
+        margin.right != 0. || border.right != 0. || padding.right != 0.
+    }
 }
 
 fn text_of(tree: &BoxTree, id: BoxId) -> &str {
@@ -578,7 +607,9 @@ impl Layout<'_> {
         let mut finish = |cx: &mut Self, spec: &mut LineSpec, atomics: &mut Vec<Option<BoxFragment>>| {
             // CSS 2.2 §9.4.2. Preserve the static positions and their inline
             // containing blocks even when there is no in-flow line box.
-            let empty = !spec.has_content && spec.forced.is_none();
+            let empty = !spec.has_content
+                && spec.forced.is_none()
+                && !spec.pieces.iter().any(|p| decorated_edge(p, tree, cb.width));
             if empty && !spec.pieces.iter().any(|p| matches!(p, Piece::Placeholder(_))) {
                 open = carried_over(&open, spec);
                 *spec = LineSpec::new(spec.band.y, cb.width, strut);
@@ -601,12 +632,12 @@ impl Layout<'_> {
             match item {
                 Item::Start(b) => {
                     line.pieces.push(Piece::Start(b));
-                    line.width += inline_edges(&tree.get(b).style, cb.width).0;
+                    line.width += inline_edges(tree.get(b), cb.width).0;
                     line.trailing = 0.0;
                 }
                 Item::End(b) => {
                     line.pieces.push(Piece::End(b));
-                    line.width += inline_edges(&tree.get(b).style, cb.width).1;
+                    line.width += inline_edges(tree.get(b), cb.width).1;
                     line.trailing = 0.0;
                 }
                 Item::Break(b) => {
@@ -757,8 +788,8 @@ impl Layout<'_> {
                 }
                 Item::Start(b) | Item::End(b) => {
                     if let Some(width) = &mut following {
-                        let (left, right) = inline_edges(&tree.get(b).style, available);
-                        *width += if matches!(item, Item::Start(_)) { left } else { right };
+                        let (start, end) = inline_edges(tree.get(b), available);
+                        *width += if matches!(item, Item::Start(_)) { start } else { end };
                     }
                 }
                 Item::Break(_) | Item::Atomic(_) => following = None,
@@ -884,14 +915,40 @@ impl Layout<'_> {
         let (baseline, height, baselines) = self.alignment(block_style, open, spec, atomics);
         let mut positions = baselines.into_iter();
         let free = spec.band.width - (spec.width - spec.trailing);
-        let mut x = if free > 0.0 {
-            match block_style.text_align {
-                TextAlign::Right | TextAlign::End => free,
-                TextAlign::Center => free / 2.0,
-                TextAlign::Left | TextAlign::Start | TextAlign::Justify => 0.0,
+        let rtl = block_style.direction == CssDirection::Rtl;
+        let mut x = match block_style.text_align {
+            TextAlign::Right => free.max(0.),
+            TextAlign::End if !rtl => free.max(0.),
+            TextAlign::Start | TextAlign::Justify if rtl => free,
+            TextAlign::Center => free.max(0.) / 2.,
+            _ => 0.,
+        };
+        // Position pieces in physical order. For an RTL inline the left
+        // edge belongs to its *last* line. Resolve that before placing its
+        // contents, without repeatedly scanning nested spans for their ends.
+        let rtl_ends: std::collections::HashSet<_> = spec
+            .pieces
+            .iter()
+            .filter_map(|p| match *p {
+                Piece::End(b) if tree.get(b).style.direction == CssDirection::Rtl => Some(b),
+                _ => None,
+            })
+            .collect();
+        let left_edge = |id, starts| {
+            let b = tree.get(id);
+            match b.style.direction {
+                CssDirection::Rtl if rtl_ends.contains(&id) => inline_edges(b, cb_width).1,
+                CssDirection::Ltr if starts => inline_edges(b, cb_width).0,
+                _ => 0.,
             }
-        } else {
-            0.0
+        };
+        let right_edge = |id, starts, ends| {
+            let b = tree.get(id);
+            match b.style.direction {
+                CssDirection::Rtl if starts => inline_edges(b, cb_width).0,
+                CssDirection::Ltr if ends => inline_edges(b, cb_width).1,
+                _ => 0.,
+            }
         };
         let mut children: Vec<Fragment> = Vec::new();
         // inline boxes open on this line: the box, its fragment's index, its start, and
@@ -908,6 +965,7 @@ impl Layout<'_> {
                 cb_width,
             )));
             stack.push((b, children.len() - 1, x, false, baseline));
+            x += left_edge(b, false);
         }
         // the text fragment being extended: its box, its index, its text's start in the box
         let mut last_text: Option<(BoxId, usize, usize)> = None;
@@ -923,13 +981,13 @@ impl Layout<'_> {
                         cb_width,
                     )));
                     stack.push((b, children.len() - 1, x, true, baseline));
-                    x += inline_edges(&tree.get(b).style, cb_width).0;
+                    x += left_edge(b, true);
                     last_text = None;
                 }
                 Piece::End(b) => {
-                    x += inline_edges(&tree.get(b).style, cb_width).1;
                     if let Some(at) = stack.iter().rposition(|entry| entry.0 == b) {
                         let (b, index, start, starts_here, baseline) = stack.remove(at);
+                        x += right_edge(b, starts_here, true);
                         let piece = self.inline_fragment(b, start, x, (starts_here, true), baseline, cb_width);
                         crate::positioned::finish_inline(&mut children, index, piece);
                     }
@@ -990,6 +1048,7 @@ impl Layout<'_> {
         // inline boxes still open go on to the next line
         *open = stack.iter().map(|entry| entry.0).collect();
         for (b, index, start, starts_here, baseline) in stack.into_iter().rev() {
+            x += right_edge(b, starts_here, false);
             let piece = self.inline_fragment(b, start, x, (starts_here, false), baseline, cb_width);
             crate::positioned::finish_inline(&mut children, index, piece);
         }
@@ -1016,10 +1075,15 @@ impl Layout<'_> {
         let mut padding = padding(&style, cb_width);
         let mut border = border(&style);
         let mut margin = margins_auto_zero(&style, cb_width);
-        if !ends.0 {
+        let (first, last) = b.inline_ends();
+        let (left, right) = match style.direction {
+            CssDirection::Ltr => (first && ends.0, last && ends.1),
+            CssDirection::Rtl => (last && ends.1, first && ends.0),
+        };
+        if !left {
             (padding.left, border.left, margin.left) = (0.0, 0.0, 0.0);
         }
-        if !ends.1 {
+        if !right {
             (padding.right, border.right, margin.right) = (0.0, 0.0, 0.0);
         }
         let font = self.font_info(&style);
@@ -1048,12 +1112,12 @@ impl Layout<'_> {
         for item in items {
             match item {
                 Item::Start(b) => {
-                    let edge = inline_edges(&tree.get(b).style, 0.0).0;
+                    let edge = inline_edges(tree.get(b), 0.0).0;
                     line += edge;
                     unbreakable += edge;
                 }
                 Item::End(b) => {
-                    let edge = inline_edges(&tree.get(b).style, 0.0).1;
+                    let edge = inline_edges(tree.get(b), 0.0).1;
                     line += edge;
                     unbreakable += edge;
                 }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{BoxSizing, Clear, Display, Overflow};
+use lhtml_css::properties::{BoxSizing, Clear, Direction, Display, Overflow};
 use lhtml_css::values::{ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone};
 use lhtml_text::TextSystem;
 
@@ -44,6 +44,7 @@ pub struct BlockMeasurements {
 #[derive(Clone, Copy, Debug)]
 struct Measurement {
     cb: ContainingBlock,
+    direction: Direction,
     root: bool,
     margins: CollapsedBlockMargins,
     y: f32,
@@ -200,7 +201,7 @@ pub(crate) fn layout_with_budget(
     let (mut fragment, margins) = if tree.get(root).style.position.is_absolute() {
         (cx.placeholder(root, 0., 0.), CollapsedBlockMargins::default())
     } else {
-        cx.block_level(root, icb, true, icb.width)
+        cx.block_level(root, icb, true, icb.width, tree.get(root).style.direction)
     };
     // the root's margins collapse with nothing: its border box sits below its top margin
     fragment.content.y += margins.start.solve();
@@ -452,24 +453,32 @@ fn block_width(
     available: f32,
     padding_border: f32,
     width: Option<f32>,
+    direction: Direction,
 ) -> (f32, f32, f32) {
     let basis = Some(cb_width);
-    let margin_left = style.margin_left.resolve(basis);
-    let margin_right = style.margin_right.resolve(basis);
+    // The containing block's direction chooses the edge that gives way,
+    // even when the child establishes the opposite inline direction.
+    let (start, end) = match direction {
+        Direction::Ltr => (style.margin_left, style.margin_right),
+        Direction::Rtl => (style.margin_right, style.margin_left),
+    };
+    let (start, end) = (start.resolve(basis), end.resolve(basis));
     let solve = |width: Option<f32>| -> (f32, f32, f32) {
         match width {
             None => {
-                let (l, r) = (margin_left.unwrap_or(0.0), margin_right.unwrap_or(0.0));
-                ((available - l - r - padding_border).max(0.0), l, r)
+                let (a, b) = (start.unwrap_or(0.0), end.unwrap_or(0.0));
+                let room = available - a - b - padding_border;
+                (room.max(0.0), a, b + room.min(0.0))
             }
             Some(w) => {
                 let rest = available - w - padding_border;
-                match (margin_left, margin_right) {
+                match (start, end) {
                     (None, None) if rest >= 0.0 => (w, rest / 2.0, rest / 2.0),
-                    (None, None) => (w, 0.0, rest),
-                    (None, Some(r)) => (w, rest - r, r),
-                    // over-constrained: margin-right gives way in left-to-right text
-                    (Some(l), _) => (w, l, rest - l),
+                    (None, Some(b)) if rest >= b => (w, rest - b, b),
+                    // With negative free space, automatic margins first
+                    // become zero and the inline-end margin absorbs the rest.
+                    (None, _) => (w, 0.0, rest),
+                    (Some(a), _) => (w, a, rest - a),
                 }
             }
         }
@@ -488,7 +497,10 @@ fn block_width(
     if used.0 < min {
         used = solve(Some(min));
     }
-    used
+    match direction {
+        Direction::Ltr => used,
+        Direction::Rtl => (used.0, used.2, used.1),
+    }
 }
 
 fn independent(style: &ComputedValues) -> bool {
@@ -513,12 +525,14 @@ impl Layout<'_> {
         cb: ContainingBlock,
         bfc_root: bool,
         available: f32,
+        direction: Direction,
     ) -> (BoxFragment, CollapsedBlockMargins) {
         let node = self.tree.get(id).node;
         if let Some(node) = node
             && let Some(mut fragment) = self.reusable.remove(&node)
             && let Some(old) = self.measurements.measured.get(&node)
             && old.cb == cb
+            && old.direction == direction
             && old.root == bfc_root
             // A reused subtree owns disjoint nodes. Its node counts still
             // fit, but earlier siblings may have spent its document budget.
@@ -531,12 +545,13 @@ impl Layout<'_> {
             return (fragment, old.margins);
         }
         let (fragments, glyphs) = (self.budget.fragments, self.budget.glyphs);
-        let (fragment, margins) = self.measure_block(id, cb, bfc_root, available);
+        let (fragment, margins) = self.measure_block(id, cb, bfc_root, available, direction);
         if let Some(node) = node {
             self.measurements.measured.insert(
                 node,
                 Measurement {
                     cb,
+                    direction,
                     root: bfc_root,
                     margins,
                     y: fragment.content.y,
@@ -554,11 +569,12 @@ impl Layout<'_> {
         cb: ContainingBlock,
         bfc_root: bool,
         available: f32,
+        direction: Direction,
     ) -> (BoxFragment, CollapsedBlockMargins) {
         let b = self.tree.get(id);
         let style = b.style.clone();
         if let BoxKind::Replaced(image) = &b.kind {
-            return self.block_level_replaced(id, &style, image.as_ref(), cb, available);
+            return self.block_level_replaced(id, &style, image.as_ref(), cb, available, direction);
         }
         let (padding, border) = self.table_edges(id, cb.width);
         let horizontal = padding.horizontal() + border.horizontal();
@@ -573,7 +589,8 @@ impl Layout<'_> {
                     self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
                 })
             });
-        let (width, margin_left, margin_right) = block_width(&style, cb.width, available, horizontal, specified);
+        let (width, margin_left, margin_right) =
+            block_width(&style, cb.width, available, horizontal, specified, direction);
         let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
         let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);
         // flow-root, and the containers whose own layouts are still to come, start a new
@@ -748,9 +765,9 @@ impl Layout<'_> {
                     continue;
                 }
                 let fragment = if self.floating {
-                    self.flow_child(child, cb, &mut placement)
+                    self.flow_child(child, cb, &mut placement, b.style.direction)
                 } else {
-                    let (mut fragment, margins) = self.block_level(child, cb, false, cb.width);
+                    let (mut fragment, margins) = self.block_level(child, cb, false, cb.width, b.style.direction);
                     placement.place_block(&mut fragment, margins);
                     fragment
                 };
@@ -768,7 +785,13 @@ impl Layout<'_> {
         placement.finish(children)
     }
 
-    fn flow_child(&mut self, id: BoxId, cb: ContainingBlock, placement: &mut Placement) -> BoxFragment {
+    fn flow_child(
+        &mut self,
+        id: BoxId,
+        cb: ContainingBlock,
+        placement: &mut Placement,
+        direction: Direction,
+    ) -> BoxFragment {
         let b = self.tree.get(id);
         let s = &b.style;
         let margin = margins_auto_zero(s, cb.width);
@@ -809,7 +832,7 @@ impl Layout<'_> {
         let y = top + pad.top + edge.top;
         self.floats.origin.x += x;
         self.floats.origin.y += y;
-        let (mut fragment, margins) = self.block_level(id, cb, false, available);
+        let (mut fragment, margins) = self.block_level(id, cb, false, available, direction);
         self.floats.origin = origin;
         // Descendant margins can change the final origin. Carry their
         // floats with them for following siblings in this same context.
@@ -829,6 +852,7 @@ impl Layout<'_> {
         image: Option<&ImageInfo>,
         cb: ContainingBlock,
         available: f32,
+        direction: Direction,
     ) -> (BoxFragment, CollapsedBlockMargins) {
         let padding = padding(style, cb.width);
         let border = border(style);
@@ -839,6 +863,7 @@ impl Layout<'_> {
             available,
             padding.horizontal() + border.horizontal(),
             Some(width),
+            direction,
         );
         let margin_top = style.margin_top.resolve(Some(cb.width)).unwrap_or(0.0);
         let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);

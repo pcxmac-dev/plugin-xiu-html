@@ -159,6 +159,12 @@ pub enum FontOpticalSizing {
 pub type FontVariationSettings = Arc<BTreeMap<[u8; 4], f32>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Ltr,
+    Rtl,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     Start,
     End,
@@ -659,6 +665,9 @@ longhands! {
     /// Extra advance at word separators. Percentages resolve against the used font size.
     WordSpacing("word-spacing", word_spacing: LengthPercentage => ComputedLength,
         inherited: true, initial: ComputedLength::ZERO, parse: parse_word_spacing, compute: compute_length_percentage);
+    /// Inline base direction for horizontal formatting.
+    Direction("direction", direction: Direction => Direction,
+        inherited: true, initial: Direction::Ltr, parse: parse_direction, compute: keep);
     /// `text-align`
     TextAlign("text-align", text_align: TextAlign => TextAlign,
         inherited: true, initial: TextAlign::Start, parse: parse_text_align, compute: keep);
@@ -1154,6 +1163,10 @@ fn parse_word_spacing(input: &mut ValueParser<'_>) -> Option<LengthPercentage> {
         return Some(LengthPercentage::zero());
     }
     input.length_percentage()
+}
+
+fn parse_direction(input: &mut ValueParser<'_>) -> Option<Direction> {
+    keyword_of(input, &[("ltr", Direction::Ltr), ("rtl", Direction::Rtl)])
 }
 
 fn parse_text_align(input: &mut ValueParser<'_>) -> Option<TextAlign> {
@@ -2352,6 +2365,13 @@ mod tests {
             assert_eq!(parse("font", css), Err(DeclarationError::InvalidValue), "{css}");
         }
         assert!(parse_declaration("font", &parse_component_values("20 serif"), QuirksMode::Quirks).is_err());
+    }
+
+    #[test]
+    fn direction_accepts_horizontal_base_directions() {
+        assert!(parse("direction", "RTL").is_ok());
+        assert!(parse("direction", "ltr").is_ok());
+        assert_eq!(parse("direction", "auto"), Err(DeclarationError::InvalidValue));
     }
 
     #[test]

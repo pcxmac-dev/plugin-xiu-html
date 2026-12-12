@@ -61,6 +61,9 @@ pub enum BoxKind {
     AnonymousBlock,
     /// An inline box (`display: inline`, not replaced).
     Inline,
+    /// A piece of an inline split around in-flow blocks (§9.2.1.1).
+    /// Only the first and last pieces keep the corresponding inline edges.
+    InlinePart { first: bool, last: bool },
     /// An inline-level block container (`inline-block`; `inline-table`, `inline-flex` and
     /// `inline-grid` for now).
     InlineBlock,
@@ -86,6 +89,13 @@ pub struct LayoutBox {
 }
 
 impl LayoutBox {
+    pub(crate) fn inline_ends(&self) -> (bool, bool) {
+        match self.kind {
+            BoxKind::InlinePart { first, last } => (first, last),
+            _ => (true, true),
+        }
+    }
+
     /// CSS 2.2 §9.7. Absolute positioning takes precedence over floating.
     /// Text and breaks share a parent's style but never float on their own.
     pub(crate) fn is_float(&self) -> bool {
@@ -498,8 +508,12 @@ impl Builder<'_> {
                 let b = &self.boxes[c.index()];
                 b.block_level && !b.style.position.is_absolute()
             }) {
-                // a block inside an inline box: the inline box becomes a block (it should be
-                // split around the block, CSS 2.1 9.2.1.1)
+                // A positioned inline still needs an ancestor for translations
+                // and containing blocks, and floats need separate placement.
+                if style.position == Position::Static && !children.iter().any(|c| self.boxes[c.index()].is_float()) {
+                    self.split_inline(node, style, children, out);
+                    return;
+                }
                 let children = self.wrap_inline_runs(children, &style);
                 self.after_space = true;
                 out.push(self.push(LayoutBox {
@@ -540,6 +554,43 @@ impl Builder<'_> {
         }));
     }
 
+    /// CSS 2.2 §9.2.1.1. Hoist each block to the nearest block container.
+    /// Nested inlines split in turn. Keep empty first and last pieces for
+    /// their decorations, and share the computed style across every piece.
+    fn split_inline(&mut self, node: NodeId, style: Arc<ComputedValues>, children: Vec<BoxId>, out: &mut Vec<BoxId>) {
+        let mut first = true;
+        let mut parts = 0;
+        let mut run = Vec::new();
+        for next in children.into_iter().map(Some).chain([None]) {
+            if let Some(id) = next {
+                let b = &self.boxes[id.index()];
+                if !b.block_level || b.style.position.is_absolute() {
+                    run.push(id);
+                    continue;
+                }
+            }
+            let last = next.is_none();
+            if first || last || !run.is_empty() {
+                if self.room() == 0 || parts == MAX_FRAGMENTS_PER_NODE {
+                    self.truncated = true;
+                    return;
+                }
+                parts += 1;
+                out.push(self.push(LayoutBox {
+                    kind: BoxKind::InlinePart { first, last },
+                    node: Some(node),
+                    style: style.clone(),
+                    block_level: false,
+                    children: std::mem::take(&mut run),
+                }));
+                first = false;
+            }
+            if let Some(id) = next {
+                out.push(id);
+            }
+        }
+    }
+
     /// A block container's children: when block-level and inline-level boxes are mixed,
     /// each run of inline-level ones goes in an anonymous block, and runs of nothing but
     /// collapsible white space are dropped.
@@ -557,19 +608,20 @@ impl Builder<'_> {
             return children;
         }
         let has_float_sibling = children.iter().any(|c| self.boxes[c.index()].is_float());
+        let mut finished = None;
         let mut out = Vec::new();
         let mut run: Vec<BoxId> = Vec::new();
         for child in children {
             let b = &self.boxes[child.index()];
             if b.block_level && (run.is_empty() || !b.style.position.is_absolute()) {
-                self.flush_run(&mut run, parent, &mut out, has_float_sibling);
+                self.flush_run(&mut run, parent, &mut out, has_float_sibling, &mut finished);
                 out.push(child);
             } else {
                 self.boxes[child.index()].block_level = false;
                 run.push(child);
             }
         }
-        self.flush_run(&mut run, parent, &mut out, has_float_sibling);
+        self.flush_run(&mut run, parent, &mut out, has_float_sibling, &mut finished);
         out
     }
 
@@ -579,6 +631,7 @@ impl Builder<'_> {
         parent: &Arc<ComputedValues>,
         out: &mut Vec<BoxId>,
         has_float_sibling: bool,
+        finished: &mut Option<Arc<ComputedValues>>,
     ) {
         if run.is_empty() {
             return;
@@ -596,16 +649,27 @@ impl Builder<'_> {
             self.truncated = true;
             return;
         }
-        let mut style = anonymous_style(parent);
-        if has_float_sibling {
-            // Wrapping text around a float must not inset the lines by
-            // the initial medium width of a border whose style is none.
-            style.finish();
-        }
+        // Share a borderless wrapper style across continuations. Repeating
+        // a large inherited font list for every split would amplify it.
+        let style = if has_float_sibling
+            || children
+                .iter()
+                .any(|c| matches!(self.boxes[c.index()].kind, BoxKind::InlinePart { .. }))
+        {
+            finished
+                .get_or_insert_with(|| {
+                    let mut style = anonymous_style(parent);
+                    style.finish();
+                    Arc::new(style)
+                })
+                .clone()
+        } else {
+            Arc::new(anonymous_style(parent))
+        };
         out.push(self.push(LayoutBox {
             kind: BoxKind::AnonymousBlock,
             node: None,
-            style: Arc::new(style),
+            style,
             block_level: true,
             children,
         }));
