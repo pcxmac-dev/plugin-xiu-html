@@ -871,17 +871,16 @@ impl Layout<'_> {
                 (w, w)
             }
             (BoxKind::Replaced(image), None) => {
-                let natural = image.as_ref().map_or(0.0, |i| i.width);
-                let w = clamp(
-                    natural,
-                    resolve_size(style.min_width, None).unwrap_or(0.),
-                    resolve_max(style.max_width, None),
-                );
+                let w = image.as_ref().map_or(0.0, |i| i.width);
                 (w, w)
             }
             (_, None) => self.intrinsic_widths(id),
         };
-        (min + outer, max + outer)
+        // An intrinsic contribution includes definite child constraints.
+        // Percentages still have no basis during this pass.
+        let lower = resolve_size(style.min_width, None).map_or(0., |w| content_size(w, &style, horizontal));
+        let upper = content_size(resolve_max(style.max_width, None), &style, horizontal);
+        (clamp(min, lower, upper) + outer, clamp(max, lower, upper) + outer)
     }
 }
 

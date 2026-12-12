@@ -755,3 +755,14 @@ fn float_avoidance_uses_constrained_width_and_remaining_auto_margin_space() {
     assert_eq!(by_id(&laid, "a"), Rect::new(20., 0., 40., 5.));
     assert_eq!(by_id(&laid, "b"), Rect::new(0., 20., 80., 5.));
 }
+
+#[test]
+fn shrink_to_fit_observes_child_width_constraints() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <div id=a style='position:absolute'><div style='width:200px;max-width:100px'></div></div>\
+         <div id=b style='float:right'><div style='min-width:60px'></div></div>",
+    );
+    assert_eq!(by_id(&laid, "a").width, 100.);
+    assert_eq!(by_id(&laid, "b").width, 60.);
+}
