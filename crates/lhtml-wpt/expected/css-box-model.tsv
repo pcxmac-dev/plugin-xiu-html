@@ -1726,11 +1726,11 @@ pass	/css/css-sizing/box-sizing-border-box-002.xht	-
 pass	/css/css-sizing/box-sizing-border-box-003.xht	-
 pass	/css/css-sizing/box-sizing-border-box-004.xht	-
 pass	/css/css-sizing/box-sizing-content-box-001.xht	-
-fail	/css/css-sizing/box-sizing-content-box-002.xht	fail:==/css/css-sizing/box-sizing-content-box-002-ref.xht
+pass	/css/css-sizing/box-sizing-content-box-002.xht	-
 pass	/css/css-sizing/box-sizing-content-box-003.xht	-
-fail	/css/css-sizing/box-sizing-replaced-001.xht	fail:==/css/css-sizing/box-sizing-replaced-001-ref.xht
-fail	/css/css-sizing/box-sizing-replaced-002.xht	fail:==/css/css-sizing/box-sizing-replaced-002-ref.xht
-fail	/css/css-sizing/box-sizing-replaced-003.xht	fail:==/css/css-sizing/box-sizing-replaced-003-ref.xht
+pass	/css/css-sizing/box-sizing-replaced-001.xht	-
+pass	/css/css-sizing/box-sizing-replaced-002.xht	-
+pass	/css/css-sizing/box-sizing-replaced-003.xht	-
 pass	/css/css-ui/box-sizing-001.html	-
 pass	/css/css-ui/box-sizing-003.html	-
 pass	/css/css-ui/box-sizing-005.html	-

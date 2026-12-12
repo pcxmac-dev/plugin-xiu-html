@@ -387,7 +387,8 @@ pub(crate) fn resolve_size(value: ComputedLengthOrAuto, basis: Option<f32>) -> O
     match value {
         ComputedLengthOrAuto::Auto => None,
         ComputedLengthOrAuto::Length(ComputedLength::Px(px)) => Some(px),
-        ComputedLengthOrAuto::Length(ComputedLength::Percent(p)) => basis.map(|b| lhtml_css::clamp_length(b * p)),
+        // Percentages, including those in calc(), require a definite basis.
+        ComputedLengthOrAuto::Length(length) => basis.map(|b| length.resolve(Some(b))),
     }
 }
 
@@ -395,9 +396,7 @@ pub(crate) fn resolve_max(value: ComputedLengthOrNone, basis: Option<f32>) -> f3
     match value {
         ComputedLengthOrNone::None => f32::INFINITY,
         ComputedLengthOrNone::Length(ComputedLength::Px(px)) => px,
-        ComputedLengthOrNone::Length(ComputedLength::Percent(p)) => {
-            basis.map_or(f32::INFINITY, |b| lhtml_css::clamp_length(b * p))
-        }
+        ComputedLengthOrNone::Length(length) => basis.map_or(f32::INFINITY, |b| length.resolve(Some(b))),
     }
 }
 
@@ -1021,16 +1020,18 @@ impl Layout<'_> {
         let margin = margins_auto_zero(&style, 0.0);
         let horizontal = padding.horizontal() + border.horizontal();
         let outer = horizontal + margin.horizontal();
-        let (min, max) = match (&b.kind, self.table_width(id, resolve_size(style.width, None))) {
-            (_, Some(w)) => {
+        if let BoxKind::Replaced(image) = &b.kind {
+            // A definite height or a height limit can also set an image's
+            // width. Percentages have no basis in this intrinsic pass.
+            let (width, _) = replaced_dimensions(&style, image.as_ref(), None, None, padding, border);
+            return (width + outer, width + outer);
+        }
+        let (min, max) = match self.table_width(id, resolve_size(style.width, None)) {
+            Some(w) => {
                 let w = content_size(w, &style, horizontal);
                 (w, w)
             }
-            (BoxKind::Replaced(image), None) => {
-                let w = image.as_ref().map_or(0.0, |i| i.width);
-                (w, w)
-            }
-            (_, None) => self.intrinsic_widths(id),
+            None => self.intrinsic_widths(id),
         };
         // An intrinsic contribution includes definite child constraints.
         // Percentages still have no basis during this pass.
@@ -1048,32 +1049,41 @@ pub(crate) fn replaced_size(
     padding: Edges,
     border: Edges,
 ) -> (f32, f32) {
-    let horizontal = padding.horizontal() + border.horizontal();
-    let vertical = padding.vertical() + border.vertical();
-    let natural = image.map(|i| (i.width, i.height));
-    let ratio = natural.and_then(|(w, h)| (h > 0.0).then_some(w / h));
-    let width = resolve_size(style.width, Some(cb.width)).map(|w| content_size(w, style, horizontal));
-    let height = resolve_size(style.height, cb.height).map(|h| content_size(h, style, vertical));
+    replaced_dimensions(style, image, Some(cb.width), cb.height, padding, border)
+}
+
+fn replaced_dimensions(
+    style: &ComputedValues,
+    image: Option<&ImageInfo>,
+    width_basis: Option<f32>,
+    height_basis: Option<f32>,
+    padding: Edges,
+    border: Edges,
+) -> (f32, f32) {
+    // CSS Sizing 3 §3.3. Apply box-sizing to every definite constraint.
+    // The image's intrinsic ratio relates the two content dimensions.
+    let x = |v| content_size(v, style, padding.horizontal() + border.horizontal());
+    let y = |v| content_size(v, style, padding.vertical() + border.vertical());
+    let min_w = resolve_size(style.min_width, width_basis).map_or(0., x);
+    let max_w = x(resolve_max(style.max_width, width_basis)).max(min_w);
+    let min_h = resolve_size(style.min_height, height_basis).map_or(0., y);
+    let max_h = y(resolve_max(style.max_height, height_basis)).max(min_h);
+    let width = resolve_size(style.width, width_basis).map(|v| clamp(x(v), min_w, max_w));
+    let height = resolve_size(style.height, height_basis).map(|v| clamp(y(v), min_h, max_h));
+    let (w, h) = image.map_or((0., 0.), |i| (i.width, i.height));
     let (width, height) = match (width, height) {
-        (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => (w, ratio.map_or(natural.map_or(0.0, |n| n.1), |r| w / r)),
-        (None, Some(h)) => (ratio.map_or(natural.map_or(0.0, |n| n.0), |r| h * r), h),
-        // an element showing nothing is empty here (browsers draw its alt text or an icon)
-        (None, None) => natural.unwrap_or((0.0, 0.0)),
-    };
-    let min_w = resolve_size(style.min_width, Some(cb.width)).unwrap_or(0.0);
-    let max_w = resolve_max(style.max_width, Some(cb.width));
-    let min_h = resolve_size(style.min_height, cb.height).unwrap_or(0.0);
-    let max_h = resolve_max(style.max_height, cb.height);
-    // §10.4. With two automatic dimensions, respect the intrinsic
-    // ratio unless the two sets of constraints conflict.
-    if style.width.is_auto() && style.height.is_auto() && width > 0. && height > 0. {
-        let lower = (min_w / width).max(min_h / height);
-        let upper = (max_w / width).min(max_h / height);
-        if lower <= upper {
+        (Some(width), None) if w > 0. => (width, width * (h / w)),
+        (None, Some(height)) if h > 0. => (height * (w / h), height),
+        (None, None) if w > 0. && h > 0. => {
+            // CSS 2.2 §10.4. Use a common scale where possible. When
+            // one axis's minimum exceeds the scale allowed by the other's
+            // maximum, the final clamp pins both to the opposing limits.
+            let lower = (min_w / w).max(min_h / h);
+            let upper = (max_w / w).min(max_h / h);
             let scale = clamp(1., lower, upper);
-            return (width * scale, height * scale);
+            (w * scale, h * scale)
         }
-    }
+        _ => (width.unwrap_or(w), height.unwrap_or(h)),
+    };
     (clamp(width, min_w, max_w), clamp(height, min_h, max_h))
 }

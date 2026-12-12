@@ -128,6 +128,12 @@ impl Length {
 pub enum LengthPercentage {
     Length(Length),
     Percentage(f32),
+    /// A two-term sum. Range restrictions apply to the sum, not its terms.
+    Calc {
+        length: Length,
+        percent: f32,
+        non_negative: bool,
+    },
 }
 
 impl LengthPercentage {
@@ -139,6 +145,15 @@ impl LengthPercentage {
         match *self {
             LengthPercentage::Length(l) => ComputedLength::Px(l.to_px(cx)),
             LengthPercentage::Percentage(p) => ComputedLength::Percent(p),
+            LengthPercentage::Calc {
+                length,
+                percent,
+                non_negative,
+            } => ComputedLength::Calc {
+                px: length.to_px(cx),
+                percent,
+                non_negative,
+            },
         }
     }
 }
@@ -166,12 +181,13 @@ pub enum LengthPercentageOrNone {
     LengthPercentage(LengthPercentage),
 }
 
-/// A computed `<length-percentage>`: CSS pixels, or a fraction of what layout resolves it
-/// against (`calc()` mixing the two comes when a test asks for it).
+/// A computed `<length-percentage>`. The absolute term is in CSS pixels.
+/// The percentage term stays relative until its basis is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ComputedLength {
     Px(f32),
     Percent(f32),
+    Calc { px: f32, percent: f32, non_negative: bool },
 }
 
 impl ComputedLength {
@@ -183,6 +199,14 @@ impl ComputedLength {
         clamp_length(match self {
             ComputedLength::Px(px) => px,
             ComputedLength::Percent(p) => basis.map_or(0.0, |b| b * p),
+            ComputedLength::Calc {
+                px,
+                percent,
+                non_negative,
+            } => {
+                let value = px + basis.map_or(0., |b| b * percent);
+                if non_negative { value.max(0.) } else { value }
+            }
         })
     }
 }
@@ -543,24 +567,28 @@ impl<'a> ValueParser<'a> {
 
     /// A `<length-percentage>`.
     pub fn length_percentage(&mut self) -> Option<LengthPercentage> {
-        if let Some(length) = self.length() {
-            return Some(LengthPercentage::Length(length));
-        }
-        self.attempt(|p| match p.next_token()? {
-            Token::Percentage(value) => Some(LengthPercentage::Percentage(*value as f32 / 100.0)),
-            _ => None,
-        })
+        self.parse_length_percentage(false)
     }
 
     /// A `<length-percentage>` that may not be negative.
     pub fn non_negative_length_percentage(&mut self) -> Option<LengthPercentage> {
+        self.parse_length_percentage(true)
+    }
+
+    fn parse_length_percentage(&mut self, non_negative: bool) -> Option<LengthPercentage> {
         self.attempt(|p| {
-            let lp = p.length_percentage()?;
-            let negative = match lp {
-                LengthPercentage::Length(l) => l.value < 0.0,
-                LengthPercentage::Percentage(v) => v < 0.0,
-            };
-            (!negative).then_some(lp)
+            if let Some(length) = p.length() {
+                return (!non_negative || length.value >= 0.).then_some(LengthPercentage::Length(length));
+            }
+            match p.next_value()? {
+                ComponentValue::Token(Token::Percentage(value)) if !non_negative || *value >= 0. => {
+                    Some(LengthPercentage::Percentage(*value as f32 / 100.))
+                }
+                ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("calc") => {
+                    mixed_calc(args, non_negative)
+                }
+                _ => None,
+            }
         })
     }
 
@@ -580,6 +608,42 @@ impl<'a> ValueParser<'a> {
             _ => None,
         })
     }
+}
+
+/// A flat calc() with one dimension and one percentage, in either order.
+/// Both sides of the operator need whitespace. Read just two operands
+/// without recursing into functions or accepting unitless numbers.
+fn mixed_calc(args: &[ComponentValue], non_negative: bool) -> Option<LengthPercentage> {
+    let mut input = ValueParser::new(args);
+    let first = input.next_token()?;
+    if !args.get(input.pos)?.is_whitespace() {
+        return None;
+    }
+    let sign = match input.next_token()? {
+        Token::Delim('+') => 1.,
+        Token::Delim('-') => -1.,
+        _ => return None,
+    };
+    if !args.get(input.pos)?.is_whitespace() {
+        return None;
+    }
+    let second = input.next_token()?;
+    if !input.is_exhausted() {
+        return None;
+    }
+    let (value, unit, percent) = match (first, second) {
+        (Token::Dimension { value, unit, .. }, Token::Percentage(p)) => (*value, unit, sign * p),
+        (Token::Percentage(p), Token::Dimension { value, unit, .. }) => (sign * value, unit, *p),
+        _ => return None,
+    };
+    Some(LengthPercentage::Calc {
+        length: Length {
+            value: value as f32,
+            unit: LengthUnit::from_name(unit)?,
+        },
+        percent: (percent / 100.) as f32,
+        non_negative,
+    })
 }
 
 /// `rgb()`, `rgba()`, `hsl()` and `hsla()`, with commas or spaces and an optional alpha.
@@ -697,6 +761,44 @@ mod tests {
         assert_eq!(px(12.0, LengthUnit::Pt), 16.0);
         assert_eq!(px(10.0, LengthUnit::Vw), 80.0);
         assert_eq!(px(10.0, LengthUnit::Vmin), 60.0);
+    }
+
+    #[test]
+    fn mixed_calc_resolves_the_length_once_and_clamps_the_sum_at_use() {
+        let parse = |css: &str, non_negative| {
+            let tokens = parse_component_values(css);
+            ValueParser::new(&tokens).parse_length_percentage(non_negative)
+        };
+        let calls = std::cell::Cell::new(0);
+        let cx = LengthContext {
+            font_metrics: &|| {
+                calls.set(calls.get() + 1);
+                FontUnitMetrics::default()
+            },
+            font_size: 20.,
+            root_font_size: 16.,
+            viewport_width: 800.,
+            viewport_height: 600.,
+        };
+        let mixed = parse("calc(50% - 2ex)", true).unwrap().compute(&cx);
+        assert_eq!(mixed.resolve(Some(100.)), 30.);
+        assert_eq!(mixed.resolve(Some(20.)), 0.);
+        assert_eq!(calls.get(), 1);
+        let signed = parse("CALC( 1em - 50% )", false).unwrap().compute(&cx);
+        assert_eq!(signed.resolve(Some(100.)), -30.);
+        let huge = parse("calc(1px + 1e38%)", true).unwrap().compute(&cx);
+        assert_eq!(huge.resolve(Some(1000.)), MAX_LENGTH);
+        for invalid in [
+            "calc(50%- 2px)",
+            "calc(50% -2px)",
+            "calc(50% * 2px)",
+            "calc(50% + 0)",
+            "calc(10px + 2% + 3%)",
+            "calc(2em + calc(10% - 1em))",
+            "calc(3% - 1foo)",
+        ] {
+            assert_eq!(parse(invalid, false), None, "{invalid}");
+        }
     }
 
     #[test]

@@ -257,6 +257,24 @@ fn an_empty_block_collapses_through() {
 }
 
 #[test]
+fn mixed_calc_sizes_use_the_containing_block_before_box_sizing() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0'>\
+         <section style='position:absolute;left:25px;top:25px;width:300px;height:100px;border:2px solid'>\
+         <div id=a style='float:left;padding:5px;width:calc(50% - 10px);height:calc(100% - 10px)'></div>\
+         <div id=b style='float:left;padding:5px;box-sizing:border-box;width:calc(10px + 50%);\
+         max-width:calc(60% - 30px);height:calc(10px - 100%);min-height:calc(50px + 50%)'></div></section>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(27., 27., 150., 100.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(177., 27., 150., 100.));
+    let indefinite = lay_out(
+        "<!doctype html><body style='margin:0'><div id=parent style='height:calc(50% + 80px);\
+         max-height:calc(10% + 1px)'><div style='height:20px'></div></div>",
+    );
+    assert_eq!(by_id(&indefinite, "parent").height, 20.);
+}
+
+#[test]
 fn widths_follow_css_2_1() {
     let laid = lay_out(
         "<!doctype html><body style='margin:0'>\
@@ -1081,4 +1099,69 @@ fn an_empty_split_inline_end_keeps_its_border_even_at_zero_advance() {
     );
     assert_eq!(by_id(&laid, "end"), Rect::new(0., 0., 40., 40.));
     assert_eq!(by_id(&laid, "container").height, 40.);
+}
+
+/// Border boxes of the image and its shrink-to-fit wrapper.
+fn replaced_boxes(css: &str, natural: (f32, f32)) -> (Rect, Rect) {
+    struct Image(f32, f32);
+    impl IntrinsicSizes for Image {
+        fn image(&self, _: NodeId) -> Option<ImageInfo> {
+            Some(ImageInfo {
+                url: "file:///picture.png".into(),
+                media_type: Some("image/png".into()),
+                width: self.0,
+                height: self.1,
+                fingerprint: None,
+            })
+        }
+    }
+    let laid = lay_out_with(
+        &format!(
+            "<!doctype html><body style='margin:0'><span id=p style='display:inline-block;vertical-align:top'>\
+             <img id=i style='vertical-align:top;{css}'></span>"
+        ),
+        800.,
+        &Image(natural.0, natural.1),
+    );
+    (by_id(&laid, "i"), by_id(&laid, "p"))
+}
+
+#[test]
+fn replaced_border_box_limits_apply_to_the_content_ratio() {
+    for (natural, constraint) in [
+        ((180., 90.), "max-width:100px"),
+        ((180., 90.), "max-height:55px"),
+        ((40., 20.), "min-height:55px"),
+        ((40., 20.), "min-width:100px"),
+    ] {
+        let css = format!("box-sizing:border-box;padding:4px;border:1px solid;{constraint}");
+        let expected = Rect::new(0., 0., 100., 55.);
+        assert_eq!(replaced_boxes(&css, natural), (expected, expected), "{constraint}");
+    }
+    let (image, _) = replaced_boxes("box-sizing:border-box;padding:5px;max-width:4px", (40., 20.));
+    assert_eq!((image.width, image.height), (10., 10.));
+}
+
+#[test]
+fn replaced_incompatible_constraints_pin_opposing_limits() {
+    for (natural, css) in [
+        ((25., 50.), "min-width:75px;max-height:75px"),
+        ((50., 25.), "max-width:75px;min-height:75px"),
+        ((300., 375.), "min-width:75px;max-width:150px;max-height:75px"),
+        ((375., 300.), "max-width:75px;min-height:75px;max-height:150px"),
+    ] {
+        let expected = Rect::new(0., 0., 75., 75.);
+        assert_eq!(replaced_boxes(css, natural), (expected, expected), "{css}");
+    }
+}
+
+#[test]
+fn replaced_height_constraints_reach_the_intrinsic_width() {
+    let (image, wrapper) = replaced_boxes("max-height:30px", (120., 60.));
+    assert_eq!((image.width, image.height), (60., 30.));
+    assert_eq!(wrapper.width, 60.);
+    for css in ["height:80px;max-height:40px", "width:20px;min-width:80px"] {
+        let expected = Rect::new(0., 0., 80., 40.);
+        assert_eq!(replaced_boxes(css, (100., 50.)), (expected, expected), "{css}");
+    }
 }

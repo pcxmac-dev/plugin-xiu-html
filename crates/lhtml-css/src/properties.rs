@@ -792,8 +792,7 @@ fn compute_color(value: &Color, cx: &ComputeContext<'_>) -> Rgba {
 fn compute_font_size(value: &FontSize, cx: &ComputeContext<'_>) -> f32 {
     let parent = cx.parent.font_size;
     let size = match *value {
-        FontSize::Length(LengthPercentage::Percentage(p)) => parent * p,
-        FontSize::Length(LengthPercentage::Length(l)) => l.to_px(&cx.lengths),
+        FontSize::Length(value) => value.compute(&cx.lengths).resolve(Some(parent)),
         FontSize::Keyword(factor) => MEDIUM_FONT_SIZE * factor,
         FontSize::Larger => parent * 1.2,
         FontSize::Smaller => parent / 1.2,
@@ -824,10 +823,9 @@ fn compute_line_height(value: &LineHeight, cx: &ComputeContext<'_>) -> ComputedL
     match *value {
         LineHeight::Normal => ComputedLineHeight::Normal,
         LineHeight::Number(n) => ComputedLineHeight::Number(n),
-        LineHeight::Length(LengthPercentage::Percentage(p)) => {
-            ComputedLineHeight::Px(clamp_length(cx.lengths.font_size * p))
+        LineHeight::Length(value) => {
+            ComputedLineHeight::Px(value.compute(&cx.lengths).resolve(Some(cx.lengths.font_size)))
         }
-        LineHeight::Length(LengthPercentage::Length(l)) => ComputedLineHeight::Px(l.to_px(&cx.lengths)),
     }
 }
 
