@@ -1480,6 +1480,9 @@ impl TreeBuilder {
                         None
                     };
                     self.generate_implied_end_tags(except);
+                    if !self.current_is(&["ruby"]) && !(except.is_some() && self.current_is(&["rtc"])) {
+                        self.error("unexpected parent for ruby annotation");
+                    }
                 }
                 self.insert_html(tag);
             }
@@ -1750,6 +1753,23 @@ mod tests {
     fn dump(html: &str) -> String {
         let url = Url::parse("file:///t.html").unwrap();
         parse_str(html, url, &ParseOptions::default()).document.dump()
+    }
+
+    #[test]
+    fn ruby_annotation_parent_is_checked_after_implied_end_tags() {
+        for (markup, expected) in [
+            ("<ruby><rb>a<rt>b</ruby>", 0),
+            ("<ruby><rtc><rt>a<rp>b</ruby>", 0),
+            ("<ruby><div><rt>a</rt></div></ruby>", 1),
+            ("<ruby><div><rb>a</rb></div></ruby>", 1),
+        ] {
+            let parsed = parse_str(
+                &format!("<!doctype html>{markup}"),
+                Url::parse("about:blank").unwrap(),
+                &Default::default(),
+            );
+            assert_eq!(parsed.errors.len(), expected, "{markup}");
+        }
     }
 
     #[test]

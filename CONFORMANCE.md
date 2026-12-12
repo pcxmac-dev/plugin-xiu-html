@@ -112,7 +112,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests16.dat | tree-errors | 191 | 0 | 6 | 97.0% |
 | upstream/tree-construction/tests17.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests18.dat | tree-errors | 27 | 9 | 0 | 75.0% |
-| upstream/tree-construction/tests19.dat | tree-errors | 97 | 6 | 0 | 94.2% |
+| upstream/tree-construction/tests19.dat | tree-errors | 101 | 2 | 0 | 98.1% |
 | upstream/tree-construction/tests2.dat | tree-errors | 61 | 2 | 0 | 96.8% |
 | upstream/tree-construction/tests20.dat | tree-errors | 64 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests21.dat | tree-errors | 23 | 0 | 0 | 100.0% |
@@ -131,7 +131,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 81 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tricky01.dat | tree-errors | 8 | 1 | 0 | 88.9% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit01.dat | tree-errors | 50 | 2 | 0 | 96.2% |
+| upstream/tree-construction/webkit01.dat | tree-errors | 52 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit02.dat | tree-errors | 43 | 5 | 1 | 87.8% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
