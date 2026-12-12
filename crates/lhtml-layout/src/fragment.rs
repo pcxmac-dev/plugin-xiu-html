@@ -97,6 +97,9 @@ pub enum Fragment {
 /// A document after layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FragmentTree {
+    /// A box, text, glyph or fragment allowance ran out. Only complete
+    /// lines are retained when a line would exceed the fragment limits.
+    pub truncated: bool,
     /// The root element's fragment.
     pub root: Option<BoxFragment>,
     /// The viewport it was laid out in.

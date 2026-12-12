@@ -50,6 +50,18 @@ pub use box_tree::{
 pub use flow::{BlockMeasurements, Viewport, layout, layout_changed};
 pub use fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment, TextFragment};
 
+/// Maximum fragments from one node, including the inline boxes reopened by
+/// its line breaks. Also bounds white-space pieces made from one text node.
+pub const MAX_FRAGMENTS_PER_NODE: usize = 1 << 14;
+/// The document's box arena and fragment tree each have this many slots.
+pub const MAX_FRAGMENTS: usize = 1 << 17;
+/// UTF-8 bytes of text in the box tree. This bounds the input to shaping,
+/// word subdivision and the pending pieces of a single unwrapped line.
+pub const MAX_LAYOUT_TEXT_BYTES: usize = 1 << 20;
+/// Glyphs retained in text fragments. The shaping cache can hold both
+/// the whole word and its subdivisions, with a separate ceiling of twice this.
+pub const MAX_LAYOUT_GLYPHS: usize = 1 << 20;
+
 /// A point in CSS px.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {

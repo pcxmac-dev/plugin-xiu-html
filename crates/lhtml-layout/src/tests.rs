@@ -26,6 +26,122 @@ fn lay_out(html: &str) -> Laid {
     lay_out_with(html, 800.0, &NoImages)
 }
 
+/// Count the retained tree independently of layout's allowance.
+fn fragment_count(tree: &FragmentTree) -> usize {
+    fn count(children: &[Fragment]) -> usize {
+        children.len()
+            + children
+                .iter()
+                .map(|child| match child {
+                    Fragment::Box(b) => count(&b.children),
+                    Fragment::Line(line) => count(&line.children),
+                    Fragment::Text(_) => 0,
+                })
+                .sum::<usize>()
+    }
+    tree.root.as_ref().map_or(0, |root| 1 + count(&root.children))
+}
+
+fn limited_layout(html: &str, per_node: usize, total: usize, glyphs: usize) -> (usize, bool) {
+    let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
+    let styles = Stylist::new(MediaContext::screen(800., 600.)).style_document(&doc);
+    let boxes = build_box_tree(&doc, &styles, &NoImages);
+    let tree = flow::layout_with_budget(
+        &boxes,
+        Viewport {
+            width: 800.,
+            height: 600.,
+        },
+        &mut FixedTextSystem::new(),
+        &mut BlockMeasurements::default(),
+        None,
+        flow::Budget::new(per_node, total, glyphs),
+    );
+    (fragment_count(&tree), tree.truncated)
+}
+
+#[test]
+fn fragment_budget_counts_every_span_reopened_by_one_text_node() {
+    let measure = |breaks: usize, blocks: usize, per_node, total| {
+        let html = format!("<pre><span><span>{}</span></span></pre>", "\n".repeat(breaks)).repeat(blocks);
+        limited_layout(&html, per_node, total, MAX_LAYOUT_GLYPHS)
+    };
+    // html, body, pre, then three fragments per newline. The fifth line
+    // exceeds only the node cap. The next block has a fresh node allowance.
+    assert_eq!(measure(4, 1, 12, 15), (15, false));
+    assert_eq!(measure(5, 1, 12, 100), (15, true));
+    assert_eq!(measure(4, 2, 12, 28), (28, false));
+    assert_eq!(measure(4, 2, 12, 27), (25, true));
+    assert_eq!(measure(512, 3, 12, 22), (22, true));
+    // Different break nodes still reopen the same span.
+    assert_eq!(limited_layout("<span><br><br><br>", 2, 100, 100), (6, true));
+    // Two sibling spans can share one line without sharing a node allowance.
+    assert_eq!(limited_layout("<span>a</span><span>b</span>", 3, 7, 2), (7, false));
+}
+
+#[test]
+fn fragment_budget_limits_boxes_before_layout_and_counts_soft_wraps() {
+    let html = format!("<pre><span>{}", "\n".repeat(MAX_FRAGMENTS_PER_NODE + 1));
+    let doc = lhtml_parse::parse_document(html.as_bytes(), "text/html", Url::parse("file:///t.html").unwrap());
+    let styles = Stylist::new(MediaContext::screen(800., 600.)).style_document(&doc);
+    let boxes = build_box_tree(&doc, &styles, &NoImages);
+    assert_eq!(boxes.len(), 4 + MAX_FRAGMENTS_PER_NODE);
+    assert!(boxes.truncated);
+
+    let html = format!(
+        "<div style='width:1px;word-break:break-all'><span>{}",
+        "a".repeat(MAX_FRAGMENTS_PER_NODE / 3 + 1)
+    );
+    let laid = lay_out(&html);
+    // Each line emits a span, one text fragment and a line fragment.
+    assert_eq!(fragment_count(&laid.tree), 3 + 3 * (MAX_FRAGMENTS_PER_NODE / 3));
+    assert!(laid.tree.truncated);
+}
+
+#[test]
+fn fragment_budget_includes_reused_blocks() {
+    let doc = lhtml_parse::parse_document(
+        b"<pre><span>\n\n</span></pre><pre id=b><span>\n\n</span></pre>",
+        "text/html",
+        Url::parse("file:///t.html").unwrap(),
+    );
+    let styles = Stylist::new(MediaContext::screen(800., 600.)).style_document(&doc);
+    let boxes = build_box_tree(&doc, &styles, &NoImages);
+    let viewport = Viewport {
+        width: 800.,
+        height: 600.,
+    };
+    let mut text = FixedTextSystem::new();
+    let mut measurements = BlockMeasurements::default();
+    let mut old = layout_changed(&boxes, viewport, &mut text, &mut measurements, None);
+    assert_eq!(fragment_count(&old), 12);
+    let b = doc
+        .descendants(NodeId::DOCUMENT)
+        .find(|&id| doc.attr(id, "id") == Some("b"))
+        .unwrap();
+    let dirty = doc.ancestors(b).chain([b]).collect();
+    let changed = flow::layout_with_budget(
+        &boxes,
+        viewport,
+        &mut text,
+        &mut measurements,
+        Some((&mut old, &dirty)),
+        flow::Budget::new(12, 10, MAX_LAYOUT_GLYPHS),
+    );
+    assert_eq!(measurements.reused, 1);
+    assert_eq!(fragment_count(&changed), 10);
+    assert!(changed.truncated);
+}
+
+#[test]
+fn fragment_budget_covers_glyphs_and_merged_text() {
+    // "a b" spans two word segments but generates one text fragment.
+    assert_eq!(limited_layout("<pre>a b\nc</pre>", 4, 7, 4), (7, false));
+    assert_eq!(limited_layout("<pre>a b\nc</pre>", 4, 7, 3), (5, true));
+    // Exhaust the shaping cache before the first word of each span.
+    assert_eq!(limited_layout("<span>ab</span><span>cd</span>", 8, 10, 0), (2, true));
+}
+
 /// Every box fragment with its absolute border box, in tree order.
 fn boxes(laid: &Laid) -> Vec<(Option<NodeId>, FragmentKind, Rect)> {
     fn walk(children: &[Fragment], x: f32, y: f32, out: &mut Vec<(Option<NodeId>, FragmentKind, Rect)>) {

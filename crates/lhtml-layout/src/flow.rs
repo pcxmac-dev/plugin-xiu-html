@@ -15,7 +15,7 @@ use lhtml_text::TextSystem;
 use crate::box_tree::{BoxId, BoxKind, BoxTree, ImageInfo};
 use crate::fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree};
 use crate::inline::{FontInfo, Segment};
-use crate::{Edges, Rect, Size};
+use crate::{Edges, MAX_FRAGMENTS, MAX_FRAGMENTS_PER_NODE, MAX_LAYOUT_GLYPHS, Rect, Size};
 
 /// The viewport (the initial containing block), in CSS px.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,9 +34,73 @@ pub struct BlockMeasurements {
     // Even after the last float disappears, the previous sibling lines
     // may still reflect it. Only reuse between two normal-flow layouts.
     independent: bool,
-    measured: HashMap<NodeId, (ContainingBlock, bool, CollapsedBlockMargins, f32)>,
+    measured: HashMap<NodeId, Measurement>,
     /// Number of maximal unaffected blocks reused on the last update.
     pub reused: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Measurement {
+    cb: ContainingBlock,
+    root: bool,
+    margins: CollapsedBlockMargins,
+    y: f32,
+    child_fragments: usize,
+    glyphs: usize,
+}
+
+/// One allowance for the entire layout, including atomic inlines, floats,
+/// positioned descendants and fragments brought forward from a prior layout.
+pub(crate) struct Budget {
+    fragments: usize,
+    glyphs: usize,
+    cached_glyphs: usize,
+    per_node: usize,
+    counts: HashMap<NodeId, usize>,
+    truncated: bool,
+}
+
+impl Budget {
+    pub(crate) fn new(per_node: usize, fragments: usize, glyphs: usize) -> Self {
+        Self {
+            fragments,
+            per_node,
+            glyphs,
+            cached_glyphs: 2 * glyphs,
+            counts: HashMap::new(),
+            truncated: false,
+        }
+    }
+
+    pub(crate) fn take(&mut self, fragments: usize, glyphs: usize) -> bool {
+        if fragments > self.fragments || glyphs > self.glyphs {
+            self.truncated = true;
+            return false;
+        }
+        self.fragments -= fragments;
+        self.glyphs -= glyphs;
+        true
+    }
+
+    pub(crate) fn take_node(&mut self, node: Option<NodeId>, count: usize) -> bool {
+        let Some(node) = node else { return true };
+        let used = self.counts.entry(node).or_default();
+        if count > self.per_node - *used {
+            self.truncated = true;
+            return false;
+        }
+        *used += count;
+        true
+    }
+
+    pub(crate) fn cache(&mut self, glyphs: usize) -> bool {
+        if glyphs > self.cached_glyphs {
+            self.truncated = true;
+            return false;
+        }
+        self.cached_glyphs -= glyphs;
+        true
+    }
 }
 
 /// Reflow a changed branch. Unchanged block fragments are moved intact, then placed
@@ -49,6 +113,24 @@ pub fn layout_changed(
     measurements: &mut BlockMeasurements,
     previous: Option<(&mut FragmentTree, &HashSet<NodeId>)>,
 ) -> FragmentTree {
+    layout_with_budget(
+        tree,
+        viewport,
+        text,
+        measurements,
+        previous,
+        Budget::new(MAX_FRAGMENTS_PER_NODE, MAX_FRAGMENTS, MAX_LAYOUT_GLYPHS),
+    )
+}
+
+pub(crate) fn layout_with_budget(
+    tree: &BoxTree,
+    viewport: Viewport,
+    text: &mut dyn TextSystem,
+    measurements: &mut BlockMeasurements,
+    previous: Option<(&mut FragmentTree, &HashSet<NodeId>)>,
+    budget: Budget,
+) -> FragmentTree {
     let mut reusable = HashMap::new();
     measurements.reused = 0;
     // Reusable fragments already include their final offsets. Replaying the
@@ -57,7 +139,9 @@ pub fn layout_changed(
     let floating = tree.has_floats();
     let independent = !positioned && !floating;
     let was_independent = std::mem::replace(&mut measurements.independent, independent);
-    if let Some((old, dirty)) = previous.filter(|_| independent && was_independent) {
+    if let Some((old, dirty)) =
+        previous.filter(|(old, _)| independent && was_independent && !old.truncated && !tree.truncated)
+    {
         let mut stack: Vec<_> = old.root.take().into_iter().collect();
         while let Some(fragment) = stack.pop() {
             if let Some(node) = fragment.node
@@ -81,6 +165,7 @@ pub fn layout_changed(
         height: lhtml_css::clamp_length(viewport.height).max(0.0),
     };
     let mut result = FragmentTree {
+        truncated: tree.truncated,
         root: None,
         viewport: size,
         scrollable: size,
@@ -91,6 +176,7 @@ pub fn layout_changed(
         return result;
     };
     let mut cx = Layout {
+        budget,
         measurements,
         reusable,
         tree,
@@ -105,6 +191,10 @@ pub fn layout_changed(
         width: size.width,
         height: Some(size.height),
     };
+    if !cx.budget.take(1, 0) {
+        result.truncated = true;
+        return result;
+    }
     let (mut fragment, margins) = if tree.get(root).style.position.is_absolute() {
         (cx.placeholder(root, 0., 0.), CollapsedBlockMargins::default())
     } else {
@@ -134,6 +224,7 @@ pub fn layout_changed(
         result.canvas_background_node = body.node;
     }
     result.root = Some(fragment);
+    result.truncated |= cx.budget.truncated;
     result
 }
 
@@ -160,6 +251,7 @@ fn overflow(children: &[Fragment], x: f32, y: f32, extent: &mut Rect) {
 
 /// One layout run's state: the tree, the text system and what has been measured.
 pub(crate) struct Layout<'a> {
+    pub(crate) budget: Budget,
     measurements: &'a mut BlockMeasurements,
     reusable: HashMap<NodeId, BoxFragment>,
     /// Out-of-flow elements awaiting the size of their positioned ancestor.
@@ -423,19 +515,33 @@ impl Layout<'_> {
         let node = self.tree.get(id).node;
         if let Some(node) = node
             && let Some(mut fragment) = self.reusable.remove(&node)
-            && let Some(&(old_cb, root, margins, y)) = self.measurements.measured.get(&node)
-            && old_cb == cb
-            && root == bfc_root
+            && let Some(old) = self.measurements.measured.get(&node)
+            && old.cb == cb
+            && old.root == bfc_root
+            // A reused subtree owns disjoint nodes. Its node counts still
+            // fit, but earlier siblings may have spent its document budget.
+            && old.child_fragments <= self.budget.fragments
+            && old.glyphs <= self.budget.glyphs
         {
-            fragment.content.y = y;
+            self.budget.take(old.child_fragments, old.glyphs);
+            fragment.content.y = old.y;
             self.measurements.reused += 1;
-            return (fragment, margins);
+            return (fragment, old.margins);
         }
+        let (fragments, glyphs) = (self.budget.fragments, self.budget.glyphs);
         let (fragment, margins) = self.measure_block(id, cb, bfc_root, available);
         if let Some(node) = node {
-            self.measurements
-                .measured
-                .insert(node, (cb, bfc_root, margins, fragment.content.y));
+            self.measurements.measured.insert(
+                node,
+                Measurement {
+                    cb,
+                    root: bfc_root,
+                    margins,
+                    y: fragment.content.y,
+                    child_fragments: fragments - self.budget.fragments,
+                    glyphs: glyphs - self.budget.glyphs,
+                },
+            );
         }
         (fragment, margins)
     }
@@ -602,6 +708,10 @@ impl Layout<'_> {
         let mut children = Vec::new();
         if b.children.iter().all(|&c| tree.get(c).block_level) {
             for &child in &b.children {
+                // A placeholder is replaced in place by the positioning pass.
+                if !self.budget.take(1, 0) {
+                    break;
+                }
                 if tree.get(child).style.position.is_absolute() {
                     let y = placement.position + placement.current.solve();
                     children.push(Fragment::Box(self.placeholder(child, 0., y)));

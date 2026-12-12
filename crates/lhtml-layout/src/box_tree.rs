@@ -8,6 +8,8 @@ use lhtml_css::properties::{Display, Float, Position, WhiteSpace};
 use lhtml_css::{ComputedValues, LonghandId, StyleMap};
 use lhtml_dom::{Document, NodeData, NodeId};
 
+use crate::{MAX_FRAGMENTS, MAX_FRAGMENTS_PER_NODE, MAX_LAYOUT_TEXT_BYTES};
+
 /// A box's index in its [`BoxTree`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BoxId(pub u32);
@@ -99,6 +101,7 @@ pub struct BoxTree {
     boxes: Vec<LayoutBox>,
     root: Option<BoxId>,
     body: Option<BoxId>,
+    pub(crate) truncated: bool,
 }
 
 impl BoxTree {
@@ -112,6 +115,9 @@ impl BoxTree {
         images: &dyn IntrinsicSizes,
         node: NodeId,
     ) -> bool {
+        if self.truncated {
+            return false;
+        }
         let Some(style) = styles.get(node).cloned() else {
             return false;
         };
@@ -127,16 +133,34 @@ impl BoxTree {
         {
             return false;
         }
+        let old_len = self.boxes.len();
+        let text_bytes: usize = self
+            .boxes
+            .iter()
+            .map(|b| match &b.kind {
+                BoxKind::Text(t) => t.len(),
+                _ => 0,
+            })
+            .sum();
         let mut builder = Builder {
             doc,
             styles,
             images,
+            text_left: MAX_LAYOUT_TEXT_BYTES - text_bytes,
+            truncated: false,
             boxes: std::mem::take(&mut self.boxes),
             after_space: true,
             depth: doc.ancestors(node).filter(|n| doc.is_element(*n)).count(),
         };
         let children = builder.children_of(node, &style);
         let children = builder.wrap_inline_runs(children, &style);
+        if builder.truncated {
+            // The old and new branch shared the allowance. Retry as a full
+            // build so the replaced branch does not reduce the final budget.
+            builder.boxes.truncate(old_len);
+            self.boxes = builder.boxes;
+            return false;
+        }
         builder.boxes[index].children = children;
         builder.boxes[index].style = style;
 
@@ -255,6 +279,8 @@ pub fn build_box_tree(doc: &Document, styles: &StyleMap, images: &dyn IntrinsicS
         doc,
         styles,
         images,
+        text_left: MAX_LAYOUT_TEXT_BYTES,
+        truncated: false,
         boxes: Vec::new(),
         after_space: true,
         depth: 0,
@@ -288,6 +314,7 @@ pub fn build_box_tree(doc: &Document, styles: &StyleMap, images: &dyn IntrinsicS
     });
     builder.boxes[id.index()].children = children;
     tree.boxes = builder.boxes;
+    tree.truncated = builder.truncated;
     tree.root = Some(id);
     tree.body = body;
     tree
@@ -298,6 +325,8 @@ struct Builder<'a> {
     styles: &'a StyleMap,
     images: &'a dyn IntrinsicSizes,
     boxes: Vec<LayoutBox>,
+    text_left: usize,
+    truncated: bool,
     /// Whether the inline content so far ends in a collapsible space (or nothing), so that
     /// a following collapsible space is removed.
     after_space: bool,
@@ -306,7 +335,14 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    // Ancestors other than the root are pushed after their children.
+    // Keep space for them so stopping mid-subtree leaves a connected tree.
+    fn room(&self) -> usize {
+        MAX_FRAGMENTS.saturating_sub(self.boxes.len() + self.depth.saturating_sub(1))
+    }
+
     fn push(&mut self, b: LayoutBox) -> BoxId {
+        debug_assert!(self.boxes.len() < MAX_FRAGMENTS);
         self.boxes.push(b);
         BoxId((self.boxes.len() - 1) as u32)
     }
@@ -315,6 +351,10 @@ impl Builder<'_> {
         let mut out = Vec::new();
         self.depth += 1;
         for child in self.doc.children(element) {
+            if self.room() == 0 {
+                self.truncated = true;
+                break;
+            }
             match self.doc.data(child) {
                 NodeData::Text(text) => self.text(child, text, style, &mut out),
                 NodeData::Element(_) if self.depth >= MAX_BOX_DEPTH => self.flattened(child, &mut out),
@@ -332,6 +372,10 @@ impl Builder<'_> {
     fn flattened(&mut self, element: NodeId, out: &mut Vec<BoxId>) {
         let mut stack = vec![element];
         while let Some(node) = stack.pop() {
+            if self.room() == 0 {
+                self.truncated = true;
+                break;
+            }
             match self.doc.data(node) {
                 NodeData::Text(text) => {
                     let Some(style) = self.doc.parent(node).and_then(|p| self.styles.get(p)).cloned() else {
@@ -377,9 +421,26 @@ impl Builder<'_> {
     }
 
     fn text(&mut self, node: NodeId, text: &str, style: &Arc<ComputedValues>, out: &mut Vec<BoxId>) {
-        for piece in process_white_space(text, style.white_space, &mut self.after_space) {
+        let mut end = text.len().min(self.text_left);
+        if end < text.len() {
+            self.truncated = true;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+        }
+        let limit = self.room().min(MAX_FRAGMENTS_PER_NODE);
+        for piece in process_white_space(
+            &text[..end],
+            style.white_space,
+            &mut self.after_space,
+            limit,
+            &mut self.truncated,
+        ) {
             let kind = match piece {
-                Piece::Text(t) => BoxKind::Text(t),
+                Piece::Text(t) => {
+                    self.text_left -= t.len();
+                    BoxKind::Text(t)
+                }
                 Piece::Break => BoxKind::LineBreak,
             };
             out.push(self.push(LayoutBox {
@@ -530,6 +591,11 @@ impl Builder<'_> {
         if only_white_space {
             return;
         }
+        // The current block itself still needs its slot, too.
+        if self.boxes.len() + self.depth >= MAX_FRAGMENTS {
+            self.truncated = true;
+            return;
+        }
         let mut style = anonymous_style(parent);
         if has_float_sibling {
             // Wrapping text around a float must not inset the lines by
@@ -582,13 +648,23 @@ enum Piece {
 /// tabs collapse (`normal`, `nowrap`, `pre-line`), segment breaks become spaces (`normal`,
 /// `nowrap`) or forced breaks (the rest). `after_space` carries "the text so far ends in a
 /// collapsible space" across text nodes in one inline formatting context.
-fn process_white_space(text: &str, white_space: WhiteSpace, after_space: &mut bool) -> Vec<Piece> {
+fn process_white_space(
+    text: &str,
+    white_space: WhiteSpace,
+    after_space: &mut bool,
+    limit: usize,
+    truncated: &mut bool,
+) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut current = String::new();
     let collapse = collapses_spaces(white_space);
     let keep_breaks = !matches!(white_space, WhiteSpace::Normal | WhiteSpace::Nowrap);
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
+        if pieces.len() == limit {
+            *truncated = true;
+            break;
+        }
         match c {
             '\r' if chars.peek() == Some(&'\n') => {}
             '\n' | '\r' if keep_breaks => {
@@ -600,6 +676,10 @@ fn process_white_space(text: &str, white_space: WhiteSpace, after_space: &mut bo
                 }
                 if !current.is_empty() {
                     pieces.push(Piece::Text(std::mem::take(&mut current)));
+                    if pieces.len() == limit {
+                        *truncated = true;
+                        break;
+                    }
                 }
                 pieces.push(Piece::Break);
                 *after_space = true;
@@ -628,7 +708,7 @@ mod tests {
 
     fn collapse(text: &str, white_space: WhiteSpace) -> Vec<String> {
         let mut after = true;
-        process_white_space(text, white_space, &mut after)
+        process_white_space(text, white_space, &mut after, usize::MAX, &mut false)
             .into_iter()
             .map(|p| match p {
                 Piece::Text(t) => t,
@@ -668,5 +748,38 @@ mod tests {
         assert_eq!(collapse("a  \n  b", WhiteSpace::PreLine), vec!["a", "<br>", "b"]);
         assert_eq!(collapse(" a  b\nc", WhiteSpace::Pre), vec![" a  b", "<br>", "c"]);
         assert!(collapse(" \n ", WhiteSpace::Normal).is_empty());
+    }
+
+    #[test]
+    fn box_budget_stops_at_a_utf8_boundary_and_reserves_ancestor_slots() {
+        use lhtml_css::{MediaContext, Stylist};
+        let build = |html: &str, text: &str| {
+            let mut doc =
+                lhtml_parse::parse_document(html.as_bytes(), "text/html", url::Url::parse("file:///t.html").unwrap());
+            let spans: Vec<_> = doc
+                .descendants(NodeId::DOCUMENT)
+                .filter(|&n| doc.is_html_element(n, "span"))
+                .collect();
+            for span in spans {
+                doc.append_text(span, text);
+            }
+            let styles = Stylist::new(MediaContext::screen(800., 600.)).style_document(&doc);
+            build_box_tree(&doc, &styles, &NoImages)
+        };
+        let boxes = build("<span>x</span><span></span>", &"é".repeat(MAX_LAYOUT_TEXT_BYTES / 2));
+        let retained: usize = boxes
+            .boxes
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BoxKind::Text(s) => Some(s.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(retained, MAX_LAYOUT_TEXT_BYTES - 1);
+        assert!(boxes.truncated);
+        let html = "<pre><span></span></pre>".repeat(MAX_FRAGMENTS / MAX_FRAGMENTS_PER_NODE);
+        let boxes = build(&html, &"\n".repeat(MAX_FRAGMENTS_PER_NODE));
+        assert_eq!(boxes.len(), MAX_FRAGMENTS);
+        assert!(boxes.body().is_some() && boxes.truncated);
     }
 }

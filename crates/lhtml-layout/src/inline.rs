@@ -14,7 +14,7 @@ use lhtml_text::unicode::{
 use lhtml_text::{BreakOpportunity, Direction, FontQuery, Script, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem};
 
 use crate::box_tree::{BoxId, BoxKind, BoxTree, wraps};
-use crate::flow::{ContainingBlock, Layout, border, margins_auto_zero, padding};
+use crate::flow::{Budget, ContainingBlock, Layout, border, margins_auto_zero, padding};
 use crate::fragment::{BoxFragment, Fragment, FragmentKind, LineFragment, TextFragment};
 use crate::{Rect, font_query};
 
@@ -62,7 +62,7 @@ enum Item {
     /// CSS 2.2 §9.6. Keep the static position in source order without
     /// introducing an advance, an alignment contribution or a break.
     Placeholder(BoxId),
-    Break,
+    Break(BoxId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,8 @@ struct LineSpec {
     width: f32,
     trailing: f32,
     /// It ends at a forced break.
-    forced: bool,
+    forced: Option<BoxId>,
+    glyphs: usize,
     /// It holds text or an atomic inline.
     has_content: bool,
 }
@@ -129,9 +130,63 @@ impl LineSpec {
 
     fn add_text(&mut self, piece: Piece, text: &TextPiece) {
         self.pieces.push(piece);
+        self.glyphs += text.glyphs.len();
         self.has_content = true;
         self.width += text.width;
         self.trailing = text.trailing;
+    }
+
+    // Reserve a complete line before alignment or opening any continuations.
+    // Count adjacent segments of the same text box once, as build_line does.
+    fn reserve(&self, budget: &mut Budget, tree: &BoxTree, open: &[BoxId]) -> bool {
+        let mut count = 1;
+        let mut last_text = None;
+        let mut source = None;
+        let mut depth = 0;
+        for piece in open
+            .iter()
+            .copied()
+            .map(Piece::Start)
+            .chain(self.pieces.iter().copied())
+        {
+            let id = match piece {
+                Piece::Text { id, .. } => {
+                    if last_text == Some(id) {
+                        continue;
+                    }
+                    source.get_or_insert((id, depth));
+                    id
+                }
+                Piece::Start(id) => {
+                    depth += 1;
+                    id
+                }
+                Piece::End(_) => {
+                    depth -= 1;
+                    last_text = None;
+                    continue;
+                }
+                Piece::Placeholder(id) => id,
+                // Atomic boxes and their children already paid during layout.
+                Piece::Atomic(_) => {
+                    last_text = None;
+                    continue;
+                }
+            };
+            last_text = matches!(piece, Piece::Text { .. }).then_some(id);
+            if !budget.take_node(tree.get(id).node, 1) {
+                return false;
+            }
+            count += 1;
+        }
+        // Charge the line and its enclosing spans to the first text node
+        // (or the newline on a blank line). Siblings pay for themselves.
+        if let Some((id, ancestors)) = source.or_else(|| self.forced.map(|id| (id, depth)))
+            && !budget.take_node(tree.get(id).node, 1 + ancestors)
+        {
+            return false;
+        }
+        budget.take(count, self.glyphs)
     }
 }
 
@@ -152,7 +207,7 @@ fn collect(tree: &BoxTree, id: BoxId, out: &mut Vec<Item>) {
         match &b.kind {
             // Text and line breaks may carry the positioned parent's style.
             BoxKind::Text(_) => out.push(Item::Text(child, Boundary::None)),
-            BoxKind::LineBreak => out.push(Item::Break),
+            BoxKind::LineBreak => out.push(Item::Break(child)),
             _ if b.style.position.is_absolute() => out.push(Item::Placeholder(child)),
             BoxKind::Inline => {
                 out.push(Item::Start(child));
@@ -184,7 +239,7 @@ fn inline_items(tree: &BoxTree, id: BoxId) -> Vec<Item> {
                 };
                 previous = Some(*item);
             }
-            Item::Atomic(_) | Item::Break => previous = Some(*item),
+            Item::Atomic(_) | Item::Break(_) => previous = Some(*item),
             Item::Start(_) | Item::End(_) | Item::Placeholder(_) => {}
         }
     }
@@ -489,6 +544,12 @@ impl Layout<'_> {
             let parts = split_at_breaks(&whole, &subdivisions[first..first + last], text, hangs, |range| {
                 shape_segment(self.text, text, range, &scripts, &style, &query)
             });
+            if !self
+                .budget
+                .cache(whole.glyphs.len() + parts.iter().map(|p| p.glyphs.len()).sum::<usize>())
+            {
+                break;
+            }
             segments.push(Segment { whole, parts });
             start = end;
         }
@@ -517,11 +578,14 @@ impl Layout<'_> {
         let mut finish = |cx: &mut Self, spec: &mut LineSpec, atomics: &mut Vec<Option<BoxFragment>>| {
             // CSS 2.2 §9.4.2. Preserve the static positions and their inline
             // containing blocks even when there is no in-flow line box.
-            let empty = !spec.has_content && !spec.forced;
+            let empty = !spec.has_content && spec.forced.is_none();
             if empty && !spec.pieces.iter().any(|p| matches!(p, Piece::Placeholder(_))) {
                 open = carried_over(&open, spec);
                 *spec = LineSpec::new(spec.band.y, cb.width, strut);
-                return;
+                return true;
+            }
+            if !spec.reserve(&mut cx.budget, tree, &open) {
+                return false;
             }
             let mut fragment = cx.build_line(block_style, spec, &mut open, atomics, cb.width);
             if empty {
@@ -531,6 +595,7 @@ impl Layout<'_> {
             *spec = LineSpec::new(fragment.rect.bottom(), cb.width, strut);
             atomics.clear();
             lines.push(fragment);
+            true
         };
         for (item_index, &item) in items.iter().enumerate() {
             match item {
@@ -544,17 +609,26 @@ impl Layout<'_> {
                     line.width += inline_edges(&tree.get(b).style, cb.width).1;
                     line.trailing = 0.0;
                 }
-                Item::Break => {
+                Item::Break(b) => {
                     line.start(self, 0., 0.);
-                    line.forced = true;
-                    finish(self, &mut line, &mut atomics);
+                    line.forced = Some(b);
+                    if !finish(self, &mut line, &mut atomics) {
+                        return lines;
+                    }
                 }
                 Item::Placeholder(b) => line.pieces.push(Piece::Placeholder(b)),
                 Item::Atomic(b) => {
+                    if !self.budget.take(1, 0) {
+                        return lines;
+                    }
                     let fragment = self.atomic(b, cb);
                     let margin = fragment.margin_box();
-                    if wraps(tree.get(b).style.white_space) && line.has_content && !line.fits(margin.width) {
-                        finish(self, &mut line, &mut atomics);
+                    if wraps(tree.get(b).style.white_space)
+                        && line.has_content
+                        && !line.fits(margin.width)
+                        && !finish(self, &mut line, &mut atomics)
+                    {
+                        return lines;
                     }
                     line.start(self, margin.width, margin.height);
                     line.pieces.push(Piece::Atomic(atomics.len()));
@@ -581,8 +655,11 @@ impl Layout<'_> {
                         let ordinary_overflow = may_break && !has_break_all && !line.fits(width + tail);
                         let emergency_overflow =
                             before == Boundary::Emergency && segment.parts.is_empty() && !line.fits(width);
-                        if line.has_content && (ordinary_overflow || emergency_overflow) {
-                            finish(self, &mut line, &mut atomics);
+                        if line.has_content
+                            && (ordinary_overflow || emergency_overflow)
+                            && !finish(self, &mut line, &mut atomics)
+                        {
+                            return lines;
                         }
                         let first = segment.parts.first().map_or(width + tail, |p| p.width - p.trailing);
                         line.start(self, first, 0.);
@@ -604,7 +681,9 @@ impl Layout<'_> {
                                 width
                             };
                             if (index != 0 || may_break) && line.has_content && !line.fits(width) {
-                                finish(self, &mut line, &mut atomics);
+                                if !finish(self, &mut line, &mut atomics) {
+                                    return lines;
+                                }
                                 line.start(self, group[0].width - group[0].trailing, 0.);
                             }
                             for part in group {
@@ -612,7 +691,9 @@ impl Layout<'_> {
                                     && !line.fits(part.width - part.trailing)
                                     && (index != 0 || before == Boundary::Emergency)
                                 {
-                                    finish(self, &mut line, &mut atomics);
+                                    if !finish(self, &mut line, &mut atomics) {
+                                        return lines;
+                                    }
                                     line.start(self, part.width - part.trailing, 0.);
                                 }
                                 line.add_text(piece(Some(index)), part);
@@ -660,7 +741,10 @@ impl Layout<'_> {
                         continue;
                     }
                     let segments = &self.segments[&b];
-                    let first = &segments[0];
+                    let Some(first) = segments.first() else {
+                        following = None;
+                        continue;
+                    };
                     let ordinary = first.parts.iter().skip(1).position(|part| part.regular);
                     following = Some(if let Some(pos) = ordinary {
                         let head = &first.parts[..=pos];
@@ -677,7 +761,7 @@ impl Layout<'_> {
                         *width += if matches!(item, Item::Start(_)) { left } else { right };
                     }
                 }
-                Item::Break | Item::Atomic(_) => following = None,
+                Item::Break(_) | Item::Atomic(_) => following = None,
                 Item::Placeholder(_) => {}
             }
         }
@@ -973,7 +1057,7 @@ impl Layout<'_> {
                     line += edge;
                     unbreakable += edge;
                 }
-                Item::Break => {
+                Item::Break(_) => {
                     max = max.max(line - hang);
                     (line, unbreakable, hang) = (0.0, 0.0, 0.0);
                 }

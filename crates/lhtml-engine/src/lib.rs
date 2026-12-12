@@ -194,8 +194,7 @@ pub struct Diagnostics {
     pub missing_dropped: usize,
     /// Properties the author's style sheets use that the registry does not have yet.
     pub unknown_properties: Vec<String>,
-    /// The display list limits the last render reached (`lhtml_paint::LimitReached`): what
-    /// was not drawn, or drawn opaque.
+    /// Selector and layout truncation and display list limits reached by the last render.
     pub limits: Vec<String>,
 }
 
@@ -463,6 +462,7 @@ impl<T: TextSystem + Send> Engine<T> {
             styles: StyleMap::default(),
             boxes: BoxTree::default(),
             fragments: FragmentTree {
+                truncated: false,
                 root: None,
                 viewport: lhtml_layout::Size::default(),
                 scrollable: lhtml_layout::Size::default(),
@@ -652,6 +652,12 @@ impl<T: TextSystem + Send> Engine<T> {
     fn paint_session(&mut self, session: &mut DocumentSession) {
         let (display_list, limits) = elements::paint(&mut session.elements, &mut session.fragments, &self.text);
         session.rendered.diagnostics.limits = limits.iter().map(|l| format!("{l:?}")).collect();
+        if session.styles.selectors_truncated() {
+            session.rendered.diagnostics.limits.push("SelectorsTruncated".into());
+        }
+        if session.fragments.truncated {
+            session.rendered.diagnostics.limits.push("LayoutTruncated".into());
+        }
         session.rendered.document_size = display_list.size;
         session.rendered.display_list = display_list;
     }
@@ -868,6 +874,36 @@ mod tests {
         assert_eq!(style.font_size, 32.0);
         assert_eq!(style.padding_top.resolve(None), 25.6);
         assert_eq!(style.padding_left.resolve(None), 32.0);
+    }
+
+    #[test]
+    fn a_truncated_render_keeps_its_diagnostics_and_a_valid_display_list() {
+        let mut engine = Engine::with_fixed_font();
+        let html = format!(
+            "<!doctype html><style>pre{} {{ display: none }}</style><pre class=x><span>prefix{}",
+            ".x".repeat(lhtml_css::selectors::MAX_SELECTOR_STEPS),
+            "\n".repeat(lhtml_layout::MAX_FRAGMENTS_PER_NODE / 2 + 1),
+        );
+        let mut session = engine
+            .load(
+                &DocumentInput::html(html, url("limits.html")),
+                Viewport::new(320., 100.),
+                &MemoryResolver::new(),
+            )
+            .unwrap();
+        assert!(session.fragments().truncated);
+        for width in [320., 200.] {
+            let rendered = engine.set_viewport(&mut session, Viewport::new(width, 100.));
+            assert_eq!(rendered.diagnostics.limits, ["SelectorsTruncated", "LayoutTruncated"]);
+            assert_eq!(rendered.display_list.validate(), Ok(()));
+            assert!(
+                rendered
+                    .display_list
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, DisplayItem::Text(_)))
+            );
+        }
     }
 
     #[test]
