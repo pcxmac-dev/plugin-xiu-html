@@ -369,6 +369,7 @@ pub struct TreeBuilder {
     frameset_ok: bool,
     base_seen: bool,
     ignore_lf: bool,
+    self_closing_pending: bool,
     foster: bool,
     pending_table_text: String,
     pub(crate) errors: ParseErrors,
@@ -432,6 +433,7 @@ impl TreeBuilder {
             frameset_ok: true,
             base_seen: false,
             ignore_lf: false,
+            self_closing_pending: false,
             foster: false,
             pending_table_text: String::new(),
             errors: ParseErrors::default(),
@@ -520,6 +522,7 @@ impl TreeBuilder {
     /// to, if the token asks for one.
     pub fn process(&mut self, token: Token, position: SourcePosition) -> Option<TokenizerState> {
         self.position = position;
+        self.self_closing_pending = matches!(&token, Token::StartTag(tag) if tag.self_closing);
         let mut token = token;
         if std::mem::take(&mut self.ignore_lf)
             && let Token::Characters(text) = &mut token
@@ -551,6 +554,9 @@ impl TreeBuilder {
                 Step::Reprocess(token) => Some((token, false)),
                 Step::ReprocessHtml(token) => Some((token, true)),
             };
+        }
+        if self.self_closing_pending && self.limit_reached.is_none() {
+            self.error("unacknowledged self-closing flag on start tag");
         }
         switch
     }
@@ -742,6 +748,7 @@ impl TreeBuilder {
 
     /// A void element: inserted, then popped at once.
     fn insert_void(&mut self, tag: Tag) {
+        self.self_closing_pending = false;
         if self.insert_html(tag).is_some() {
             self.open.pop(&self.doc);
         }
@@ -1478,6 +1485,7 @@ impl TreeBuilder {
                     .is_some()
                     && tag.self_closing
                 {
+                    self.self_closing_pending = false;
                     self.open.pop(&self.doc);
                 }
             }
@@ -1695,6 +1703,7 @@ impl TreeBuilder {
                     tag.name.clone()
                 };
                 if self.insert_element(QualName::new(ns, local), tag.attrs).is_some() && tag.self_closing {
+                    self.self_closing_pending = false;
                     self.open.pop(&self.doc);
                 }
             }
@@ -1733,6 +1742,20 @@ mod tests {
             ("<div><b></div></b>", 2),
             ("<ul><li><span><li></ul>", 1),
             ("<h1></h2>", 1),
+        ] {
+            let result = parse_str(&format!("<!doctype html>{input}"), url.clone(), &Default::default());
+            assert_eq!(result.errors.len(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn self_closing_flag_is_checked_after_reprocessing_the_token() {
+        let url = Url::parse("about:blank").unwrap();
+        for (input, expected) in [
+            ("<br/><img/>", 0),
+            ("<div/></div>", 1),
+            ("<svg><path/></svg><math/>", 0),
+            ("<table><tbody/><tr><td><br/></td></tr></tbody></table>", 1),
         ] {
             let result = parse_str(&format!("<!doctype html>{input}"), url.clone(), &Default::default());
             assert_eq!(result.errors.len(), expected, "{input}");
