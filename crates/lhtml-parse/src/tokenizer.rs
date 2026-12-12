@@ -677,26 +677,51 @@ impl Tokenizer {
             self.bump_n(if self.peek(0) == Some('>') { 1 } else { 2 });
             return Token::Comment(String::new());
         }
+        use TokenizerState::{Comment, CommentEnd, CommentEndBang, CommentEndDash};
+        let mut state = Comment;
         let mut text = String::new();
-        loop {
-            if self.lookahead("-->") {
-                self.bump_n(3);
-                break;
-            }
-            if self.lookahead("--!>") {
-                self.error(ParseErrorCode::IncorrectlyClosedComment);
-                self.bump_n(4);
-                break;
-            }
-            match self.bump() {
-                None => {
-                    self.error(ParseErrorCode::EofInComment);
-                    break;
+        while let Some(c) = self.peek(0) {
+            match (state, c) {
+                (Comment, '<') if self.lookahead("<!--") => {
+                    self.bump_n(4);
+                    text.push_str("<!");
+                    if self.peek(0).is_some_and(|c| c != '>') {
+                        self.error(ParseErrorCode::NestedComment);
+                    }
+                    state = CommentEnd;
+                    continue;
                 }
-                Some('\0') => text.push('\u{fffd}'),
-                Some(c) => text.push(c),
+                (Comment, '-') => state = CommentEndDash,
+                (Comment, '\0') => {
+                    self.error(ParseErrorCode::UnexpectedNullCharacter);
+                    text.push('\u{fffd}');
+                }
+                (Comment, _) => text.push(c),
+                (CommentEndDash, '-') => state = CommentEnd,
+                (CommentEnd, '-') => text.push('-'),
+                (CommentEnd, '!') => state = CommentEndBang,
+                (CommentEnd | CommentEndBang, '>') => {
+                    if state == CommentEndBang {
+                        self.error(ParseErrorCode::IncorrectlyClosedComment);
+                    }
+                    self.bump();
+                    return Token::Comment(text);
+                }
+                _ => {
+                    // Pending delimiters are appended only when they turn out to be text.
+                    // Reconsume this character, including a new dash following "--!".
+                    text.push_str(match state {
+                        CommentEndDash => "-",
+                        CommentEnd => "--",
+                        _ => "--!",
+                    });
+                    state = Comment;
+                    continue;
+                }
             }
+            self.bump();
         }
+        self.error(ParseErrorCode::EofInComment);
         Token::Comment(text)
     }
 
@@ -961,6 +986,24 @@ mod tests {
         );
         assert_eq!(tokens("<!-->"), vec![Token::Comment(String::new())]);
         assert_eq!(tokens("<?xml x?>"), vec![Token::Comment("?xml x?".into())]);
+    }
+
+    #[test]
+    fn comment_holds_delimiters_until_the_next_character() {
+        for input in ["<!--park-", "<!--park--", "<!--park--!"] {
+            let mut t = Tokenizer::new(input);
+            assert_eq!(t.next_token(), Token::Comment("park".into()));
+            assert_eq!(t.take_errors()[0].code, ParseErrorCode::EofInComment);
+        }
+        let mut t = Tokenizer::new("<!--a<!--b--!>");
+        assert_eq!(t.next_token(), Token::Comment("a<!--b".into()));
+        assert_eq!(
+            t.take_errors().iter().map(|e| &e.code).collect::<Vec<_>>(),
+            [
+                &ParseErrorCode::NestedComment,
+                &ParseErrorCode::IncorrectlyClosedComment
+            ]
+        );
     }
 
     #[test]

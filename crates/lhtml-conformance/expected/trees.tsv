@@ -1270,7 +1270,7 @@ pass	upstream/tree-construction/tests2.dat#57
 pass	upstream/tree-construction/tests2.dat#58
 pass	upstream/tree-construction/tests2.dat#59
 pass	upstream/tree-construction/tests2.dat#6
-fail	upstream/tree-construction/tests2.dat#60
+pass	upstream/tree-construction/tests2.dat#60
 pass	upstream/tree-construction/tests2.dat#61
 pass	upstream/tree-construction/tests2.dat#62
 pass	upstream/tree-construction/tests2.dat#63
