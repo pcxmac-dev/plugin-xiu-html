@@ -563,15 +563,7 @@ impl Tokenizer {
                         self.error(ParseErrorCode::UnexpectedSolidusInTag);
                     }
                 }
-                Some(_) => {
-                    if let Some(attr) = self.attribute() {
-                        if tag.attrs.iter().any(|a| a.name == attr.name) {
-                            self.error(ParseErrorCode::DuplicateAttribute);
-                        } else {
-                            tag.attrs.push(attr);
-                        }
-                    }
-                }
+                Some(_) => self.attribute(&mut tag.attrs),
             }
         }
         if end {
@@ -589,7 +581,7 @@ impl Tokenizer {
     }
 
     /// One attribute: its name, then `=` and a quoted or unquoted value if there is one.
-    fn attribute(&mut self) -> Option<Attribute> {
+    fn attribute(&mut self, attrs: &mut Vec<Attribute>) {
         let mut name = String::new();
         if self.peek(0) == Some('=') {
             self.error(ParseErrorCode::UnexpectedEqualsSignBeforeAttributeName);
@@ -605,6 +597,12 @@ impl Tokenizer {
                 self.error(ParseErrorCode::UnexpectedCharacterInAttributeName);
             }
             name.push(c.to_ascii_lowercase());
+        }
+        // The attribute name state checks for a duplicate upon leaving the state.
+        // A discarded attribute's value is still tokenized and may report later errors.
+        let duplicate = attrs.iter().any(|a| a.name.local == name);
+        if duplicate {
+            self.error(ParseErrorCode::DuplicateAttribute);
         }
         self.skip_spaces();
         let mut value = String::new();
@@ -649,7 +647,9 @@ impl Tokenizer {
                 }
             }
         }
-        (!name.is_empty()).then(|| Attribute::new(name, value))
+        if !duplicate {
+            attrs.push(Attribute::new(name, value));
+        }
     }
 
     /// After `<!`: a comment, a DOCTYPE, or a bogus comment.
@@ -1111,6 +1111,18 @@ mod tests {
         );
         assert_eq!(t.next_token(), start("a", &[("x", "1")]));
         assert_eq!(t.take_errors()[0].code, ParseErrorCode::DuplicateAttribute);
+    }
+
+    #[test]
+    fn duplicate_attribute_is_reported_before_tokenizing_its_value() {
+        let mut t = Tokenizer::new("<x a=keep\nA ='\0'>");
+        assert_eq!(t.next_token(), start("x", &[("a", "keep")]));
+        let errors = t.take_errors();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].code, ParseErrorCode::DuplicateAttribute);
+        assert_eq!(errors[0].position, SourcePosition { line: 2, column: 2 });
+        assert_eq!(errors[1].code, ParseErrorCode::UnexpectedNullCharacter);
+        assert_eq!(errors[1].position, SourcePosition { line: 2, column: 5 });
     }
 
     #[test]
