@@ -874,6 +874,24 @@ fn auto_height_preserves_an_adjoining_margin_across_a_maximum() {
 }
 
 #[test]
+fn internal_table_boxes_use_only_applicable_dimensions_and_edges() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:120px'>\
+         <div id=row style='display:table-row;margin:5px;padding:7px;max-width:1px'>\
+         <div id=cell style='display:table-cell;margin:inherit;padding:3px'>\
+         <div id=inner style='height:10px;margin:inherit'></div></div></div>\
+         <div id=col style='display:table-column;margin:12px;min-height:90px;width:8px'></div>\
+         <div id=cap style='display:table-caption;margin:2px;padding:4px;height:5px'></div>",
+    );
+    assert_eq!(by_id(&laid, "row"), Rect::new(0., 0., 120., 26.));
+    assert_eq!(by_id(&laid, "cell"), Rect::new(0., 0., 120., 26.));
+    // Computed margins still inherit through the row and cell.
+    assert_eq!(by_id(&laid, "inner"), Rect::new(8., 8., 104., 10.));
+    assert_eq!(by_id(&laid, "col"), Rect::new(0., 26., 8., 0.));
+    assert_eq!(by_id(&laid, "cap"), Rect::new(2., 28., 116., 13.));
+}
+
+#[test]
 fn min_height_separates_only_when_it_constrains_auto_height() {
     for (child, parent, next) in [(49, 50., 54.), (50, 50., 60.), (80, 80., 90.)] {
         let laid = lay_out(&format!(

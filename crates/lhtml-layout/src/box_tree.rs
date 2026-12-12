@@ -162,7 +162,7 @@ impl BoxTree {
             return false;
         }
         builder.boxes[index].children = children;
-        builder.boxes[index].style = style;
+        builder.boxes[index].style = table_box_style(style);
 
         // Compact the arena after replacement, moving unaffected boxes intact. Keeping
         // abandoned text and child vectors here would grow the session on every click.
@@ -534,7 +534,7 @@ impl Builder<'_> {
         out.push(self.push(LayoutBox {
             kind,
             node: Some(node),
-            style,
+            style: table_box_style(style),
             block_level: !inline_level,
             children,
         }));
@@ -610,6 +610,38 @@ impl Builder<'_> {
             children,
         }));
     }
+}
+
+/// CSS 2.2 §§8.3, 8.4, 10.3 and 10.6. Filter inapplicable values on
+/// internal table boxes only. Keep the cascaded style for inheritance,
+/// and leave blockified elements alone (§9.7).
+fn table_box_style(mut style: Arc<ComputedValues>) -> Arc<ComputedValues> {
+    use Display::{
+        TableCell, TableColumn, TableColumnGroup, TableFooterGroup, TableHeaderGroup, TableRow, TableRowGroup,
+    };
+    use LonghandId as L;
+    if style.float != Float::None || style.position.is_absolute() {
+        return style;
+    }
+    let dimensions: &[L] = match style.display {
+        TableRow | TableRowGroup | TableHeaderGroup | TableFooterGroup => &[L::Width, L::MinWidth, L::MaxWidth],
+        TableColumn | TableColumnGroup => &[L::Height, L::MinHeight, L::MaxHeight],
+        TableCell => &[],
+        _ => return style,
+    };
+    let s = Arc::make_mut(&mut style);
+    for id in [L::MarginTop, L::MarginRight, L::MarginBottom, L::MarginLeft] {
+        s.reset_property(id);
+    }
+    if s.display != TableCell {
+        for id in [L::PaddingTop, L::PaddingRight, L::PaddingBottom, L::PaddingLeft] {
+            s.reset_property(id);
+        }
+    }
+    for &id in dimensions {
+        s.reset_property(id);
+    }
+    style
 }
 
 /// An anonymous box's style: the parent's inherited properties, the rest initial.
