@@ -447,9 +447,10 @@ fn inline_boxes_get_a_fragment_per_line() {
         .filter(|(node, kind, _)| *kind == FragmentKind::Inline && node.is_some())
         .map(|(_, _, r)| r)
         .collect();
-    // "aa " fits after the 5px start edge; "bb" goes on the next line with the end edge
+    // The line-ending space collapses. "aa" takes the start padding and
+    // "bb" takes the end padding.
     assert_eq!(spans.len(), 2);
-    assert_eq!((spans[0].x, spans[0].width), (0.0, 35.0));
+    assert_eq!((spans[0].x, spans[0].width), (0.0, 25.0));
     assert_eq!((spans[1].x, spans[1].width), (0.0, 25.0));
 }
 
@@ -945,6 +946,55 @@ fn relative_percentages_respect_the_length_limit() {
 }
 
 mod table;
+
+#[test]
+fn horizontal_logical_margins_compete_with_physical_margins_in_cascade_order() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px'>\
+         <div id=a style='margin-inline:10px 20px;margin-left:15px'></div>\
+         <div id=b style='margin-left:15px;--pair:10px 20px;margin-inline:var(--pair);direction:rtl'></div>\
+         <div id=c style='margin-inline-end:30px;direction:rtl;margin-left:2px!important'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(15., 0., 65., 0.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(20., 0., 70., 0.));
+    assert_eq!(by_id(&laid, "c"), Rect::new(2., 0., 98., 0.));
+}
+
+#[test]
+fn closing_inline_edges_participate_in_the_last_break_decision() {
+    for child in ["<u>abc</u>.", "<img style='width:40px;height:10px'>"] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0;width:50px;font-size:10px'>\
+             <span style='margin-right:-20px'>x {child}</span>"
+        ));
+        assert_eq!(lines(&laid).len(), 1, "{child}");
+    }
+}
+
+#[test]
+fn a_wrapped_inline_background_ends_before_collapsed_spaces() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:40px;font-size:10px'>\
+         <span id=s style='background:green'>abcd efgh ijkl</span>",
+    );
+    assert_eq!(by_id(&laid, "s").width, 40.);
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:40px;font-size:10px'>\
+         <span id=s style='white-space:pre-wrap;padding:0 5px'>aa bb</span>",
+    );
+    assert_eq!(by_id(&laid, "s").width, 35.);
+}
+
+#[test]
+fn hidden_parent_border_width_is_inherited_before_suppressing_its_used_width() {
+    for kind in ["none", "hidden"] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0;font-size:10px;border:2em {kind}'>\
+             <div id=c style='font-size:12px;border:solid;border-width:inherit;width:40px;height:10px'></div>"
+        ));
+        assert_eq!(by_id(&laid, "c"), Rect::new(0., 0., 80., 50.));
+    }
+}
 
 #[test]
 fn horizontal_margins_follow_the_containing_blocks_direction() {

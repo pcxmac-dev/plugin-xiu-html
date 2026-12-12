@@ -414,6 +414,9 @@ macro_rules! longhands {
         #[derive(Clone, Debug, PartialEq)]
         pub struct ComputedValues {
             $($(#[doc = $doc])* pub $field: $computed,)*
+            // Layout consumes the resolved widths. Inheritance needs the
+            // computed lengths even for a side suppressed by its style.
+            computed_border_widths: Option<[f32; 4]>,
             pub custom: CustomProperties,
             /// The inherited document language for shaping. An empty lang attribute resets it.
             pub language: Option<Arc<str>>,
@@ -424,6 +427,7 @@ macro_rules! longhands {
             pub fn initial() -> ComputedValues {
                 ComputedValues {
                     $($field: $initial,)*
+                    computed_border_widths: None,
                     custom: CustomProperties::default(),
                     language: None,
                 }
@@ -431,8 +435,12 @@ macro_rules! longhands {
 
             /// Takes one property's value from another element's (inheritance).
             pub fn copy_property(&mut self, from: &ComputedValues, id: LonghandId) {
-                match id {
-                    $(LonghandId::$variant => self.$field = from.$field.clone(),)*
+                match (id, from.computed_border_widths) {
+                    (L::BorderTopWidth, Some(widths)) => self.border_top_width = widths[0],
+                    (L::BorderRightWidth, Some(widths)) => self.border_right_width = widths[1],
+                    (L::BorderBottomWidth, Some(widths)) => self.border_bottom_width = widths[2],
+                    (L::BorderLeftWidth, Some(widths)) => self.border_left_width = widths[3],
+                    $((LonghandId::$variant, _) => self.$field = from.$field.clone(),)*
                 }
             }
 
@@ -532,6 +540,14 @@ longhands! {
     MarginLeft("margin-left", margin_left: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
         parse: parse_length_percentage_or_auto, compute: compute_or_auto);
+    /// `margin-inline-start`
+    MarginInlineStart("margin-inline-start", margin_inline_start: LengthPercentageOrAuto => ComputedLengthOrAuto,
+        inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
+    /// `margin-inline-end`
+    MarginInlineEnd("margin-inline-end", margin_inline_end: LengthPercentageOrAuto => ComputedLengthOrAuto,
+        inherited: false, initial: ComputedLengthOrAuto::Length(ComputedLength::ZERO),
+        parse: parse_length_percentage_or_auto, compute: compute_or_auto);
     /// `padding-top`
     PaddingTop("padding-top", padding_top: LengthPercentage => ComputedLength,
         inherited: false, initial: ComputedLength::ZERO, parse: parse_padding, compute: compute_length_percentage);
@@ -544,7 +560,7 @@ longhands! {
     /// `padding-left`
     PaddingLeft("padding-left", padding_left: LengthPercentage => ComputedLength,
         inherited: false, initial: ComputedLength::ZERO, parse: parse_padding, compute: compute_length_percentage);
-    /// `border-top-width` (computed in px; 0 when the side's style is none or hidden)
+    /// `border-top-width` (resolved in px, zero for a none or hidden side)
     BorderTopWidth("border-top-width", border_top_width: Length => f32,
         inherited: false, initial: 3.0, parse: parse_border_width, compute: compute_length);
     /// `border-right-width`
@@ -695,9 +711,18 @@ impl Default for ComputedValues {
 }
 
 impl ComputedValues {
-    /// What computing needs after every longhand is applied: a border side whose style is
-    /// `none` or `hidden` has a computed width of 0.
+    /// Resolve horizontal aliases and suppress unused border widths for layout.
     pub fn finish(&mut self) {
+        (self.margin_inline_start, self.margin_inline_end) = match self.direction {
+            Direction::Ltr => (self.margin_left, self.margin_right),
+            Direction::Rtl => (self.margin_right, self.margin_left),
+        };
+        self.computed_border_widths.get_or_insert([
+            self.border_top_width,
+            self.border_right_width,
+            self.border_bottom_width,
+            self.border_left_width,
+        ]);
         let none = |s: BorderStyle| matches!(s, BorderStyle::None | BorderStyle::Hidden);
         if none(self.border_top_style) {
             self.border_top_width = 0.0;
@@ -1260,6 +1285,7 @@ fn parse_opacity(input: &mut ValueParser<'_>) -> Option<f32> {
 pub enum ShorthandId {
     Font,
     Margin,
+    MarginInline,
     Padding,
     BorderWidth,
     BorderStyle,
@@ -1279,6 +1305,7 @@ impl ShorthandId {
     pub const ALL: &'static [ShorthandId] = &[
         ShorthandId::Font,
         ShorthandId::Margin,
+        ShorthandId::MarginInline,
         ShorthandId::Padding,
         ShorthandId::BorderWidth,
         ShorthandId::BorderStyle,
@@ -1296,6 +1323,7 @@ impl ShorthandId {
         match self {
             ShorthandId::Font => "font",
             ShorthandId::Margin => "margin",
+            ShorthandId::MarginInline => "margin-inline",
             ShorthandId::Padding => "padding",
             ShorthandId::BorderWidth => "border-width",
             ShorthandId::BorderStyle => "border-style",
@@ -1330,6 +1358,7 @@ impl ShorthandId {
                 L::FontVariationSettings,
             ],
             ShorthandId::Margin => &[L::MarginTop, L::MarginRight, L::MarginBottom, L::MarginLeft],
+            ShorthandId::MarginInline => &[L::MarginInlineStart, L::MarginInlineEnd],
             ShorthandId::Padding => &[L::PaddingTop, L::PaddingRight, L::PaddingBottom, L::PaddingLeft],
             ShorthandId::BorderWidth => &[
                 L::BorderTopWidth,
@@ -1386,6 +1415,15 @@ impl ShorthandId {
         use PropertyDeclaration as D;
         match self {
             ShorthandId::Font => parse_font(input),
+            ShorthandId::MarginInline => {
+                let start = parse_length_percentage_or_auto(input)?;
+                let end = if input.is_exhausted() {
+                    start
+                } else {
+                    parse_length_percentage_or_auto(input)?
+                };
+                Some(vec![D::MarginInlineStart(start), D::MarginInlineEnd(end)])
+            }
             ShorthandId::Margin => four(
                 input,
                 parse_length_percentage_or_auto,

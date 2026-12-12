@@ -128,7 +128,7 @@ pass	/css/CSS2/borders/border-color-005.xht	-
 pass	/css/CSS2/borders/border-color-006.xht	-
 pass	/css/CSS2/borders/border-color-010.xht	-
 pass	/css/CSS2/borders/border-color-011.xht	-
-fail	/css/CSS2/borders/border-color-012.xht	fail:==/css/CSS2/borders/border-color-012-ref.xht
+pass	/css/CSS2/borders/border-color-012.xht	-
 pass	/css/CSS2/borders/border-color-applies-to-001.xht	-
 pass	/css/CSS2/borders/border-color-applies-to-002.xht	-
 pass	/css/CSS2/borders/border-color-applies-to-003.xht	-
@@ -491,8 +491,8 @@ pass	/css/CSS2/borders/border-width-007.xht	-
 pass	/css/CSS2/borders/border-width-008.xht	-
 pass	/css/CSS2/borders/border-width-009.xht	-
 pass	/css/CSS2/borders/border-width-010.xht	-
-fail	/css/CSS2/borders/border-width-011.xht	fail:==/css/CSS2/borders/border-width-011-ref.xht
-fail	/css/CSS2/borders/border-width-012.xht	fail:==/css/CSS2/borders/border-width-011-ref.xht
+pass	/css/CSS2/borders/border-width-011.xht	-
+pass	/css/CSS2/borders/border-width-012.xht	-
 pass	/css/CSS2/borders/border-width-013.xht	-
 pass	/css/CSS2/borders/border-width-014.xht	-
 unsupported	/css/CSS2/borders/border-width-applies-to-008.xht	xhtml-needs-xml-parser:entity
@@ -514,8 +514,8 @@ pass	/css/CSS2/box/ltr-span-only.xht	-
 pass	/css/CSS2/box/negative-margin-end-inline-block-no-wrap.html	-
 fail	/css/CSS2/box/negative-margin-inline-001.html	fail:==/css/CSS2/box/negative-margin-inline-001-ref.html
 fail	/css/CSS2/box/negative-margin-inline-002.html	fail:==/css/CSS2/box/negative-margin-inline-002-ref.html
-fail	/css/CSS2/box/negative-margin-inline-003.html	fail:==/css/CSS2/box/negative-margin-inline-003-ref.html
-fail	/css/CSS2/box/negative-margin-inline-004.html	fail:==/css/CSS2/box/negative-margin-inline-004-ref.html
+pass	/css/CSS2/box/negative-margin-inline-003.html	-
+pass	/css/CSS2/box/negative-margin-inline-004.html	-
 fail	/css/CSS2/box/negative-margin-inline-005.html	fail:==/css/CSS2/box/negative-margin-inline-005-ref.html
 fail	/css/CSS2/box/negative-margin-inline-006.html	fail:==/css/CSS2/box/negative-margin-inline-006-ref.html
 fail	/css/CSS2/box/negative-margin-inline-007.html	fail:==/css/CSS2/box/negative-margin-inline-007-ref.html
@@ -669,7 +669,7 @@ unsupported	/css/CSS2/margin-padding-clear/margin-collapse-min-height-001.xht	bo
 pass	/css/CSS2/margin-padding-clear/margin-collapse-min-height-002.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-collapse-quirks-mode-001.html	-
 pass	/css/CSS2/margin-padding-clear/margin-em-inherit-001.xht	-
-fail	/css/CSS2/margin-padding-clear/margin-inline-001.xht	fail:==/css/CSS2/margin-padding-clear/margin-inline-001-ref.xht
+pass	/css/CSS2/margin-padding-clear/margin-inline-001.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-inline-002.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-left-004.xht	-
 pass	/css/CSS2/margin-padding-clear/margin-left-005.xht	-

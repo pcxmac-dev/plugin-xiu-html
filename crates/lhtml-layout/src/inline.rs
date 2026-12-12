@@ -15,7 +15,7 @@ use lhtml_text::unicode::{
 };
 use lhtml_text::{BreakOpportunity, Direction, FontQuery, Script, ShapeRequest, ShapedGlyph, ShapedRun, TextSystem};
 
-use crate::box_tree::{BoxId, BoxKind, BoxTree, LayoutBox, wraps};
+use crate::box_tree::{BoxId, BoxKind, BoxTree, LayoutBox, collapses_spaces, wraps};
 use crate::flow::{Budget, ContainingBlock, Layout, border, margins_auto_zero, padding};
 use crate::fragment::{BoxFragment, Fragment, FragmentKind, LineFragment, TextFragment};
 use crate::{Rect, font_query};
@@ -654,14 +654,15 @@ impl Layout<'_> {
                     }
                     let fragment = self.atomic(b, cb);
                     let margin = fragment.margin_box();
+                    let advance = margin.width + continuations[item_index];
                     if wraps(tree.get(b).style.white_space)
                         && line.has_content
-                        && !line.fits(margin.width)
+                        && !line.fits(advance)
                         && !finish(self, &mut line, &mut atomics)
                     {
                         return lines;
                     }
-                    line.start(self, margin.width, margin.height);
+                    line.start(self, advance, margin.height);
                     line.pieces.push(Piece::Atomic(atomics.len()));
                     atomics.push(Some(fragment));
                     line.has_content = true;
@@ -747,13 +748,7 @@ impl Layout<'_> {
     fn word_continuations(&mut self, items: &[Item], available: f32) -> Vec<f32> {
         let tree = self.tree;
         let mut widths = vec![0.0; items.len()];
-        if items
-            .iter()
-            .filter(|item| matches!(item, Item::Text(..)))
-            .take(2)
-            .count()
-            < 2
-        {
+        if items.len() < 2 {
             return widths;
         }
         // Shape in document order, including when a font is first seen in a later span.
@@ -786,13 +781,19 @@ impl Layout<'_> {
                         first.whole.width - first.whole.trailing
                     });
                 }
-                Item::Start(b) | Item::End(b) => {
+                Item::Start(b) => {
                     if let Some(width) = &mut following {
-                        let (start, end) = inline_edges(tree.get(b), available);
-                        *width += if matches!(item, Item::Start(_)) { start } else { end };
+                        *width += inline_edges(tree.get(b), available).0;
                     }
                 }
-                Item::Break(_) | Item::Atomic(_) => following = None,
+                Item::End(b) => {
+                    // Closing edges travel with the preceding word or
+                    // atomic box. A negative end margin can keep it on
+                    // the line even if its ink extends past the edge.
+                    *following.get_or_insert(0.) += inline_edges(tree.get(b), available).1;
+                }
+                Item::Atomic(_) => widths[index] = following.take().unwrap_or(0.),
+                Item::Break(_) => following = None,
                 Item::Placeholder(_) => {}
             }
         }
@@ -914,7 +915,21 @@ impl Layout<'_> {
         let tree = self.tree;
         let (baseline, height, baselines) = self.alignment(block_style, open, spec, atomics);
         let mut positions = baselines.into_iter();
-        let free = spec.band.width - (spec.width - spec.trailing);
+        // CSS Text §4.1.2. An inline end tag does not preserve collapsed
+        // line-end whitespace. Keep the source run intact, but exclude
+        // that advance from alignment and from the enclosing decorations.
+        let last = spec
+            .pieces
+            .iter()
+            .rposition(|p| matches!(p, Piece::Text { .. } | Piece::Atomic(_)));
+        let trim = match last.map(|i| &spec.pieces[i]) {
+            Some(Piece::Text { id, segment, part }) if collapses_spaces(tree.get(*id).style.white_space) => {
+                let s = &self.segments[id][*segment];
+                part.map_or(&s.whole, |p| &s.parts[p]).trailing
+            }
+            _ => 0.,
+        };
+        let free = spec.band.width - (spec.width - if trim != 0. { trim } else { spec.trailing });
         let rtl = block_style.direction == CssDirection::Rtl;
         let mut x = match block_style.text_align {
             TextAlign::Right => free.max(0.),
@@ -969,7 +984,7 @@ impl Layout<'_> {
         }
         // the text fragment being extended: its box, its index, its text's start in the box
         let mut last_text: Option<(BoxId, usize, usize)> = None;
-        for (piece, baseline) in spec.pieces.iter().zip(positions) {
+        for (index, (piece, baseline)) in spec.pieces.iter().zip(positions).enumerate() {
             match *piece {
                 Piece::Start(b) => {
                     children.push(Fragment::Box(self.inline_fragment(
@@ -1028,6 +1043,9 @@ impl Layout<'_> {
                         }
                     }
                     x += segment.width;
+                    if last == Some(index) {
+                        x -= trim;
+                    }
                 }
                 Piece::Placeholder(id) => {
                     children.push(Fragment::Box(self.placeholder(id, x, 0.0)));

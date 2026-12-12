@@ -311,16 +311,16 @@ impl Cascade<'_> {
 
         // the winner of each longhand, and the custom properties this element declares, in
         // cascade order
-        let mut winners: Vec<Option<&PropertyDeclaration>> = vec![None; LonghandId::ALL.len()];
+        let mut winners = vec![None; LonghandId::ALL.len()];
         let mut declared = BTreeMap::new();
-        for a in &applicable {
+        for (order, a) in applicable.iter().enumerate() {
             match a.declaration {
                 PropertyDeclaration::Custom(name, value) => {
                     declared.insert(name, value);
                 }
                 declaration => {
                     if let Some(id) = declaration.id() {
-                        winners[id.index()] = Some(declaration);
+                        winners[id.index()] = Some((order, declaration));
                     }
                 }
             }
@@ -399,7 +399,8 @@ impl Cascade<'_> {
         };
         // Font properties first. A font-relative font-size uses the parent face and
         // size; other lengths use this element's selected face at its computed size.
-        let font_properties = [
+        let early_properties = [
+            LonghandId::Direction,
             LonghandId::FontSize,
             LonghandId::FontFamily,
             LonghandId::FontWeight,
@@ -407,8 +408,8 @@ impl Cascade<'_> {
             LonghandId::FontVariationSettings,
             LonghandId::FontOpticalSizing,
         ];
-        for id in font_properties {
-            if let Some(declaration) = winners[id.index()].take()
+        for id in early_properties {
+            if let Some((_, declaration)) = winners[id.index()].take()
                 && let Some(declaration) = resolve(declaration, &style)
             {
                 // The inherited font list was already budgeted above. A CSS-wide
@@ -422,13 +423,34 @@ impl Cascade<'_> {
             }
         }
         cx.lengths.font_size = style.font_size;
+        // The element's own direction maps logical sides. Compare their
+        // cascade order before substituting variables in the winner.
+        use LonghandId as L;
+        let physical = match style.direction {
+            crate::properties::Direction::Ltr => [L::MarginLeft, L::MarginRight],
+            crate::properties::Direction::Rtl => [L::MarginRight, L::MarginLeft],
+        };
+        for (side, logical) in physical.into_iter().zip([L::MarginInlineStart, L::MarginInlineEnd]) {
+            if let Some((order, declaration)) = winners[logical.index()].take()
+                && winners[side.index()].is_none_or(|(index, _)| index < order)
+            {
+                winners[side.index()] = Some((order, declaration));
+            }
+        }
         let units = OnceCell::new();
         for &id in LonghandId::ALL {
-            let Some(declaration) = winners[id.index()] else {
+            let Some((_, declaration)) = winners[id.index()] else {
                 continue;
             };
             match resolve(declaration, &style) {
                 Some(declaration) => {
+                    use PropertyDeclaration as D;
+                    let declaration = match declaration {
+                        D::MarginInlineStart(v) | D::MarginInlineEnd(v) if id == L::MarginLeft => D::MarginLeft(v),
+                        D::MarginInlineStart(v) | D::MarginInlineEnd(v) => D::MarginRight(v),
+                        D::CssWide(_, value) => D::CssWide(id, value),
+                        other => other,
+                    };
                     style.apply_with_metrics(&declaration, &cx, &|s| *units.get_or_init(|| metrics(s)));
                 }
                 // invalid at computed-value time: unset
