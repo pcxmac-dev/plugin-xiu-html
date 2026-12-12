@@ -292,7 +292,7 @@ pub(crate) fn resolve_size(value: ComputedLengthOrAuto, basis: Option<f32>) -> O
     match value {
         ComputedLengthOrAuto::Auto => None,
         ComputedLengthOrAuto::Length(ComputedLength::Px(px)) => Some(px),
-        ComputedLengthOrAuto::Length(ComputedLength::Percent(p)) => basis.map(|b| b * p),
+        ComputedLengthOrAuto::Length(ComputedLength::Percent(p)) => basis.map(|b| lhtml_css::clamp_length(b * p)),
     }
 }
 
@@ -300,7 +300,9 @@ pub(crate) fn resolve_max(value: ComputedLengthOrNone, basis: Option<f32>) -> f3
     match value {
         ComputedLengthOrNone::None => f32::INFINITY,
         ComputedLengthOrNone::Length(ComputedLength::Px(px)) => px,
-        ComputedLengthOrNone::Length(ComputedLength::Percent(p)) => basis.map_or(f32::INFINITY, |b| b * p),
+        ComputedLengthOrNone::Length(ComputedLength::Percent(p)) => {
+            basis.map_or(f32::INFINITY, |b| lhtml_css::clamp_length(b * p))
+        }
     }
 }
 

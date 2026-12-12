@@ -766,3 +766,9 @@ fn shrink_to_fit_observes_child_width_constraints() {
     assert_eq!(by_id(&laid, "a").width, 100.);
     assert_eq!(by_id(&laid, "b").width, 60.);
 }
+
+#[test]
+fn relative_percentages_respect_the_length_limit() {
+    let laid = lay_out("<!doctype html><body style='margin:0'><div id=a style='position:relative;left:1e38%'></div>");
+    assert_eq!(by_id(&laid, "a").x, lhtml_css::MAX_LENGTH);
+}
