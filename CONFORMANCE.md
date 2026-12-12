@@ -10,7 +10,7 @@ The runner reads the corpus offline. The checked-in `local/` fixtures are origin
 Each cell gives passes / failures / skips, excluding local fixtures. The middle column uses
 the corrected tree counting rule with the 0.4.1 parser.
 
-| Comparison | 0.4.1 | Corrected tree harness | 0.4.2 |
+| Comparison | 0.4.1 | Corrected tree harness | 0.4.2 and 0.4.3 |
 | --- | ---: | ---: | ---: |
 | Tree dumps | 1784 / 0 / 12 | 1784 / 0 / 12 | 1784 / 0 / 12 |
 | Token streams | 7028 / 0 / 8 | 7028 / 0 / 8 | 7028 / 0 / 8 |

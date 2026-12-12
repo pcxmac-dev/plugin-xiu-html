@@ -279,16 +279,19 @@ Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 
 - **Depth limiting starts above 512 open elements.** At exactly 512, a new node can still nest one level deeper.
   Past 512 open elements (`lhtml_parse::MAX_TREE_DEPTH`), the tree builder
-  inserts beside the current element (taking the current element's parent before redirecting into a `template`'s
-  contents, as Blink does). Flattened siblings
-  stay on the open-element stack until closed. The parser indexes open tag names and scope boundaries so each scope
-  query is independent of nesting depth.
-- **The parser arena defaults to 262,144 nodes and 64 MiB of UTF-8 text and comment content.**
+  inserts ordinary nodes beside the current element. Template hosts reserve room for their contents. At the
+  boundary, nested hosts can become siblings within an outer template's contents. Text and elements inserted
+  into the current template stay in its own contents fragment. Flattened siblings stay on the open-element
+  stack until closed. The parser indexes open tag names and scope boundaries so each scope query is independent
+  of nesting depth.
+- **The parser arena defaults to 262,144 nodes and 64 MiB of UTF-8 content.**
   `ParseOptions::tree_limits` and `Engine::set_tree_limits` set both ceilings. The node count includes the
   document (one mandatory slot), detached fragment contexts, implied elements, template contents and text nodes.
-  Appending to an existing text node charges only its new bytes. The first insertion that would exceed either
-  ceiling stops construction and reports which limit was reached. The partial tree remains available. These bounds
-  cover the parser's arena, excluding input decoding, tokenization, names, attributes and later host mutations.
+  Text, comments, qualified attribute names and decoded attribute values share the byte budget, including
+  attributes copied during tree construction. Appending to an existing text node charges only its new bytes.
+  The tokenizer also checks the remaining allowance while reading a tag's attributes. Exceeding either limit
+  reports the reason and preserves the completed prefix. Input buffering, element names and later host
+  mutations have separate lifetimes outside the arena budget.
 - **Boxes nest no deeper than 512.** A tree made otherwise (a DOM changed by the WASM framework, later) is flattened
   by the box tree builder past `lhtml_layout::MAX_BOX_DEPTH`: no boxes for the deeper elements, their text and images
   kept inline.

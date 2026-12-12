@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.3 (2026-12-11)
+
+- The tokenizer indexes attribute names per tag and stops reading a tag's attributes when they exceed the
+  remaining byte budget. The tree builder charges qualified attribute names and decoded values, including
+  merged and cloned attributes.
+- At the depth limit, template contents stay inert during insertion, foster parenting and selected-option
+  copying. The adoption agency checks the depth of the proposed DOM subtree even when the open stack is long.
+- Single-select implicit selection follows the HTML non-negative integer prefix in `size`, including values
+  beyond the machine integer range.
+
+The offline html5lib run passed 1,784 tree dumps, 7,028 token streams, 1,778 tree diagnostics and 7,028 tokenizer
+diagnostics. The same six tree diagnostic cases still differ. [Corpus details](CONFORMANCE.md).
+
 ## 0.4.2 (2026-12-11)
 
 T119 measured html5lib-tests `9329e64` offline. Counts are passes / failures / skips.
