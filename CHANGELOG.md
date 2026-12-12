@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.4 (2026-12-11)
+
+- CSS declarations resolve `ex` and `ch` from the selected font's x-height and zero advance. Each missing metric
+  falls back to half an em.
+- Inline layout applies `word-spacing` lengths and percentages alongside letter spacing. It supports
+  `word-break: break-all | keep-all` and emergency wrapping with `overflow-wrap: break-word | anywhere`.
+  Only `anywhere` counts emergency opportunities toward min-content width.
+- Each shaping request carries its script and inherited content language. Cosmic-text still chooses its own
+  shaping properties for each slice.
+- The cascade sets explicit variation axes and automatic optical size on display-list font instances. The
+  existing font table already carries these coordinates. [Text backend limits](GAPS.md).
+
 ## 0.4.3 (2026-12-11)
 
 - The tokenizer indexes attribute names per tag and stops reading a tag's attributes when they exceed the
