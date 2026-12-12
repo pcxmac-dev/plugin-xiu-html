@@ -187,21 +187,26 @@ the recorded corpus revision before promoting their results to the checked-in TS
 
 ## Ranked parser gaps
 
-Ranked by the number of local comparisons affected, with related work kept together. Each row scopes one
-follow-up run. IDs refer to `original.dat` (trees) or `local.test` (tokens). File names in the last column
-are under `crates/lhtml-parse/src/`. The counts describe these fixtures only.
+At base `d8284ef`, the runner found 417 failing upstream tree dumps. Each tree is counted once. Its first differing dump line is observed directly. The cause is inferred from the input, fragment context, expected node and parser rules. A case can need further fixes after that difference is resolved. Examples are case IDs under `upstream/tree-construction/`. A single example denotes a group of one. File names are relative to `crates/lhtml-parse/src/`.
 
 | Rank | Cause and scope of follow-up | Failing comparisons it targets | Size | Files |
 | ---: | --- | --- | :---: | --- |
-| 1 | The named-reference table omits both `ContourIntegral;` and the two-code-point `NotEqualTilde;`. Recognize the full table, preserving longest matches and multi-code-point replacements. | Tree #10 and tokens #4@Data, #4@RCDATA, each with one spurious error (6 comparisons). | M | `entities.rs`, `tokenizer.rs` |
-| 2 | Non-space table text falls through to body insertion. Buffer pending table characters, report the parse error and use the DOM's existing insert-before operation to foster-parent the text. | Tree #6 places “rim” inside the table and emits 0 of 1 errors. | M | `tree_builder.rs`, `tree_builder/fragment.rs` |
-| 3 | A document template does not dispatch table children through the template insertion modes used in fragments. Reuse those modes for rows and cells in a document template. | Tree #8 loses the row and cell and produces 4 extra errors. | M | `tree_builder.rs`, `tree_builder/fragment.rs` |
-| 4 | Misnested formatting end tags pop inline elements without reconstructing active formatting. Implement the adoption-agency branch for this nesting and reconstruct the open italic element for subsequent text. | Tree #5 loses the second italic element and reports 2 errors instead of 1. | L | `tree_builder.rs`, `tree_builder/open_elements.rs` |
-| 5 | The foreign-content insertion path keeps the literal `xlink:href` name. Assign the namespace and local name when adjusting foreign attributes. | Tree #7 has the wrong attribute dump on an SVG `use` element. | S | `tree_builder.rs` |
-| 6 | The initial CDATA-section state falls through to data. Consume literal characters up to `]]>`, then resume data. | Tokens #6@CDATA-section expands the reference and emits the delimiter. | S | `tokenizer.rs` |
-| 7 | Script data uses the raw-text scanner. Track escaped and double-escaped script text to distinguish the inner and outer end tags. | Tokens #7@Script-data emits an extra end tag. | M | `tokenizer.rs` |
-| 8 | The in-body EOF branch clears open elements before diagnosing an unclosed `main`. Check the stack at EOF. | Tree errors #9 reports 0 of 1 errors, with a matching tree. | S | `tree_builder.rs` |
-| 9 | PLAINTEXT replaces a null character without reporting it. Count that error at the input character. | Tokenizer errors #5@PLAINTEXT reports 0 of 1 errors, with matching tokens. | S | `tokenizer.rs` |
+| 1 | In table, insert non-space pending characters and unexpected elements at the foster location. Rows, sections and closed colgroups can delegate here. | 94 trees (`tables01.dat#19`, `tests9.dat#7`). | L | `tree_builder.rs`, `tree_builder/fragment.rs` |
+| 2 | In body, reconstruct formatting after implied pops, keep markers and run adoption on misnested formatting tags and repeated anchors or `nobr`. | 89 trees (`adoption01.dat#1`, `adoption02.dat#1`). | L | `tree_builder.rs`, `tree_builder/open_elements.rs` |
+| 3 | In template, select the mode for the first table child, restore the outer mode after a nested template and reprocess EOF outside the template. | 61 trees (`template.dat#27`, `tests18.dat#16`). | M | `tree_builder.rs`, `tree_builder/fragment.rs` |
+| 4 | In script data, enter and leave escaped and double-escaped states before recognizing the closing tag. | 53 trees (`domjs-unsafe.dat#14`, `scriptdata01.dat#16`). | M | `tokenizer.rs` |
+| 5 | Track frameset eligibility in body, then enforce the in frameset, after frameset and after after frameset rules for elements, whitespace and comments. | 47 trees (`pending-spec-changes.dat#1`, `plain-text-unsafe.dat#2`). | M | `tree_builder.rs` |
+| 6 | In body, apply select scope, nested-select and input rules and close options and optgroups for a new option, optgroup or horizontal rule. | 19 trees (`tests1.dat#30`, `tests2.dat#38`). | M | `tree_builder.rs` |
+| 7 | On SVG and MathML insertion, adjust attribute casing and the names and namespaces of XLink, XML and XMLNS attributes. | 15 trees (`tests9.dat#24`, `tests10.dat#23`). | M | `tree_builder.rs` |
+| 8 | In the named character reference state, take the longest matching name and emit its full replacement in data and attribute values. | 15 trees (`entities01.dat#6`, `entities02.dat#17`). | M | `entities.rs`, `tokenizer.rs` |
+| 9 | In foreign content, pop back to HTML or an integration point before reprocessing a `p` or `br` end tag. | 6 trees (`foreign-fragment.dat#60`, `tests26.dat#17`). | S | `tree_builder.rs` |
+| 10 | Treat MathML `annotation-xml` with an HTML encoding as an HTML integration point when processing children. | 4 trees (`tests20.dat#55`, `tests20.dat#56`). | S | `tree_builder.rs` |
+| 11 | Copy the selected option's children into the select button's `selectedcontent` and update the copy when the selection changes. | 4 trees (`webkit02.dat#45`, `webkit02.dat#46`). | M | `tree_builder.rs` |
+| 12 | In body, ignore an `html` or `body` start tag while a template is open, including tokens delegated from column group. | 4 trees (`template.dat#64`, `template.dat#65`). | S | `tree_builder.rs` |
+| 13 | In body, honor the open template when closing a form and remove the pointed-to form from the stack when closing it outside a template. | 2 trees (`template.dat#109`, `tests6.dat#2`). | S | `tree_builder.rs`, `tree_builder/open_elements.rs` |
+| 14 | In table, close the table in scope, reset the insertion mode and reprocess the nested table start tag. | 2 trees (`tests6.dat#42`, `tests8.dat#8`). | S | `tree_builder.rs`, `tree_builder/fragment.rs` |
+| 15 | In after body, ignore the html end tag in an HTML fragment so a following comment remains a fragment child. | 1 tree (`tests_innerHTML_1.dat#79`). | S | `tree_builder.rs` |
+| 16 | In the comment end state, omit the two pending hyphens when emitting the comment at EOF. | 1 tree (`tests2.dat#60`). | S | `tokenizer.rs` |
 
 ## Layout and text
 
