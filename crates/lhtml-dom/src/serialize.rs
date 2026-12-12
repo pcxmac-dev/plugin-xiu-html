@@ -131,8 +131,8 @@ impl Document {
 
     /// Trusted dump of the node's children as HTML (the HTML fragment serialization
     /// algorithm, for an element's or a fragment's contents; the document node's for a
-    /// whole page). Unrepresentable doctype names and public/system identifiers (those
-    /// refused by the checked export) are omitted.
+    /// whole page). Unrepresentable public and system identifiers are omitted. An unrepresentable
+    /// doctype name becomes `html` when an identifier can be emitted.
     pub fn to_html(&self, id: NodeId) -> String {
         self.serialize_html(id, false)
             .expect("trusted dump has no delimiter checks")

@@ -22,18 +22,12 @@
 //! - Fetch anything (that is the engine's, through `lhtml-resource`), or style, lay out or
 //!   paint.
 //!
-//! # State of this crate (0.1.0)
+//! # Parser coverage
 //!
-//! The interfaces are the standard's: every tokenizer state ([`tokenizer::TokenizerState`]),
-//! every insertion mode ([`tree_builder::InsertionMode`]) and every named parse error
-//! ([`ParseErrorCode`]); documents ([`parse`]) and fragments ([`parse_fragment`], for
-//! html5lib-tests' `#document-fragment` cases). Encoding sniffing, "change the encoding"
-//! for a `<meta>` the prescan did not reach, and the quirks-mode choice are implemented.
-//! The tokenizer and tree builder are a working stub for well-formed pages (implied `html`,
-//! `head`, `body` and `tbody`, `p` and list items closed as the standard closes them, raw
-//! text elements, SVG and MathML namespaces and their CDATA sections, a small character
-//! reference table); the full algorithms, checked against html5lib-tests, are the next step
-//! (O14, T32).
+//! Documents and fragments share the tokenizer and tree builder. They support the named
+//! character reference table, script data escapes, table insertion modes, template contents
+//! and active formatting reconstruction. CONFORMANCE.md records the tested corpus revision,
+//! tree and token comparisons, diagnostic counts and remaining gaps.
 
 #![forbid(unsafe_code)]
 

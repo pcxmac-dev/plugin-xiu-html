@@ -187,6 +187,13 @@ the recorded corpus revision before promoting their results to the checked-in TS
 
 ## Ranked parser gaps
 
+All 417 baseline tree failures now pass. The ranking below records the groups used to prioritize this round.
+The remaining 26 upstream failures are tree **error-count** comparisons. Nineteen involve pending table text
+whose expected count uses individual characters, five have empty error lists in `webkit02.dat#45–49`,
+one expects a premature table close diagnostic (`adoption02.dat#3`), and one expects no error for
+trailing whitespace in a template's table mode (`template.dat#111`). Counting every pending table
+character separately would regress the recorded local `original.dat#6` error count.
+
 At base `d8284ef`, the runner found 417 failing upstream tree dumps. Each tree is counted once. Its first differing dump line is observed directly. The cause is inferred from the input, fragment context, expected node and parser rules. A case can need further fixes after that difference is resolved. Examples are case IDs under `upstream/tree-construction/`. A single example denotes a group of one. File names are relative to `crates/lhtml-parse/src/`.
 
 | Rank | Cause and scope of follow-up | Failing comparisons it targets | Size | Files |

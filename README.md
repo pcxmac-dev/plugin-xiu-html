@@ -5,7 +5,7 @@ document's size out. Terminal XIU (Liminal Xiu) draws the display list with its 
 WASM, and the apps' pages are the engine's first inputs, beside WPT's box-model reftests. It is the HTML renderer
 plug-in of [O14](#plan), written as our own engine ([D13](#plan)) and on the 1.0 path since [D19](#plan).
 
-Version 0.3.1 supports host-driven resource loading, partial paints, six Rust-owned login elements, parser arena
+Version 0.4.0 supports host-driven resource loading, partial paints, six Rust-owned login elements, parser arena
 budgets and diagnostics, linear-time depth limiting with an indexed open-element stack, fragment contexts (table and
 template modes and form context), budget-bounded local file and `data:` decoding, and checked HTML export
 (`lhtml_parse::CheckedHtml`). The CLI can render the login demo locally. The element contracts and the parity checks
@@ -18,12 +18,12 @@ surface yet (a node interface, declared needs, API tabs, residency): [T31](#plan
 
 ## Scope
 
-The 0.3.1 feature set includes:
+The 0.4.0 feature set includes:
 
 - HTML from 2.0 to the Living Standard through one WHATWG parser; the DOCTYPE picks quirks, limited-quirks or
   no-quirks mode ([D13](#plan)). Encoding sniffing (BOM, transport, the `<meta>` prescan, and "change the encoding"
   for a later `<meta>`) is complete; the tokenizer and tree builder handle well-formed pages, documents and fragments
-  (including table and template modes and form context in fragments), enforce depth limits (`MAX_TREE_DEPTH`) with an
+  (including table and template modes, foster parenting and active formatting), enforce depth limits (`MAX_TREE_DEPTH`) with an
   indexed open-element stack and configurable arena node and text budgets (`TreeLimits`), and provide checked
   round-trip HTML export (`CheckedHtml`). The [parser conformance report](CONFORMANCE.md) records measured coverage,
   the corpus used and the remaining tree-construction and tokenizer gaps.

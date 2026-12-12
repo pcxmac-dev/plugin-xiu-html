@@ -5,15 +5,10 @@
 //! RCDATA after `<title>`, RAWTEXT after `<style>`, script data after `<script>`, PLAINTEXT
 //! after `<plaintext>`).
 //!
-//! The implementation in 0.1.0 is a stub that tokenizes well-formed pages: tags and their
-//! attributes, comments, DOCTYPEs, character references (numeric ones, and the names in
-//! `entities.rs`), and RCDATA, RAWTEXT, script data (including escaped and double-escaped text) and
-//! PLAINTEXT. A CDATA section is text where the tree builder allows it (in foreign content:
-//! [`Tokenizer::set_cdata_allowed`]) and a bogus comment elsewhere. U+0000 in data reaches
-//! the tree builder, which drops it in HTML content and makes it U+FFFD in foreign content.
-//! The tokenizer never reads past the token it returns, so the tree builder's answer to one
-//! token (a state, the CDATA hook) applies to the next. The full state machine replaces
-//! the stub, state by state, against html5lib-tests' tokenizer tests (O14, T32).
+//! The tokenizer recognizes tags, attributes, comments, DOCTYPEs and character references.
+//! The tree builder selects the text states and allows CDATA in foreign content. In the data
+//! state U+0000 reaches tree construction, which ignores it in HTML body text and replaces it
+//! in foreign text. Script data supports escaped and double-escaped text.
 
 use lhtml_dom::Attribute;
 

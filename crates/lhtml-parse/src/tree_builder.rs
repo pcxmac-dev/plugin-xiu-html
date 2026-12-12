@@ -6,18 +6,9 @@
 //! ("change the encoding", for a `<meta>` past the prescan's 1,024 bytes); and the fragment
 //! case ([`TreeBuilder::new_fragment`], HTML 13.4, html5lib-tests' `#document-fragment`).
 //!
-//! Document parsing is a stub for well-formed pages. It follows the standard for the modes a
-//! page passes through on its way to its body (initial, before html, before head, in head,
-//! in head noscript, after head, text, after body, after after body), and handles the body
-//! with a simplified "in body": `p`, list items, headings and buttons closed as the standard
-//! closes them, void and raw text elements, `form`, `template` contents, SVG and MathML
-//! elements in their namespaces, and tables given their implied `tbody` and `tr`. Fragment
-//! parsing starts in the mode its context resets to (setting the form pointer for a `form`
-//! context) and runs the table (`InTable`, `InColumnGroup`, `InTableBody`, `InRow`, `InCell`,
-//! `InCaption`) and `InTemplate` modes in addition to the stub. Not yet: the list of active
-//! formatting elements and the adoption agency (misnested `<b><i></b></i>`), foster
-//! parenting, document-mode table and template modes, the frameset modes, and the remaining
-//! foreign content rules. They come with the full algorithm (T32).
+//! Documents and fragments share the insertion modes, active formatting list, adoption agency,
+//! foster parenting and foreign-content rules. A fragment supplies a detached context element
+//! for its initial mode and adjusted current node. See CONFORMANCE.md for measured coverage.
 
 mod foreign;
 mod formatting;
@@ -78,9 +69,9 @@ pub fn fragment_tokenizer_state(context: &QualName) -> TokenizerState {
     }
 }
 
-/// The deepest the tree builder nests elements: once this many elements are open, new
-/// nodes go beside the current node instead of inside it (Blink and WebKit do the same at
-/// 512, `kMaximumHTMLParserDOMTreeDepth`). Every stage after the parser walks the tree, and
+/// Open-element threshold for depth limiting. At exactly 512 open elements, a new node can
+/// nest one further level. Above the threshold new nodes become siblings of the current node.
+/// Every stage after the parser walks the tree, and
 /// a tree this shallow fits the stack they run on (`lhtml-engine`'s `ENGINE_STACK_SIZE`); the
 /// box tree builder flattens deeper trees that do not come from the parser.
 pub const MAX_TREE_DEPTH: usize = 512;
@@ -645,12 +636,7 @@ impl TreeBuilder {
             .record(self.position, || ParseErrorCode::TreeConstruction(what.to_owned()));
     }
 
-    /// The appropriate place for inserting a node: the current node, or a `template`'s
-    /// contents (foster parenting comes with the table modes). Past [`MAX_TREE_DEPTH`] open
-    /// elements, the current element's parent instead (before redirecting into a `template`'s
-    /// contents): what follows goes beside the current element rather than inside it, so the
-    /// tree never nests deeper than the limit, including through `template` contents (Blink's
-    /// and WebKit's `kMaximumHTMLParserDOMTreeDepth`, 512).
+    /// The usual insertion parent, including template contents and depth flattening.
     fn insertion_parent(&self) -> NodeId {
         let Some(node) = self.current() else {
             return NodeId::DOCUMENT;
@@ -1511,8 +1497,7 @@ impl TreeBuilder {
         Step::Done
     }
 
-    /// Table parts in the stub's "in body": the table's implied `tbody` and `tr` (the table
-    /// modes and foster parenting come with the full algorithm).
+    /// Handle table-related start tags delegated to the body rules.
     fn table_part_start(&mut self, tag: Tag) {
         if !self.in_scope(&["table"], Boundary::Table) || matches!(tag.name.as_str(), "head" | "frame") {
             self.error("table part outside a table");

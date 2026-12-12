@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 (2026-12-11)
+
+T116 measured the following results against html5lib-tests `9329e64`. Counts are passes / failures / skips.
+
+| Comparison | 0.3.1 | 0.4.0 |
+| --- | ---: | ---: |
+| Trees | 1367 / 417 / 12 | 1784 / 0 / 12 |
+| Tokens | 4974 / 2054 / 8 | 7028 / 0 / 8 |
+| Tree error counts | 805 / 979 / 12 | 1758 / 26 / 12 |
+| Tokenizer error counts | 4316 / 2712 / 8 | 7028 / 0 / 8 |
+
+Documents and fragments share table and template insertion modes, including foster parenting.
+Formatting end tags use the active formatting list and the adoption agency. The tokenizer recognizes
+all 2,231 named reference spellings and distinguishes escaped and double-escaped script data.
+Trusted export preserves representable identifiers on host-built doctypes with unrepresentable names.
+Scripting-dependent cases remain skipped (D13). Per-file results are in [CONFORMANCE.md](CONFORMANCE.md).
+
 ## 0.3.1 (2026-12-11)
 
 - T32A (T103 review follow-ups):
