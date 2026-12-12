@@ -943,3 +943,5 @@ fn relative_percentages_respect_the_length_limit() {
     let laid = lay_out("<!doctype html><body style='margin:0'><div id=a style='position:relative;left:1e38%'></div>");
     assert_eq!(by_id(&laid, "a").x, lhtml_css::MAX_LENGTH);
 }
+
+mod table;

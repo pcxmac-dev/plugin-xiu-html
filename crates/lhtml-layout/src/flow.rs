@@ -17,6 +17,8 @@ use crate::fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree};
 use crate::inline::{FontInfo, Segment};
 use crate::{Edges, MAX_FRAGMENTS, MAX_FRAGMENTS_PER_NODE, MAX_LAYOUT_GLYPHS, Rect, Size};
 
+mod table;
+
 /// The viewport (the initial containing block), in CSS px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
@@ -558,14 +560,14 @@ impl Layout<'_> {
         if let BoxKind::Replaced(image) = &b.kind {
             return self.block_level_replaced(id, &style, image.as_ref(), cb, available);
         }
-        let padding = padding(&style, cb.width);
-        let border = border(&style);
+        let (padding, border) = self.table_edges(id, cb.width);
         let horizontal = padding.horizontal() + border.horizontal();
-        let specified = resolve_size(style.width, Some(cb.width))
+        let specified = self
+            .table_width(id, resolve_size(style.width, Some(cb.width)))
             .map(|w| content_size(w, &style, horizontal))
             .or_else(|| {
                 // Shared intrinsic width for floats (§10.3.5) and the outer
-                // auto table wrapper (§17.5.2.2). Rows and cells still stack.
+                // auto table wrapper (§17.5.2.2).
                 (style.display == Display::Table).then(|| {
                     let margin = margins_auto_zero(&style, cb.width);
                     self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
@@ -640,6 +642,14 @@ impl Layout<'_> {
         } else {
             max_height
         };
+        if let Some((used, children)) = self.table_contents(id, width, height, min_height, max_height) {
+            let margins = CollapsedBlockMargins {
+                start: CollapsedMargin::new(margin_top),
+                end: CollapsedMargin::new(margin_bottom),
+                collapsed_through: false,
+            };
+            return (used, children, margins);
+        }
         let start_collapses = !establishes_bfc && padding.top == 0.0 && border.top == 0.0;
         // CSS 2.2 §10.7. Descendant percentages see the final definite
         // content height. A minimum alone does not make auto definite.
@@ -866,8 +876,7 @@ impl Layout<'_> {
     pub(crate) fn atomic(&mut self, id: BoxId, cb: ContainingBlock) -> BoxFragment {
         let b = self.tree.get(id);
         let style = b.style.clone();
-        let padding = padding(&style, cb.width);
-        let border = border(&style);
+        let (padding, border) = self.table_edges(id, cb.width);
         let margin = margins_auto_zero(&style, cb.width);
         if let BoxKind::Replaced(image) = &b.kind {
             let (width, height) = replaced_size(&style, image.as_ref(), cb, padding, border);
@@ -889,7 +898,7 @@ impl Layout<'_> {
             };
         }
         let horizontal = padding.horizontal() + border.horizontal();
-        let width = match resolve_size(style.width, Some(cb.width)) {
+        let width = match self.table_width(id, resolve_size(style.width, Some(cb.width))) {
             Some(w) => content_size(w, &style, horizontal),
             None => {
                 // shrink-to-fit (CSS 2.1 10.3.9)
@@ -950,6 +959,9 @@ impl Layout<'_> {
     /// A block container's min-content and max-content widths (its content box's), for
     /// shrink-to-fit.
     pub(crate) fn intrinsic_widths(&mut self, id: BoxId) -> (f32, f32) {
+        if let Some(widths) = self.table_intrinsic_widths(id) {
+            return widths;
+        }
         let tree = self.tree;
         let b = tree.get(id);
         if !b.children.iter().all(|&c| tree.get(c).block_level) {
@@ -980,12 +992,11 @@ impl Layout<'_> {
     pub(crate) fn outer_intrinsic_widths(&mut self, id: BoxId) -> (f32, f32) {
         let b = self.tree.get(id);
         let style = b.style.clone();
-        let padding = padding(&style, 0.0);
-        let border = border(&style);
+        let (padding, border) = self.table_edges(id, 0.);
         let margin = margins_auto_zero(&style, 0.0);
         let horizontal = padding.horizontal() + border.horizontal();
         let outer = horizontal + margin.horizontal();
-        let (min, max) = match (&b.kind, resolve_size(style.width, None)) {
+        let (min, max) = match (&b.kind, self.table_width(id, resolve_size(style.width, None))) {
             (_, Some(w)) => {
                 let w = content_size(w, &style, horizontal);
                 (w, w)

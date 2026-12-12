@@ -111,6 +111,18 @@ pub enum BoxSizing {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableLayout {
+    Auto,
+    Fixed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BorderCollapse {
+    Separate,
+    Collapse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontStyle {
     Normal,
     Italic,
@@ -575,6 +587,12 @@ longhands! {
     /// `box-sizing`
     BoxSizing("box-sizing", box_sizing: BoxSizing => BoxSizing,
         inherited: false, initial: BoxSizing::ContentBox, parse: parse_box_sizing, compute: keep);
+    /// `table-layout`
+    TableLayout("table-layout", table_layout: TableLayout => TableLayout,
+        inherited: false, initial: TableLayout::Auto, parse: parse_table_layout, compute: keep);
+    /// `border-collapse`
+    BorderCollapse("border-collapse", border_collapse: BorderCollapse => BorderCollapse,
+        inherited: true, initial: BorderCollapse::Separate, parse: parse_border_collapse, compute: keep);
     /// `color` (computed to an RGBA value; `currentcolor` here is the parent's colour)
     Color("color", color: Color => Rgba,
         inherited: true, initial: Rgba::BLACK, parse: parse_color, compute: compute_color);
@@ -920,6 +938,20 @@ fn parse_box_sizing(input: &mut ValueParser<'_>) -> Option<BoxSizing> {
         &[
             ("content-box", BoxSizing::ContentBox),
             ("border-box", BoxSizing::BorderBox),
+        ],
+    )
+}
+
+fn parse_table_layout(input: &mut ValueParser<'_>) -> Option<TableLayout> {
+    keyword_of(input, &[("auto", TableLayout::Auto), ("fixed", TableLayout::Fixed)])
+}
+
+fn parse_border_collapse(input: &mut ValueParser<'_>) -> Option<BorderCollapse> {
+    keyword_of(
+        input,
+        &[
+            ("separate", BorderCollapse::Separate),
+            ("collapse", BorderCollapse::Collapse),
         ],
     )
 }
@@ -1894,6 +1926,19 @@ mod tests {
             assert_eq!(LonghandId::from_name(id.name()), Some(*id));
         }
         assert_eq!(LonghandId::from_name("MARGIN-TOP"), Some(LonghandId::MarginTop));
+    }
+
+    #[test]
+    fn table_layout_is_local_but_border_collapse_inherits() {
+        assert!(L::BorderCollapse.inherited());
+        assert!(!L::TableLayout.inherited());
+        let mut declarations = parse("table-layout", "fixed").unwrap();
+        declarations.extend(parse("border-collapse", "collapse").unwrap());
+        let style = compute(&declarations);
+        assert_eq!(style.table_layout, TableLayout::Fixed);
+        assert_eq!(style.border_collapse, BorderCollapse::Collapse);
+        assert!(parse("table-layout", "collapse").is_err());
+        assert!(parse("border-collapse", "separate collapse").is_err());
     }
 
     #[test]

@@ -169,13 +169,7 @@ mod tests {
         let unknown: Vec<&str> = sheet.unknown_properties.iter().map(String::as_str).collect();
         assert_eq!(
             unknown,
-            vec![
-                "list-style-type",
-                "border-spacing",
-                "border-collapse",
-                "text-indent",
-                "object-fit",
-            ]
+            vec!["list-style-type", "border-spacing", "text-indent", "object-fit",]
         );
         assert_eq!(quirks_stylesheet().dropped_rules, 0);
     }
