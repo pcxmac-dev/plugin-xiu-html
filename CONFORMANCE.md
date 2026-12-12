@@ -283,8 +283,8 @@ At base `d8284ef`, the runner found 417 failing upstream tree dumps. Each tree i
 
 Inline boxes, inline-blocks and images support `vertical-align` baseline, top, bottom, text-top, text-bottom,
 lengths and percentages of the element's line height. Middle uses half an em for x-height. Sub and super
-use baseline. Single-keyword `overflow` selects the inline-block baseline. Clipping, scrolling and table-cell
-alignment remain unimplemented.
+use baseline. Single-keyword `overflow` selects the inline-block baseline. Non-visible overflow clips block
+content at rectangular padding edges. Scrolling, rounded clips and full propagation to the viewport remain open.
 
 Relative positioning supports LTR offsets, including percentages against definite containing block sizes.
 A vertical percentage against auto height acts as auto. Sticky computes as sticky and uses relative offsets
@@ -293,8 +293,16 @@ in layout because the renderer has no scroll container.
 Absolute boxes use the nearest positioned padding box, falling back to the viewport. Fixed boxes use the
 viewport. The static position is the current block cursor including the pending collapsed margin, or the
 current inline advance and line top. Split positioned inlines use the piece holding the descendant.
-Integer z-index on positioned boxes creates a stacking context. Auto-width outer table wrappers use
-intrinsic sizing with the existing block fallback for rows and cells.
+Integer z-index on positioned boxes creates a stacking context.
+
+Explicit, unspanned table grids share columns and distribute row height. Cells support middle and bottom
+alignment and the grid resolves competing collapsed borders. Spans, spacing, cell baseline alignment,
+captions and anonymous table construction remain incomplete. Irregular trees can fall back to block flow.
+
+Horizontal direction selects the start edge for block and inline margins and text alignment. Static
+inlines split around in-flow blocks. Full bidi reordering and vertical writing remain open. Generated
+content covers single strings on static inline and inline-block `::before` and `::after` boxes.
+Mixed-unit `calc()` supports a single length and percentage joined by addition or subtraction.
 
 Left and right floats shrink to fit, shorten line boxes and contribute to their formatting context's
 auto height. Clear uses the requested sides' lowest margin edge and the next block's hypothetical top.

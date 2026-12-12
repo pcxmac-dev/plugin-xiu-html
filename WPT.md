@@ -22,6 +22,7 @@ cargo test -p lhtml-wpt --locked --offline -- --nocapture
 XIU_GPU_REQUIRED=1 LIMINAL_XIU_BACKEND=vulkan cargo test -p lhtml-reftest --test wpt --locked --offline -- --nocapture
 XIU_GPU_REQUIRED=1 LIMINAL_XIU_BACKEND=gl cargo test -p lhtml-reftest --test wpt --locked --offline -- --nocapture
 cargo run -p lhtml-wpt --locked --offline -- report target/lhtml-wpt/results-*.tsv
+cargo run -p lhtml-wpt --locked --offline -- report --expectations target/lhtml-wpt/results-windows-vulkan-hardware.tsv
 ```
 
 With the variable unset, the corpus suites report `not run (LHTML_WPT unset)`. The synthetic suite exercises the comparator on tiny-skia and the GPU. The sample is checked against its hashes and the GPU status baseline. The engine and runner use in-process Rust calls, with no server, browser or script engine.
@@ -31,216 +32,174 @@ The inventory counts files by upstream classification order. The reference-name 
 ## What the comparisons measure
 
 - Each test and its immediate references use the same adapter and fixed text system. The default viewport is 800 × 600 at one device pixel per CSS pixel. A viewport-size declaration overrides the dimensions. Screenshots exclude scrollbars, crop or pad to the viewport, and composite over white.
-- The fixed face approximates Ahem. A flagged case using other Ahem-styled visible characters than X and spaces carries `assumption:ahem-glyphs`. The evidence column excludes these passes. The fixed face also substitutes for other page fonts.
-- A static resource request reaches the local file provider only through the WPT origin. A failure or refusal on either page blocks a pass. Requests the engine never makes, such as an unsupported import or an image it never requests, are invisible to the resolver. The harness does not simulate server substitution, headers, scripts or interaction.
+- The fixed face approximates Ahem with one-em squares. Generic serif uses the same advances and ink with a 14/16em ascent and 4/16em descent. A flagged case using other Ahem-styled visible characters than X and spaces carries `assumption:ahem-glyphs`. The evidence column excludes these passes. The fixed face also substitutes for other page fonts.
+- A static resource request reaches the local file provider only through the WPT origin. A failure or refusal on either page blocks a pass. Requests the engine never makes, such as an unsupported import or an image it never requests, are invisible to the resolver. The resolver checks file and directory header sidecars independently, up to 1 KiB each. It accepts token-form cache directives and matching content types with optional UTF-8 charset. Other headers, server substitution, scripts and interaction are outside the offline subset.
 - XHTML-as-HTML is a restricted input conversion. The scanner compares element names and depths with HTML tree order, sets no-quirks mode, and records the XML encoding. Whole-style CDATA wrappers and the permitted style character references receive a separate mode. This mode does not provide XHTML support or reproduce XML's case-sensitive selector matching.
 - Every mismatch must differ, and at least one match must compare equal if any are present. The test is always the left side, and only its own keyed or default fuzzy range applies. At the pin, wptrunner's manifest builds leaf reference nodes. Its graph compares the matching reference against subsequent mismatches with that reference's empty fuzzy. See [the design](DESIGN.md#offline-wpt-reftests-t34).
 - Pixel deltas use upstream's PIL luminance mask and inclusive fuzzy bounds. D1b's cross-renderer tolerances and interior rule do not apply to same-device comparisons. A declined draw item or unsupported border style disqualifies a comparison.
 - A result records one primary reason, with errors taking precedence over harness requirements and unsupported features. “Run” counts passes and pixel failures. Baseline regressions include any changed status ending in a non-pass and a missing available case. New cases and improvements ask for an expectations update. `report --expectations <results.tsv>` writes a candidate in `target/lhtml-wpt/`. The checked-in baseline comes from Windows Vulkan only.
 
-Linux lavapipe and llvmpipe results await the WSL run. Hosted Mesa measurements on Ubuntu and Windows await CI.
+## 0.5.2 on Windows
+
+Vulkan and GL returned identical statuses and reasons for all 1,753 IDs. Both retained the 1,174 passes
+observed at the base commit. Checking inert sidecars released 275 rows, with 127 passes, 147 pixel
+failures and one unsupported comparison. This made 1,301 passes the baseline for the layout work.
+
+The final runs each recorded **1,621 passes**, 78 pixel failures, 50 unsupported cases and four
+script requirements. Of the passes, 24 carry the Ahem glyph assumption, leaving 1,597 without that
+tag. The two generated expectations files were byte-identical to the checked-in Vulkan baseline.
 
 <!-- BEGIN measured results -->
 
 ### results-windows-vulkan-hardware.tsv
 
-NVIDIA GeForce RTX 5090 Laptop GPU | vulkan | DiscreteGpu | hardware | 1753 rows | 35.07s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
+NVIDIA GeForce RTX 5090 Laptop GPU | vulkan | DiscreteGpu | hardware | 1753 rows | 16.41s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
 
 WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f52c834086eb342427efafa641f2e1b563736b176836e169fe37a
 
-1753 observed files. pass 1174, fail 251, unsupported 49, harness 279, error 0.
+1753 observed files. pass 1621, fail 78, unsupported 50, harness 4, error 0.
 
 | Selector | Inventoried | Selected | Observed | Run | Pass | Fail | Unsupported | Harness | Error | Optional | Ahem assumption | Pass without Ahem assumption | html | xht-as-html | xht-as-html+cdata |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| /css/CSS2/box/\* | 32 | 17 | 17 | 16 | 3 | 13 | 0 | 1 | 0 | 0 | 0 | 3 | 8 | 0 | 9 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 534 | 442 | 92 | 25 | 124 | 0 | 0 | 0 | 442 | 3 | 653 | 11 |
-| /css/CSS2/borders/\* | 841 | 506 | 506 | 445 | 335 | 110 | 5 | 56 | 0 | 0 | 0 | 335 | 3 | 481 | 19 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 416 | 384 | 32 | 0 | 98 | 0 | 0 | 0 | 384 | 8 | 493 | 13 |
-| /css/css-sizing/box-sizing-\* | 20 | 10 | 10 | 10 | 6 | 4 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 3 | 7 |
+| /css/CSS2/box/\* | 32 | 17 | 17 | 17 | 15 | 2 | 0 | 0 | 0 | 0 | 0 | 15 | 8 | 0 | 9 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 657 | 640 | 17 | 26 | 0 | 0 | 0 | 1 | 639 | 3 | 653 | 11 |
+| /css/CSS2/borders/\* | 841 | 506 | 506 | 499 | 452 | 47 | 5 | 2 | 0 | 0 | 0 | 452 | 3 | 481 | 19 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 512 | 500 | 12 | 0 | 2 | 0 | 0 | 25 | 477 | 8 | 493 | 13 |
+| /css/css-sizing/box-sizing-\* | 20 | 10 | 10 | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 10 | 0 | 3 | 7 |
 | /css/css-ui/box-sizing-\* | 24 | 23 | 23 | 4 | 4 | 0 | 19 | 0 | 0 | 0 | 0 | 4 | 23 | 0 | 0 |
 
 | Selector | xhtml-needs-xml-parser | border-style | drawer | flag | dpi | image-format | harness:script | harness:reftest-wait | harness:wpt-serve | harness:headers | harness:other-origin |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| /css/CSS2/box/\* | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 24 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 124 | 0 |
-| /css/CSS2/borders/\* | 3 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 54 | 0 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 96 | 0 |
+| /css/CSS2/box/\* | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 25 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| /css/CSS2/borders/\* | 3 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
 | /css/css-sizing/box-sizing-\* | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | /css/css-ui/box-sizing-\* | 0 | 0 | 0 | 0 | 0 | 19 | 0 | 0 | 0 | 0 | 0 |
 
 | Selector | Status | Reason group | Files |
 | --- | --- | --- | --- |
-| /css/CSS2/box/\* | fail | fail:== | 13 |
-| /css/CSS2/box/\* | harness | harness:headers | 1 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 92 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | harness | harness:headers | 124 |
+| /css/CSS2/box/\* | fail | fail:== | 2 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 17 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | border-style:inset | 1 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | xhtml-needs-xml-parser:tree-differs | 24 |
-| /css/CSS2/borders/\* | fail | fail:== | 110 |
-| /css/CSS2/borders/\* | harness | harness:headers | 54 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | xhtml-needs-xml-parser:tree-differs | 25 |
+| /css/CSS2/borders/\* | fail | fail:== | 47 |
 | /css/CSS2/borders/\* | harness | harness:script | 2 |
 | /css/CSS2/borders/\* | unsupported | border-style:groove | 1 |
 | /css/CSS2/borders/\* | unsupported | border-style:ridge | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:entity | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:tree-differs | 2 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 32 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:headers | 96 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 12 |
 | /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:script | 2 |
-| /css/css-sizing/box-sizing-\* | fail | fail:== | 4 |
 | /css/css-ui/box-sizing-\* | unsupported | image-format | 19 |
 
 | Filename family | Reason | Files |
 | --- | --- | --- |
-| border-\*-applies-to-\* | fail:== | 72 |
 | box-sizing-\* | image-format | 19 |
-| margin-collapse-\* | xhtml-needs-xml-parser:tree-differs | 16 |
-| border-bottom-\* | fail:== | 13 |
-| border-top-\* | fail:== | 13 |
-| margin-bottom-\* | fail:== | 11 |
-| margin-right-\* | fail:== | 10 |
-| padding-right-\* | fail:== | 9 |
-| padding-applies-\* | fail:== | 8 |
-| width-applies-\* | fail:== | 8 |
-| margin-applies-\* | fail:== | 7 |
-| margin-top-\* | fail:== | 7 |
-| padding-bottom-\* | fail:== | 7 |
-| padding-top-\* | fail:== | 7 |
-| border-conflict-\* | fail:== | 6 |
-| margin-left-\* | fail:== | 6 |
-| max-height-\* | fail:== | 6 |
-| min-height-\* | fail:== | 6 |
-| negative-margin-\* | fail:== | 6 |
-| padding-left-\* | fail:== | 6 |
-| max-width-\* | fail:== | 5 |
-| box-sizing-\* | fail:== | 4 |
+| margin-collapse-\* | xhtml-needs-xml-parser:tree-differs | 17 |
+| border-bottom-\* | fail:== | 16 |
+| border-top-\* | fail:== | 16 |
+| border-\*-applies-to-\* | fail:== | 14 |
+| margin-collapse-\* | fail:== | 5 |
+| max-height-\* | fail:== | 5 |
 | margin-\* | xhtml-needs-xml-parser:tree-differs | 4 |
-| margin-shorthand-\* | fail:== | 4 |
-| min-width-\* | fail:== | 4 |
-| padding-shorthand-\* | fail:== | 4 |
-| height-applies-\* | fail:== | 3 |
-| border-right-\* | fail:== | 2 |
-| border-width-\* | fail:== | 2 |
-| margin-collapse-\* | fail:== | 2 |
+| margin-bottom-\* | fail:== | 4 |
+| max-width-\* | fail:== | 2 |
+| min-width-\* | fail:== | 2 |
+| negative-margin-\* | fail:== | 2 |
 | padding-\* | xhtml-needs-xml-parser:tree-differs | 2 |
+| padding-applies-\* | fail:== | 2 |
 | padding-applies-\* | xhtml-needs-xml-parser:tree-differs | 2 |
-| rtl-span-\* | fail:== | 2 |
+| padding-left-\* | fail:== | 2 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:entity | 1 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:tree-differs | 1 |
-| border-color-\* | fail:== | 1 |
 | border-conflict-\* | xhtml-needs-xml-parser:tree-differs | 1 |
-| border-left-\* | fail:== | 1 |
+| border-right-\* | fail:== | 1 |
 | groove-default-\* | border-style:groove | 1 |
-| ltr-ib-\* | fail:== | 1 |
-| ltr-span-\* | fail:== | 1 |
+| height-applies-\* | fail:== | 1 |
 | margin-collapse-\* | border-style:inset | 1 |
-| margin-em-\* | fail:== | 1 |
-| margin-percentage-\* | fail:== | 1 |
-| padding-em-\* | fail:== | 1 |
-| padding-percentage-\* | fail:== | 1 |
+| margin-left-\* | fail:== | 1 |
+| min-height-\* | fail:== | 1 |
+| padding-bottom-\* | fail:== | 1 |
+| padding-right-\* | fail:== | 1 |
+| padding-top-\* | fail:== | 1 |
 | ridge-default-\* | border-style:ridge | 1 |
-| rtl-basic-\* | fail:== | 1 |
-| rtl-ib-\* | fail:== | 1 |
-| rtl-linebreak-\* | fail:== | 1 |
+| width-applies-\* | fail:== | 1 |
 
 ### results-windows-gl-hardware.tsv
 
-NVIDIA GeForce RTX 5090 Laptop GPU/PCIe/SSE2 | gl | Other | hardware | 1753 rows | 14.97s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
+NVIDIA GeForce RTX 5090 Laptop GPU/PCIe/SSE2 | gl | Other | hardware | 1753 rows | 16.56s | unique XHTML URLs: eligible:xht-as-html=1658, eligible:xht-as-html+cdata=276, ineligible:entity=1, ineligible:tree-differs=33
 
 WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f52c834086eb342427efafa641f2e1b563736b176836e169fe37a
 
-1753 observed files. pass 1174, fail 251, unsupported 49, harness 279, error 0.
+1753 observed files. pass 1621, fail 78, unsupported 50, harness 4, error 0.
 
 | Selector | Inventoried | Selected | Observed | Run | Pass | Fail | Unsupported | Harness | Error | Optional | Ahem assumption | Pass without Ahem assumption | html | xht-as-html | xht-as-html+cdata |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| /css/CSS2/box/\* | 32 | 17 | 17 | 16 | 3 | 13 | 0 | 1 | 0 | 0 | 0 | 3 | 8 | 0 | 9 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 534 | 442 | 92 | 25 | 124 | 0 | 0 | 0 | 442 | 3 | 653 | 11 |
-| /css/CSS2/borders/\* | 841 | 506 | 506 | 445 | 335 | 110 | 5 | 56 | 0 | 0 | 0 | 335 | 3 | 481 | 19 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 416 | 384 | 32 | 0 | 98 | 0 | 0 | 0 | 384 | 8 | 493 | 13 |
-| /css/css-sizing/box-sizing-\* | 20 | 10 | 10 | 10 | 6 | 4 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 3 | 7 |
+| /css/CSS2/box/\* | 32 | 17 | 17 | 17 | 15 | 2 | 0 | 0 | 0 | 0 | 0 | 15 | 8 | 0 | 9 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 857 | 683 | 683 | 657 | 640 | 17 | 26 | 0 | 0 | 0 | 1 | 639 | 3 | 653 | 11 |
+| /css/CSS2/borders/\* | 841 | 506 | 506 | 499 | 452 | 47 | 5 | 2 | 0 | 0 | 0 | 452 | 3 | 481 | 19 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 591 | 514 | 514 | 512 | 500 | 12 | 0 | 2 | 0 | 0 | 25 | 477 | 8 | 493 | 13 |
+| /css/css-sizing/box-sizing-\* | 20 | 10 | 10 | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 10 | 0 | 3 | 7 |
 | /css/css-ui/box-sizing-\* | 24 | 23 | 23 | 4 | 4 | 0 | 19 | 0 | 0 | 0 | 0 | 4 | 23 | 0 | 0 |
 
 | Selector | xhtml-needs-xml-parser | border-style | drawer | flag | dpi | image-format | harness:script | harness:reftest-wait | harness:wpt-serve | harness:headers | harness:other-origin |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| /css/CSS2/box/\* | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 24 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 124 | 0 |
-| /css/CSS2/borders/\* | 3 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 54 | 0 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 96 | 0 |
+| /css/CSS2/box/\* | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | 25 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| /css/CSS2/borders/\* | 3 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
 | /css/css-sizing/box-sizing-\* | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | /css/css-ui/box-sizing-\* | 0 | 0 | 0 | 0 | 0 | 19 | 0 | 0 | 0 | 0 | 0 |
 
 | Selector | Status | Reason group | Files |
 | --- | --- | --- | --- |
-| /css/CSS2/box/\* | fail | fail:== | 13 |
-| /css/CSS2/box/\* | harness | harness:headers | 1 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 92 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | harness | harness:headers | 124 |
+| /css/CSS2/box/\* | fail | fail:== | 2 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | fail | fail:== | 17 |
 | /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | border-style:inset | 1 |
-| /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | xhtml-needs-xml-parser:tree-differs | 24 |
-| /css/CSS2/borders/\* | fail | fail:== | 110 |
-| /css/CSS2/borders/\* | harness | harness:headers | 54 |
+| /css/CSS2/margin-padding-clear/{margin,padding}-\* | unsupported | xhtml-needs-xml-parser:tree-differs | 25 |
+| /css/CSS2/borders/\* | fail | fail:== | 47 |
 | /css/CSS2/borders/\* | harness | harness:script | 2 |
 | /css/CSS2/borders/\* | unsupported | border-style:groove | 1 |
 | /css/CSS2/borders/\* | unsupported | border-style:ridge | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:entity | 1 |
 | /css/CSS2/borders/\* | unsupported | xhtml-needs-xml-parser:tree-differs | 2 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 32 |
-| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:headers | 96 |
+| /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | fail | fail:== | 12 |
 | /css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-\* | harness | harness:script | 2 |
-| /css/css-sizing/box-sizing-\* | fail | fail:== | 4 |
 | /css/css-ui/box-sizing-\* | unsupported | image-format | 19 |
 
 | Filename family | Reason | Files |
 | --- | --- | --- |
-| border-\*-applies-to-\* | fail:== | 72 |
 | box-sizing-\* | image-format | 19 |
-| margin-collapse-\* | xhtml-needs-xml-parser:tree-differs | 16 |
-| border-bottom-\* | fail:== | 13 |
-| border-top-\* | fail:== | 13 |
-| margin-bottom-\* | fail:== | 11 |
-| margin-right-\* | fail:== | 10 |
-| padding-right-\* | fail:== | 9 |
-| padding-applies-\* | fail:== | 8 |
-| width-applies-\* | fail:== | 8 |
-| margin-applies-\* | fail:== | 7 |
-| margin-top-\* | fail:== | 7 |
-| padding-bottom-\* | fail:== | 7 |
-| padding-top-\* | fail:== | 7 |
-| border-conflict-\* | fail:== | 6 |
-| margin-left-\* | fail:== | 6 |
-| max-height-\* | fail:== | 6 |
-| min-height-\* | fail:== | 6 |
-| negative-margin-\* | fail:== | 6 |
-| padding-left-\* | fail:== | 6 |
-| max-width-\* | fail:== | 5 |
-| box-sizing-\* | fail:== | 4 |
+| margin-collapse-\* | xhtml-needs-xml-parser:tree-differs | 17 |
+| border-bottom-\* | fail:== | 16 |
+| border-top-\* | fail:== | 16 |
+| border-\*-applies-to-\* | fail:== | 14 |
+| margin-collapse-\* | fail:== | 5 |
+| max-height-\* | fail:== | 5 |
 | margin-\* | xhtml-needs-xml-parser:tree-differs | 4 |
-| margin-shorthand-\* | fail:== | 4 |
-| min-width-\* | fail:== | 4 |
-| padding-shorthand-\* | fail:== | 4 |
-| height-applies-\* | fail:== | 3 |
-| border-right-\* | fail:== | 2 |
-| border-width-\* | fail:== | 2 |
-| margin-collapse-\* | fail:== | 2 |
+| margin-bottom-\* | fail:== | 4 |
+| max-width-\* | fail:== | 2 |
+| min-width-\* | fail:== | 2 |
+| negative-margin-\* | fail:== | 2 |
 | padding-\* | xhtml-needs-xml-parser:tree-differs | 2 |
+| padding-applies-\* | fail:== | 2 |
 | padding-applies-\* | xhtml-needs-xml-parser:tree-differs | 2 |
-| rtl-span-\* | fail:== | 2 |
+| padding-left-\* | fail:== | 2 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:entity | 1 |
 | border-\*-applies-to-\* | xhtml-needs-xml-parser:tree-differs | 1 |
-| border-color-\* | fail:== | 1 |
 | border-conflict-\* | xhtml-needs-xml-parser:tree-differs | 1 |
-| border-left-\* | fail:== | 1 |
+| border-right-\* | fail:== | 1 |
 | groove-default-\* | border-style:groove | 1 |
-| ltr-ib-\* | fail:== | 1 |
-| ltr-span-\* | fail:== | 1 |
+| height-applies-\* | fail:== | 1 |
 | margin-collapse-\* | border-style:inset | 1 |
-| margin-em-\* | fail:== | 1 |
-| margin-percentage-\* | fail:== | 1 |
-| padding-em-\* | fail:== | 1 |
-| padding-percentage-\* | fail:== | 1 |
+| margin-left-\* | fail:== | 1 |
+| min-height-\* | fail:== | 1 |
+| padding-bottom-\* | fail:== | 1 |
+| padding-right-\* | fail:== | 1 |
+| padding-top-\* | fail:== | 1 |
 | ridge-default-\* | border-style:ridge | 1 |
-| rtl-basic-\* | fail:== | 1 |
-| rtl-ib-\* | fail:== | 1 |
-| rtl-linebreak-\* | fail:== | 1 |
+| width-applies-\* | fail:== | 1 |
 
 ### File inventory
 
@@ -635,29 +594,3 @@ WPT 4ab40887a44ed29f22df668549dfa2e4df8a0d33 | observed IDs SHA-256 6aee9ccad51f
 | selection /css/css-ui/box-sizing-\* | 24 | 24 | 0 | 23 | 0 | 23 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 23 | 0 |
 
 <!-- END measured results -->
-
-## Ten largest failure and unsupported families
-
-The filenames group outcomes for triage. We inspected three Vulkan test/reference/difference sets in each family, alongside their sources. Candidate counts can overlap. M and L estimate a medium or large implementation for one Codex run.
-
-1. **`border-*-applies-to-*` (90; L).** Of 88 pixel failures, 80 declare a table display type in their CSS. The two other non-passes stop at the XHTML tree and entity checks. In `border-applies-to-001.xht`, two rows of two cells produce a tall outline where the reference has a square. In `border-left-color-applies-to-014.xht`, the inline-table's left rule is roughly twice the reference height. In `border-top-width-applies-to-014.xht`, the black square has the reference size but a displaced origin. The table roles currently map to block/inline-block layout. Row and cell placement, inline table sizing and collapsed border ownership are the first candidates for the 80 table-dependent cases. Likely files are `crates/lhtml-layout/src/{box_tree,flow}.rs`, `crates/lhtml-css/src/properties.rs` and `crates/lhtml-paint/src/lib.rs`.
-
-2. **`margin-right-*` (41 pixel failures; L).** Thirty-five tests float their wrapper. In `margin-right-004.xht`, the adjoining strips appear at the right of the viewport while the reference places them at the left. A zero margin cannot correct the normal-flow width of a wrapper that should be a shrink-to-fit float. In `margin-right-applies-to-015.xht`, the table caption sits in a floated wrapper and the strip pair is displaced in the same direction. Six tests specify RTL direction and use relatively positioned references. In `margin-right-101.xht`, the orange strip overlaps the blue strip, and the reference's horizontal offset is also absent. Start with float placement and sizing for the 35 candidates, then handle RTL overconstraint and relative offsets. Likely files are `crates/lhtml-css/src/properties.rs` and `crates/lhtml-layout/src/{box_tree,flow}.rs`.
-
-3. **`padding-right-*` (41 pixel failures; L).** Thirty-six failing tests use floats. In `padding-right-001.xht` and `padding-right-056.xht`, the blue and orange lines touch as intended for invalid negative padding, but they are at the far right of the viewport. Both use nested left floats, and the reference uses a 5 px block. In `padding-right-applies-to-015.xht`, an un-floated table caption has the intended separation but places the pair at the far right. Float sizing/placement and table/caption intrinsic width have concrete candidates here. Ten failing tests declare a table display type, overlapping the float group. Likely files are `crates/lhtml-css/src/properties.rs` and `crates/lhtml-layout/src/{box_tree,flow}.rs`.
-
-4. **`max-height-*` (29 pixel failures; M for each sampled mechanism).** Twenty failing sources use relative positioning. In `max-height-058.xht`, a red rectangle of the capped height remains above the black rectangle because the second rectangle's relative bottom offset is absent. Seven failing references use top-aligned inline images. In `max-height-003.xht`, both horizontal lines are one pixel high, but their y coordinates differ. The reference uses `vertical-align: top` and inline layout currently baseline-aligns all atomic inlines. In `max-height-separates-margin.html`, a gap divides the expected green square where a child bottom margin meets a capped parent. Relative offsets, vertical alignment of replaced elements, and margin collapse at a height constraint are distinct fixes. Likely files are `crates/lhtml-css/src/properties.rs` and `crates/lhtml-layout/src/{inline,flow}.rs`. Source-pattern counts identify candidates for a rerun, not proven fixes.
-
-5. **`min-height-*`, 29 fail.** In `min-height-003.xht` both images have a 1px line. The block paints at y=48 and the reference PNG at y=60. The reference requests `vertical-align: top`, while `lhtml-layout/src/inline.rs` puts the atomic inline on the baseline. The 003, 091 and 103 cases share that reference (M, vertical alignment in CSS and inline layout). In 058 the actual has a red band above a black band of the requested height. The test uses `position: relative; bottom: 1in` to overlay the black band. Nineteen failing documents in this family use relative positioning, including fifteen that also use absolute positioning (L, `lhtml-css/src/properties.rs`, `lhtml-layout/src/flow.rs` and paint). In `min-height-separates-margin.html` the green rectangle is 109px tall against 100px. The 49px child has a 10px bottom margin under a parent with a 50px minimum. Inspect the final child margin and minimum-height clamp in `flow.rs` (M, one demonstrated case). These sets indicate prerequisites and overlap.
-
-6. **`box-sizing-*`, 8 fail, 19 unsupported.** In `css-ui/box-sizing-001.html` the green square appears below the red square. In 026 the 100px green border box appears immediately below a red square of the same size. Both tests use an absolutely positioned negative-z-index underlay. Out-of-flow positioning and painting order would address this geometry in 001, 003, 005 and 026 (L, CSS, block layout and paint). In `css-sizing/box-sizing-content-box-002.xht` the actual has two short, full-width strips. The reference has narrower, taller blocks. The two pages differ in percentage-minus-length `calc()` dimensions versus fixed 140px × 90px dimensions. Implementing mixed percentage/length computation could align this pair (M, CSS values and layout). Both renders also stack the authored floats. Separately, 007–025 each reference SVG image assets and record `unsupported:image-format`. SVG image decoding and intrinsic dimension/ratio handling would unblock 19 comparisons (L, `lhtml-image`, replaced sizing in `lhtml-layout/src/flow.rs`). Final pass counts require a rerun.
-
-7. **`margin-bottom-*`, 26 fail.** In 007 the actual has black bars at y=48–52 and 149–153, separated by the requested 96px. The reference bars touch at y=48–57 because its second block's relative top offset is ignored. Thirteen failing IDs (007/008, 019/020, 031/032, 043/044, 055/056, 067/068, 113) share this reference-positioning dependency (M, relative offsets in CSS, layout and paint). In 104 the red indicator remains visible under the black border. This test and 103 combine a 50% bottom margin with an absolutely positioned indicator, a negative top margin and a relatively offset reference (L, out-of-flow placement plus margin interaction). In `margin-bottom-applies-to-015.xht` both images have the 50px gap. The actual orange line is only 200px wide and sits 200px below the reference line. The test sets both width and height on a table caption while its reference uses full-width bars. Ten of the eleven failing applies-to cases use CSS table display types. Check their reference geometry and table formatting independently before attributing them to margin calculations (L, `lhtml-css/src/properties.rs`, `lhtml-layout/src/{box_tree,flow}.rs`).
-
-8. **`margin-collapse-*` (8 fail, 17 unsupported).** In `004` the orange and blue bars have the expected order, but both are 20 px higher than in the reference. The reference requests `position:relative; bottom:20px`. Implementing that offset is a candidate fix for this comparison. In `041` a red block and two separated green strips should overlap into one green square. In `104` the red control stays visible where a float should paint green. Float placement, clearance and the float's independent margin formatting context are candidates for `039`, `041` and `104`. Sixteen other rows stop at differing XML/HTML trees and one at an inset border. Likely files and effort are `lhtml-css/src/properties.rs`, `lhtml-layout/src/flow.rs`, `lhtml-paint/src/lib.rs`. M for the relative offset, L for floats and clearance.
-
-9. **`max-width-*` (24 fail).** In `006` and `094` both squares measure 96 px wide. Only the second square moves, from y=164 in the test to y=167 in the shared image reference. The reference requests `vertical-align:top` for inline images. Layout currently puts every item on the baseline, leaving descent below the first image. Twelve failures against `max-width-006-ref.xht` have byte-identical 576-pixel diffs. Top alignment is a candidate fix for all twelve. In `percentage-002`, the absolutely positioned parent with two 120 px insets should have zero used width. The test instead paints a 100×96 red rectangle. Likely files and effort are `lhtml-css/src/properties.rs`, `lhtml-layout/src/inline.rs` (M for inline image alignment), `lhtml-layout/src/flow.rs` (L for absolute positioning).
-
-10. **`min-width-*` (24 fail).** `006` and `094` reach the requested minimum width. Their two-square images show the same 3 px displacement in the second reference square. Twelve failures using the same reference have exactly the same diff PNG as the twelve max-width cases. The inline alignment fix would target 24 observed comparisons across these two families. `percentage-002` paints a 200×96 red rectangle from a 200% minimum instead of resolving against a zero-width absolutely positioned parent. Likely files and effort are `lhtml-css/src/properties.rs`, `lhtml-layout/src/inline.rs` (M, shared fix), `lhtml-layout/src/flow.rs` (L for the percentage case).
-
-The first focused layout candidate is top alignment for inline replaced elements. Two groups of twelve width tests share the same 576-pixel displacement, and both height families contain related image references. These cases give the change a small, identifiable rerun set. T34b met the targets for vertical alignment (64/65), relative positioning (30/30), absolute positioning and stacking (77/81), and floats and clearance (64/66), with one additional minimum-height case passing.

@@ -386,7 +386,7 @@ pass maps the nearest positioned padding box or viewport into the placeholder's 
 width first, lays out an independent formatting context, then solves vertical placement. Both axes
 redistribute auto margins after a min/max clamp. Intrinsic widths omit out-of-flow children. Absolute
 boxes, floats and inline-blocks share the shrink-to-fit calculation. Auto-width outer table wrappers
-also use it while their contents still follow the block fallback.
+also use it, with contributions from the shared column tracks.
 
 Within a stacking context, stable sorting by integer z-index preserves tree order at equal levels.
 Negative contexts paint between the context's decorations and its in-flow descendants. Zero, auto
@@ -400,6 +400,26 @@ does not fit. Lines use the available horizontal interval and advance by their m
 painting follows in-flow block decorations and precedes inline content (Appendix E step 5).
 Floating pages disable fragment reuse because a preceding float can change an unchanged sibling's lines.
 
+## Table grids and painting (T34c)
+
+Table boxes filter inapplicable dimensions and edges after inheritance. A grid stores one track per
+column and row, and one entry per actual cell. It never allocates a rectangular array to fill gaps.
+The fragment allowance covers the track groups and cells before cell layout starts. In the collapsed
+model each side competes with the adjoining side and enclosing track borders. The winning edge straddles
+the grid line. Shared translucent edges can still be overdrawn. Captions and irregular structures use
+the block fallback.
+
+The painter carries the intersection of padding-edge clips in canvas coordinates. Deferred layers
+also retain the clip at their positioning containing block. The display list holds one effective
+rectangular clip at a time and reserves room for its pop. A repeated image reserves its full tile
+count before emitting a layer. The CLI records one decode failure per descriptor.
+
+Sheet image references use shared bindings to the loader's bounded image table. A host policy must
+allow each initiator before a binding can share an earlier reply. In synchronous loads, authorization
+is inside the resolver, so an alias from a different initiator stays unbound. This avoids both an
+extra fetch and use of another sheet's permission. Style attributes and substituted URLs do not
+initiate new requests. The single layer uses the image's natural dimensions.
+
 ## Text
 
 `lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses
@@ -409,7 +429,9 @@ the variation coordinates it is shaped at and the synthesis its drawer applies (
 asked of a face below 600, a 14° oblique for an italic asked of an upright face), so the font table says what layout
 measured; `TextSystem::instance` finds the instance again from a font table entry, and the CLI's rasterizer draws it
 with swash directly (cosmic-text's glyph cache cannot embolden). `FixedTextSystem` makes every glyph a 1em
-square (ascent 0.8em, descent 0.2em, as WPT's Ahem font), so layout tests and reftests do not depend on the machine.
+square with Ahem metrics by default. The CLI's fixed mode also has a generic serif instance with 14/16em
+ascent and 4/16em descent. Both instances share the same glyphs and advances. The named Ahem instance keeps
+0.8em ascent and 0.2em descent.
 The Unicode below layout (UAX #14 line breaks, UAX #9 levels and reordering, UAX #24 script runs, UAX #29 graphemes) is
 there for layout to use; 0.1.0 lays out left to right.
 
@@ -482,7 +504,9 @@ use the CLI's tiny-skia implementation. Drawing the measured tests belongs to `l
 one headless device, drawer and glyph cache serve the run. The engine and CLI keep their normal dependency graphs.
 
 `WptResolver` maps the single HTTP origin onto the corpus through the confined local file provider and decodes
-data URLs locally. It logs requested URLs and outcomes in memory. Dynamic resources, other origins, server headers and missing
+data URLs locally. It logs requested URLs and outcomes in memory. Each file and directory header sidecar
+has a separate 1 KiB bound. Only token-form cache directives and a matching content type with optional
+UTF-8 charset are inert. Dynamic resources, other origins, other server headers and missing
 assets propagate to the test verdict across every reference. A feature the engine never requests leaves no resolver
 observation. XHTML candidates pass through a byte scanner, conservative conversion and element name/depth comparison
 against the HTML DOM. Per-page mode and rejected constructs remain visible in the results.

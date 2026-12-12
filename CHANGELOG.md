@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.2 (2026-12-12)
+
+T34c measured 1,621 passes among 1,753 pinned box-model tests on each of Windows Vulkan and GL.
+The header change released 275 comparisons and raised the pass baseline from 1,174 to 1,301.
+Subsequent changes recovered 320 pixel failures. Both backends retained every earlier pass.
+See [WPT.md](WPT.md) for the measurement conditions and the Ahem assumption counts.
+
+- The offline resolver accepts matching content types and simple cache directives from confined
+  sidecars of at most 1 KiB each. It preserves the loader's byte charges on oversized responses.
+- Layout handles explicit unspanned table grids, collapsed border conflicts, horizontal logical
+  margins, split static inlines, intrinsic widths, clearing breaks and constrained image sizes.
+  Definite heights are clamped before resolving child percentages.
+- CSS expands the supported `font` components, single-layer image backgrounds, string content on
+  static inline pseudo-elements and two-term length/percentage calculations. Painting clips
+  overflowing block content and tiles admitted background images within the display-list budget.
+- The fixed CLI renderer gives generic serif its own line metrics. Named Ahem still uses 1em
+  square metrics. Raster image objects share the image loader and can fall back to their children.
+- No new dependencies, display-list format changes or hello/login fixture changes.
+
 ## 0.5.1 (2026-12-12)
 
 T126 bounds four ways a page can multiply work or storage. No dependencies changed.

@@ -32,8 +32,8 @@ The 0.4.2 feature set includes:
 - CSS: syntax, selectors, the cascade (origins, importance, specificity, inheritance), custom properties and
   `var()`, `@media`, `@import`, the HTML standard's UA style sheet and its presentational hints. Properties: display,
   the box model, borders and their radii, colours, fonts, `text-align`, `white-space`, `visibility`, `opacity`.
-- Layout: normal flow, block and inline formatting contexts, margin collapsing, line breaking, `inline-block`, images'
-  sizes.
+- Layout includes normal flow, margin collapsing, line breaking, image sizing, floats, positioning and
+  explicit table grids. [Layout and text](CONFORMANCE.md#layout-and-text) lists the limits.
 - Paint: a versioned display list in CSS 2.1 Appendix E's painting order, as JSON or a compact binary form; format
   0.1 is frozen (it only grows by appending), with fixtures every later reader must read.
 - Text over cosmic-text 0.19, Xiu's text stack, so natively the engine and Xiu use one set of fonts (Xiu's browser
@@ -42,8 +42,8 @@ The 0.4.2 feature set includes:
   byte budgets, and no network by default.
 - `xiu-html`, a command-line tool that dumps every stage and rasterizes a display list to PNG (a test tool).
 
-Not yet: tables, flex and grid (laid out as blocks), floats, positioning, `overflow`, transforms, bidi reordering,
-`justify`, list markers, forms, SVG, image formats other than PNG, web fonts. There is no script engine, and there will
+Open items include table spans, flex and grid layout, scrolling, transforms, bidi reordering,
+`justify`, list markers, forms, SVG, image decoding beyond PNG and web fonts. There is no script engine, and there will
 not be one ([D13](#plan)).
 
 ## Crates
