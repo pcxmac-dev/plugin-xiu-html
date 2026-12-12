@@ -185,13 +185,21 @@ impl TreeBuilder {
             InColumnGroup => match token {
                 Token::StartTag(tag) if tag.name == "col" => self.insert_void(tag),
                 Token::StartTag(tag) if tag.name == "html" => return self.in_body(Token::StartTag(tag), switch),
-                Token::Characters(text) => {
+                Token::Characters(mut text) => {
+                    if !self.current_is(&["colgroup"]) {
+                        text.retain(|c| {
+                            if !is_space(c) {
+                                self.error("no open column group");
+                                return false;
+                            }
+                            true
+                        });
+                        self.insert_text(&text);
+                        return Step::Done;
+                    }
                     let (space, rest) = split_leading_space(&text);
                     self.insert_text(space);
-                    if !rest.is_empty() && !self.current_is(&["colgroup"]) {
-                        self.error("no open column group");
-                    }
-                    if !rest.is_empty() && self.current_is(&["colgroup"]) {
+                    if !rest.is_empty() {
                         self.open.pop(&self.doc);
                         self.mode = InTable;
                         return Step::Reprocess(Token::Characters(rest.to_owned()));
@@ -297,6 +305,12 @@ impl TreeBuilder {
                             return Step::Reprocess(token);
                         }
                         Token::Comment(_) | Token::Doctype(_) | Token::Eof => return self.in_body(token, switch),
+                        Token::Characters(ref text) => {
+                            for _ in text.chars() {
+                                self.error("unexpected character in table");
+                            }
+                            return self.foster_body(token, switch);
+                        }
                         Token::StartTag(ref tag) if matches!(tag.name.as_str(), "style" | "script") => {
                             return self.in_head(token, switch);
                         }
@@ -335,6 +349,20 @@ impl TreeBuilder {
 mod tests {
     use super::*;
     use url::Url;
+
+    #[test]
+    fn table_fallback_counts_characters_and_colgroup_keeps_embedded_spaces() {
+        let url: Url = "about:blank".parse().unwrap();
+        let result = crate::parse_str(
+            "<!doctype html><table><div>éβ</div></table>",
+            url.clone(),
+            &Default::default(),
+        );
+        assert_eq!(result.errors.len(), 4);
+        let fragment = crate::parse_fragment(QualName::html("colgroup"), "x y\tz", url, &Default::default());
+        assert_eq!(fragment.document.text_content(fragment.root), " \t");
+        assert_eq!(fragment.errors.len(), 3);
+    }
 
     #[test]
     fn table_modes_report_missing_rows_and_unclosed_cell_and_caption_contents() {
