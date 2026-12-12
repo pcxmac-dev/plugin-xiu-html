@@ -225,7 +225,7 @@ impl TreeBuilder {
                 wrappers += 1;
                 bytes += attribute_bytes(&self.doc.element(id).unwrap().attrs);
             }
-            if block_pos >= MAX_TREE_DEPTH || !self.adoption_depth_fits(block, parent, wrappers) {
+            if !self.adoption_depth_fits(block, parent, wrappers) {
                 self.open.remove_at(stack_pos, &self.doc);
                 self.remove_formatting(list_pos);
                 return;

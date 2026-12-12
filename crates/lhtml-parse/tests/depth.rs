@@ -260,6 +260,20 @@ fn option_template_stays_inert_when_copied_at_the_depth_limit() {
     assert!(max_depth_including_templates(&doc) <= MAX_TREE_DEPTH + 1);
 }
 
+#[test]
+fn adoption_reparents_a_high_stack_block_when_the_foster_parent_is_shallow() {
+    let input = format!("<table><b>{}<div></b>", "<span>".repeat(MAX_TREE_DEPTH));
+    let doc = parse_str(&input, "about:blank".parse().unwrap(), &ParseOptions::default()).document;
+    let body = doc.body().unwrap();
+    let block = doc
+        .descendants(body)
+        .find(|&id| doc.is_html_element(id, "div"))
+        .unwrap();
+    assert_eq!(doc.parent(block), Some(body));
+    assert!(doc.is_html_element(doc.first_child(block).unwrap(), "b"));
+    assert!(doc.is_html_element(doc.next_sibling(block).unwrap(), "table"));
+}
+
 fn timed(count: usize) -> Duration {
     let input = "<div>".repeat(count);
     let url = Url::parse("file:///deep.html").unwrap();
