@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/lhtml-conformance",
     "crates/lhtml-dom",
     "crates/lhtml-parse",
     "crates/lhtml-css",

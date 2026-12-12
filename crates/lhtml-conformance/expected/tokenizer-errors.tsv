@@ -1,0 +1,11 @@
+# status	case-id
+pass	local/tokenizer/local.test#1@Data
+pass	local/tokenizer/local.test#2@RAWTEXT
+pass	local/tokenizer/local.test#2@RCDATA
+pass	local/tokenizer/local.test#2@Script-data
+pass	local/tokenizer/local.test#3@Data
+fail	local/tokenizer/local.test#4@Data
+fail	local/tokenizer/local.test#4@RCDATA
+fail	local/tokenizer/local.test#5@PLAINTEXT
+pass	local/tokenizer/local.test#6@CDATA-section
+pass	local/tokenizer/local.test#7@Script-data

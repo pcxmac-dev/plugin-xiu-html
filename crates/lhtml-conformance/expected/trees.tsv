@@ -1,0 +1,11 @@
+# status	case-id
+pass	local/tree-construction/original.dat#1
+fail	local/tree-construction/original.dat#10
+pass	local/tree-construction/original.dat#2
+pass	local/tree-construction/original.dat#3
+skip	local/tree-construction/original.dat#4
+fail	local/tree-construction/original.dat#5
+fail	local/tree-construction/original.dat#6
+fail	local/tree-construction/original.dat#7
+fail	local/tree-construction/original.dat#8
+pass	local/tree-construction/original.dat#9

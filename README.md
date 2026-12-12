@@ -25,7 +25,8 @@ In, for 0.3.0 ([T32](#plan): "document + base URL + viewport + resource resolver
   for a later `<meta>`) is complete; the tokenizer and tree builder handle well-formed pages, documents and fragments
   (including table and template modes and form context in fragments), enforce depth limits (`MAX_TREE_DEPTH`) with an
   indexed open-element stack and configurable arena node and text budgets (`TreeLimits`), and provide checked
-  round-trip HTML export (`CheckedHtml`); full tree construction is completed against html5lib-tests next.
+  round-trip HTML export (`CheckedHtml`). The [parser conformance report](CONFORMANCE.md) records measured coverage,
+  the corpus used and the remaining tree-construction and tokenizer gaps.
 - CSS: syntax, selectors, the cascade (origins, importance, specificity, inheritance), custom properties and
   `var()`, `@media`, `@import`, the HTML standard's UA style sheet and its presentational hints. Properties: display,
   the box model, borders and their radii, colours, fonts, `text-align`, `white-space`, `visibility`, `opacity`.
@@ -49,6 +50,7 @@ not be one ([D13](#plan)).
 | --- | --- |
 | `lhtml-dom` | The document tree: nodes, elements and attributes, the quirks mode, the html5lib-tests dump. |
 | `lhtml-parse` | Bytes to a document: encoding sniffing, the tokenizer, tree construction, the quirks mode from the DOCTYPE. |
+| `lhtml-conformance` | Offline tree, token and parse-error comparisons against original fixtures and a supplied html5lib-tests checkout. |
 | `lhtml-css` | CSS syntax, selectors, values, the property registry, style sheets, media queries, the UA sheet, presentational hints, the cascade. |
 | `lhtml-text` | The text interface: fonts, matching, shaping, metrics, glyph images, line breaks, bidi; over cosmic-text, and a fixed-metrics system for tests. |
 | `lhtml-image` | Image formats sniffed, natural sizes read from headers, PNG decoded. |

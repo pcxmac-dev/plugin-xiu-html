@@ -1,0 +1,117 @@
+#data
+<!doctype html><article title="local" id="pin">north
+wind</article>
+#errors
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <article>
+|       id="pin"
+|       title="local"
+|       "north
+wind"
+
+#data
+<tr><td>tile</td></tr>
+#errors
+#document-fragment
+table
+#document
+| <tbody>
+|   <tr>
+|     <td>
+|       "tile"
+
+#data
+<noscript><q>visible</q></noscript>
+#errors
+#document-fragment
+div
+#script-off
+#document
+| <noscript>
+|   <q>
+|     "visible"
+
+#data
+<noscript><q>visible</q></noscript>
+#errors
+#document-fragment
+div
+#script-on
+#document
+| <noscript>
+|   "<q>visible</q>"
+
+#data
+<b>sun<i>set</b>glow</i>
+#errors
+misnested formatting end tag
+#document-fragment
+div
+#document
+| <b>
+|   "sun"
+|   <i>
+|     "set"
+| <i>
+|   "glow"
+
+#data
+<table>rim<tr><td>hub</td></tr></table>
+#errors
+non-space text in a table
+#document-fragment
+div
+#document
+| "rim"
+| <table>
+|   <tbody>
+|     <tr>
+|       <td>
+|         "hub"
+
+#data
+<use xlink:href="#beacon"/>
+#errors
+#document-fragment
+svg svg
+#document
+| <svg use>
+|   xlink href="#beacon"
+
+#data
+<!doctype html><template><tr><td>seat</td></tr></template>
+#errors
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <tr>
+|           <td>
+|             "seat"
+|   <body>
+
+#data
+<!doctype html><main>open
+#errors
+unclosed main at end of input
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <main>
+|       "open"
+
+#data
+&ContourIntegral;
+#errors
+#document-fragment
+math mtext
+#document
+| "∮"

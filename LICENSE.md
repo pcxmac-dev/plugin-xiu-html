@@ -2,8 +2,8 @@
 
 ## This repository's code
 
-This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the eleven `lhtml-*`
-crates (their Rust and their tests), the CLI's and the display list's test fixtures, the manifests, the CI workflow
+This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the twelve `lhtml-*`
+crates (their Rust and their tests), their original test fixtures, the manifests, the CI workflow
 and the documents. The full text is in [LICENSE](LICENSE). You may use, copy, modify and distribute it for any purpose,
 with or without a fee, and nothing is asked of you in return: no notice to keep, no credit to give, no conditions. It
 comes with no warranty. The only exceptions are the WHATWG portions named in the next section.
@@ -14,6 +14,10 @@ Contributions from outside are accepted only under 0BSD terms that keep that fre
 under 0BSD, so it can go on with the code whatever licence a later version takes.
 
 ## Third-party parts in this repository
+
+| Conformance test data | Licence | Where used |
+| --- | --- | --- |
+| html5lib-tests | MIT | Optional external input supplied through `LHTML_HTML5LIB_TESTS`. No upstream cases are distributed in this revision. |
 
 **Text copied from the WHATWG HTML Standard** (https://html.spec.whatwg.org/), in three files, each of which says so in
 a comment at its top:
@@ -63,7 +67,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 Because they hold these portions, `lhtml-css` and `lhtml-parse` declare `0BSD AND BSD-3-Clause` in their manifests (as
 encoding_rs, below, does for the Encoding Standard's data), so a tool that reads `cargo metadata` finds the notice's
-duty; the other nine crates declare `0BSD`.
+duty; the other ten crates declare `0BSD`.
 
 **Written by us from the standards, no text copied.** The rest of the parser, the CSS engine, the encoding sniffing and
 the image sniffing implement the WHATWG HTML, Encoding and MIME Sniffing Standards and the W3C's CSS specifications in
@@ -73,13 +77,15 @@ among them), the parse errors' names, the image formats' signature bytes (`crate
 Color 4's named colours and their values (`crates/lhtml-css/src/values.rs`). We treat these as facts of the standards,
 not copied text; should any of the WHATWG ones be held otherwise, the notice above covers them too.
 
-**Test data: none from elsewhere.** No html5lib-tests (MIT) or web-platform-tests (BSD-3-Clause) file is in this
-repository. The tests write their own cases, some in html5lib-tests' tree-dump format; `FixedTextSystem` draws the em
-boxes WPT's Ahem font draws, with no font file of Ahem's included. The fixtures (`crates/lhtml-cli/fixtures/`,
-`crates/lhtml-display-list/fixtures/`) are ours. When the WPT inventory and html5lib-tests arrive (O14·T34, T32), they
-are fetched outside the repository or, if any file is ever vendored, listed here with its notice.
+**Test data.** The tree-construction and tokenizer cases in `crates/lhtml-conformance/fixtures/` were written for
+this repository and are 0BSD. Their expected results measure those original cases. The CLI and display-list fixtures
+are also ours. No web-platform-tests (BSD-3-Clause) files are included. `FixedTextSystem` draws the em boxes used by
+WPT's Ahem font without distributing the font. The offline WPT inventory belongs to O14·T34.
 
 ## Dependencies (compiled in)
+
+The T115 conformance binary uses the workspace's existing serde and serde_json under their MIT option
+(MIT OR Apache-2.0). The lockfile adds only the unpublished 0BSD workspace crate.
 
 The 0.2.0 lock contains 127 packages, including the eleven workspace crates. The new Unix file opener uses
 rustix 1.1.6 for descriptor-relative opens. Cargo also locks linux-raw-sys 0.12.1, errno 0.3.15,

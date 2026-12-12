@@ -414,6 +414,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lhtml-conformance"
+version = "0.3.1"
+dependencies = [
+ "lhtml-dom",
+ "lhtml-parse",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lhtml-css"
 version = "0.3.1"
 dependencies = [

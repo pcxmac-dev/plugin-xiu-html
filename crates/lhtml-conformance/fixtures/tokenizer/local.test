@@ -1,0 +1,49 @@
+{
+  "tests": [
+    {
+      "description": "Document tokens keep the doctype identifiers and the first value of each attribute",
+      "input": "<!doctype Stage SYSTEM 'set'><!--cue--><P y=2 x=1 X=3>go</p><br/>",
+      "output": [["DOCTYPE", "stage", null, "set", true], ["Comment", "cue"], ["StartTag", "p", {"x":"1", "y":"2"}], ["Character", "go"], ["EndTag", "p"], ["StartTag", "br", {}, true]],
+      "errors": [{"code":"duplicate-attribute","line":1,"col":52}]
+    },
+    {
+      "description": "Only the matching end tag exits each text state",
+      "initialStates": ["RCDATA state", "RAWTEXT state", "Script data state"],
+      "lastStartTag": "pane",
+      "input": "left</other>|</PaNeL></PANE><br/>",
+      "output": [["Character", "left</other>|</PaNeL>"], ["EndTag", "pane"], ["StartTag", "br", {}, true]]
+    },
+    {
+      "description": "Double-escaped snowman and carriage return are decoded before preprocessing",
+      "doubleEscaped": true,
+      "input": "sled\\u2603\\u000d\\u000a&copy;",
+      "output": [["Character", "sled\\u2603\\u000a\\u00a9"]]
+    },
+    {
+      "description": "A two-code-point named reference in prose",
+      "initialStates": ["Data state", "RCDATA state"],
+      "input": "balance &NotEqualTilde; zero",
+      "output": [["Character", "balance \u2242\u0338 zero"]]
+    },
+    {
+      "description": "A null within plain text emits a replacement and an error",
+      "initialStates": ["PLAINTEXT state"],
+      "input": "first\u0000second",
+      "output": [["Character", "first\ufffdsecond"]],
+      "errors": [{"code":"unexpected-null-character","line":1,"col":6}]
+    },
+    {
+      "description": "Start inside CDATA, then return to data at the delimiter",
+      "initialStates": ["CDATA section state"],
+      "input": "left&copy;]]>right",
+      "output": [["Character", "left&copy;right"]]
+    },
+    {
+      "description": "A closing tag inside a double-escaped script is text",
+      "initialStates": ["Script data state"],
+      "lastStartTag": "script",
+      "input": "<!--<script></script>--></script>",
+      "output": [["Character", "<!--<script></script>-->"], ["EndTag", "script"]]
+    }
+  ]
+}
