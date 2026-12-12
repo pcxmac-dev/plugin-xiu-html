@@ -926,49 +926,40 @@ fn parse_box_sizing(input: &mut ValueParser<'_>) -> Option<BoxSizing> {
 
 fn parse_font_family(input: &mut ValueParser<'_>) -> Option<Vec<FontFamily>> {
     let mut families = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let finish = |words: &mut Vec<String>, families: &mut Vec<FontFamily>| {
-        if words.is_empty() {
-            return false;
-        }
-        let name = words.join(" ");
-        words.clear();
-        let generic = match name.to_ascii_lowercase().as_str() {
-            "serif" => Some(GenericFamily::Serif),
-            "sans-serif" => Some(GenericFamily::SansSerif),
-            "monospace" => Some(GenericFamily::Monospace),
-            "cursive" => Some(GenericFamily::Cursive),
-            "fantasy" => Some(GenericFamily::Fantasy),
-            "system-ui" => Some(GenericFamily::SystemUi),
-            _ => None,
-        };
-        families.push(match generic {
-            Some(g) => FontFamily::Generic(g),
-            None => FontFamily::Named(name),
-        });
-        true
-    };
-    while let Some(token) = input.next_token() {
-        match token {
-            Token::String(name) if words.is_empty() => {
-                families.push(FontFamily::Named(name.clone()));
-                // a quoted name stands alone before the next comma
-                match input.next_token() {
-                    None | Some(Token::Comma) => {}
-                    Some(_) => return None,
+    loop {
+        families.push(match input.next_token()? {
+            Token::String(name) => FontFamily::Named(name.clone()),
+            Token::Ident(first) => match first.to_ascii_lowercase().as_str() {
+                "serif" => FontFamily::Generic(GenericFamily::Serif),
+                "sans-serif" => FontFamily::Generic(GenericFamily::SansSerif),
+                "monospace" => FontFamily::Generic(GenericFamily::Monospace),
+                "cursive" => FontFamily::Generic(GenericFamily::Cursive),
+                "fantasy" => FontFamily::Generic(GenericFamily::Fantasy),
+                "system-ui" => FontFamily::Generic(GenericFamily::SystemUi),
+                _ => {
+                    let mut name = first.clone();
+                    while let Some(word) = input.attempt(|p| match p.next_token()? {
+                        Token::Ident(word) => Some(word),
+                        _ => None,
+                    }) {
+                        name.push(' ');
+                        name.push_str(word);
+                    }
+                    if CssWideKeyword::from_ident(&name).is_some() || name.eq_ignore_ascii_case("default") {
+                        return None;
+                    }
+                    FontFamily::Named(name)
                 }
-            }
-            Token::Ident(word) => words.push(word.clone()),
-            Token::Comma => {
-                if !finish(&mut words, &mut families) {
-                    return None;
-                }
-            }
+            },
             _ => return None,
+        });
+        if input.is_exhausted() {
+            return Some(families);
+        }
+        if !matches!(input.next_token(), Some(Token::Comma)) {
+            return None;
         }
     }
-    finish(&mut words, &mut families);
-    (!families.is_empty()).then_some(families)
 }
 
 fn parse_font_size(input: &mut ValueParser<'_>) -> Option<FontSize> {
@@ -1193,6 +1184,7 @@ fn parse_opacity(input: &mut ValueParser<'_>) -> Option<f32> {
 /// The shorthands the engine knows, each expanding to its longhands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShorthandId {
+    Font,
     Margin,
     Padding,
     BorderWidth,
@@ -1211,6 +1203,7 @@ use LonghandId as L;
 
 impl ShorthandId {
     pub const ALL: &'static [ShorthandId] = &[
+        ShorthandId::Font,
         ShorthandId::Margin,
         ShorthandId::Padding,
         ShorthandId::BorderWidth,
@@ -1227,6 +1220,7 @@ impl ShorthandId {
 
     pub fn name(self) -> &'static str {
         match self {
+            ShorthandId::Font => "font",
             ShorthandId::Margin => "margin",
             ShorthandId::Padding => "padding",
             ShorthandId::BorderWidth => "border-width",
@@ -1252,6 +1246,15 @@ impl ShorthandId {
     /// The longhands the shorthand sets (all of them, even those it leaves at initial).
     pub fn longhands(self) -> &'static [LonghandId] {
         match self {
+            ShorthandId::Font => &[
+                L::FontStyle,
+                L::FontWeight,
+                L::FontSize,
+                L::LineHeight,
+                L::FontFamily,
+                L::FontOpticalSizing,
+                L::FontVariationSettings,
+            ],
             ShorthandId::Margin => &[L::MarginTop, L::MarginRight, L::MarginBottom, L::MarginLeft],
             ShorthandId::Padding => &[L::PaddingTop, L::PaddingRight, L::PaddingBottom, L::PaddingLeft],
             ShorthandId::BorderWidth => &[
@@ -1303,6 +1306,7 @@ impl ShorthandId {
     fn parse(self, input: &mut ValueParser<'_>) -> Option<Vec<PropertyDeclaration>> {
         use PropertyDeclaration as D;
         match self {
+            ShorthandId::Font => parse_font(input),
             ShorthandId::Margin => four(
                 input,
                 parse_length_percentage_or_auto,
@@ -1408,6 +1412,52 @@ impl ShorthandId {
             }
         }
     }
+}
+
+/// CSS Fonts 4 §2.7, for the registered longhands. An omitted component resets
+/// its longhand. Optical sizing and variation settings are always reset.
+fn parse_font(input: &mut ValueParser<'_>) -> Option<Vec<PropertyDeclaration>> {
+    use PropertyDeclaration as D;
+    let (mut style, mut weight) = (None, None);
+    // "normal" can fill any unused style, weight, variant or width slot.
+    // Leave it unassigned so an explicit component can follow in any order.
+    for _ in 0..4 {
+        if input.keyword("normal") {
+            continue;
+        }
+        if style.is_none()
+            && let Some(value) = input.attempt(parse_font_style)
+        {
+            style = Some(value);
+            continue;
+        }
+        if weight.is_none()
+            && let Some(value) = input.attempt(parse_font_weight)
+        {
+            weight = Some(value);
+            continue;
+        }
+        break;
+    }
+    let size = parse_font_size(input)?;
+    let line_height = if input
+        .attempt(|p| matches!(p.next_token()?, Token::Delim('/')).then_some(()))
+        .is_some()
+    {
+        parse_line_height(input)?
+    } else {
+        LineHeight::Normal
+    };
+    let families = parse_font_family(input)?;
+    Some(vec![
+        D::FontStyle(style.unwrap_or(FontStyle::Normal)),
+        D::FontWeight(weight.unwrap_or(FontWeight::Absolute(400))),
+        D::FontSize(size),
+        D::LineHeight(line_height),
+        D::FontFamily(families),
+        D::CssWide(L::FontOpticalSizing, CssWideKeyword::Initial),
+        D::CssWide(L::FontVariationSettings, CssWideKeyword::Initial),
+    ])
 }
 
 /// 1 to 4 values in CSS's top, right, bottom, left pattern.
@@ -1574,7 +1624,8 @@ pub fn parse_declaration(
             id.parse_specified(&mut input).map(|d| vec![d])
         }
         (None, Some(s)) => {
-            input.unitless_lengths = quirks_mode == QuirksMode::Quirks && s != ShorthandId::BorderRadius;
+            input.unitless_lengths =
+                quirks_mode == QuirksMode::Quirks && !matches!(s, ShorthandId::BorderRadius | ShorthandId::Font);
             s.parse(&mut input)
         }
         (None, None) => None,
@@ -2019,6 +2070,61 @@ mod tests {
                 FontFamily::Generic(GenericFamily::SansSerif),
             ]
         );
+    }
+
+    #[test]
+    fn font_shorthand_expands_before_computation_and_resets_omissions() {
+        let paragraph = compute(&parse("font", "1em/1.25 serif").unwrap());
+        assert_eq!(paragraph.line_height, ComputedLineHeight::Number(1.25));
+        assert_eq!(paragraph.font_size, 16.0);
+
+        let mut declarations = parse("font", "normal 600 italic 20px / 1 'Ahem', sans-serif").unwrap();
+        let style = compute(&declarations);
+        assert_eq!(style.font_style, FontStyle::Italic);
+        assert_eq!(style.font_weight, 600);
+        assert_eq!(style.font_size, 20.0);
+        assert_eq!(style.line_height, ComputedLineHeight::Number(1.0));
+        assert_eq!(
+            style.font_family,
+            vec![
+                FontFamily::Named("Ahem".into()),
+                FontFamily::Generic(GenericFamily::SansSerif)
+            ]
+        );
+        declarations.extend(parse("font-optical-sizing", "none").unwrap());
+        declarations.extend(parse("font-variation-settings", "'wdth' 120").unwrap());
+        declarations.extend(parse("font", "medium serif").unwrap());
+        let mut initial = ComputedValues::initial();
+        initial.finish();
+        assert_eq!(compute(&declarations), initial);
+
+        let inherit = parse("font", "inherit").unwrap();
+        assert_eq!(inherit.len(), 7);
+        for d in parse("font", "20px/1em Ahem").unwrap() {
+            assert!(inherit.contains(&PropertyDeclaration::CssWide(d.id().unwrap(), CssWideKeyword::Inherit)));
+        }
+    }
+
+    #[test]
+    fn font_shorthand_rejects_incomplete_or_invalid_components() {
+        for css in [
+            "italic oblique 1em serif",
+            "bold 700 12px serif",
+            "normal normal normal normal normal 12px serif",
+            "20px",
+            "bold serif",
+            "20px/ Ahem",
+            "20px/-1 Ahem",
+            "20px/1",
+            "20px/1 Ahem,",
+            "20px 'Ahem',",
+            "20px 'Ahem' serif",
+            "20px inherit",
+            "20px serif, unset",
+        ] {
+            assert_eq!(parse("font", css), Err(DeclarationError::InvalidValue), "{css}");
+        }
+        assert!(parse_declaration("font", &parse_component_values("20 serif"), QuirksMode::Quirks).is_err());
     }
 
     #[test]

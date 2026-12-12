@@ -13,6 +13,7 @@
 //!   resolved), text runs (split by font, with the list's font table), images (the image
 //!   table), and the canvas background.
 //! - `visibility: hidden`: an element's own backgrounds, borders and text are not drawn.
+//! - Rectangular overflow clips at the padding edges of block containers.
 //! - Keeping within the display list's limits, so that every list it makes validates: text
 //!   runs split at `MAX_RUN_GLYPHS`; past `MAX_LAYERS` open layers a group is composited
 //!   opaque; past `MAX_ITEMS` items, `MAX_GLYPHS` glyphs, `MAX_FONTS` fonts or `MAX_IMAGES`
@@ -26,7 +27,7 @@
 //! - Fetch or decode: images are named by URL in the image table; whoever draws gets
 //!   their pixels.
 //!
-//! Not yet: clipping, transforms and `opacity` on ordinary inline boxes
+//! Not yet: rounded clips, scrolling, transforms and `opacity` on ordinary inline boxes
 //! (their content is not grouped yet).
 
 #![forbid(unsafe_code)]
@@ -35,7 +36,9 @@ use std::collections::HashMap;
 
 pub use lhtml_display_list as display_list;
 
-use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Float, Position, Visibility};
+use lhtml_css::properties::{
+    BorderStyle as CssBorderStyle, ComputedCornerRadius, Display, Float, Overflow, Position, Visibility,
+};
 use lhtml_css::{ComputedValues, Rgba};
 use lhtml_display_list::{
     BorderStyle, Color, DisplayItem, DisplayList, Fingerprint, FontDescriptor, FontIndex, FontSource, FontStyle,
@@ -43,7 +46,7 @@ use lhtml_display_list::{
     MAX_LAYERS, MAX_RUN_GLYPHS, Point, Radii, Rect, Sides, Size, TextRun,
 };
 use lhtml_dom::NodeId;
-use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, TextFragment};
+use lhtml_layout::{BoxFragment, Fragment, FragmentKind, FragmentTree, Rect as LayoutRect, TextFragment};
 use lhtml_text::{FaceSource, FontId, TextSystem};
 
 /// Paints a laid-out document. `text` is the text system layout shaped with: the font
@@ -96,14 +99,15 @@ pub fn paint_with_overlay(
         list,
         fonts: HashMap::new(),
         canvas_node: tree.canvas_background_node,
+        clip: None,
         open: 0,
         layers: 0,
         glyphs: 0,
         limits: Vec::new(),
     };
-    painter.group(root, 0.0, 0.0);
+    painter.group(root, Space::default(), true);
     if let Some(popup) = overlay {
-        painter.group(popup, 0., 0.);
+        painter.group(popup, Space::default(), false);
     }
     (painter.list, painter.limits)
 }
@@ -197,22 +201,78 @@ fn paints_in_flow(b: &BoxFragment) -> bool {
     !deferred(b) && b.style.float == Float::None
 }
 
+/// The local origin and effective padding-edge clip in canvas coordinates.
+/// CSS 2.2 §11.1.1 excludes clips between an absolutely positioned box and
+/// its containing block. Remember that block's clip across static ancestors.
+#[derive(Clone, Copy, Default)]
+struct Space {
+    x: f32,
+    y: f32,
+    clip: Option<LayoutRect>,
+    absolute: Option<LayoutRect>,
+}
+
+impl Space {
+    fn offset(self, r: LayoutRect) -> Self {
+        Self {
+            x: self.x + r.x,
+            y: self.y + r.y,
+            ..self
+        }
+    }
+
+    fn inside(self, b: &BoxFragment) -> Self {
+        let mut next = self.offset(b.content);
+        if matches!(b.kind, FragmentKind::Block | FragmentKind::InlineBlock)
+            && b.style.overflow != Overflow::Visible
+            && !(matches!(b.style.display, Display::Table | Display::InlineTable)
+                && matches!(b.style.overflow, Overflow::Auto | Overflow::Scroll))
+        {
+            let area = b.padding_box().translate(self.x, self.y);
+            next.clip = Some(if let Some(outer) = self.clip {
+                let x = area.x.max(outer.x);
+                let y = area.y.max(outer.y);
+                LayoutRect::new(
+                    x,
+                    y,
+                    (area.right().min(outer.right()) - x).max(0.0),
+                    (area.bottom().min(outer.bottom()) - y).max(0.0),
+                )
+            } else {
+                area
+            });
+        }
+        if positioned(b) {
+            next.absolute = next.clip;
+        }
+        next
+    }
+}
+
 /// CSS 2.2 Appendix E, steps 3, 8 and 9. Walk lines as well as blocks to keep tree
 /// order across their boundaries. A positioned box with auto z-index and an
 /// atomic inline both leave their positioned descendants in this context.
 /// A true stacking context collects its own descendants when it paints.
-fn collect_layers<'a>(children: &'a [Fragment], ox: f32, oy: f32, layers: &mut Vec<(&'a BoxFragment, f32, f32)>) {
+fn collect_layers<'a>(children: &'a [Fragment], space: Space, layers: &mut Vec<(&'a BoxFragment, Space)>) {
     for child in children {
         match child {
             Fragment::Box(b) => {
+                let space = match b.style.position {
+                    Position::Absolute => Space {
+                        clip: space.absolute,
+                        ..space
+                    },
+                    Position::Fixed => Space { clip: None, ..space },
+                    _ => space,
+                };
                 if deferred(b) {
-                    layers.push((b, ox, oy));
+                    layers.push((b, space));
                 }
                 if !makes_stacking_context(b) {
-                    collect_layers(&b.children, ox + b.content.x, oy + b.content.y, layers);
+                    collect_layers(&b.children, space.inside(b), layers);
                 }
             }
-            Fragment::Line(line) => collect_layers(&line.children, ox + line.rect.x, oy + line.rect.y, layers),
+            Fragment::Line(line) => collect_layers(&line.children, space.offset(line.rect), layers),
             Fragment::Text(_) => {}
         }
     }
@@ -223,6 +283,8 @@ struct Painter<'a> {
     list: DisplayList,
     fonts: HashMap<FontId, Option<FontIndex>>,
     canvas_node: Option<NodeId>,
+    /// At most one rectangular clip is open, even for deeply nested scrollers.
+    clip: Option<LayoutRect>,
     /// Pushes waiting for their pops: room is kept for them.
     open: usize,
     /// Groups open with an opacity below 1.
@@ -239,20 +301,40 @@ impl Painter<'_> {
         }
     }
 
-    /// Adds an item when the list has room for it and for the pops still to come.
-    fn add(&mut self, item: DisplayItem) -> bool {
-        if self.list.items.len() + self.open + 1 > MAX_ITEMS {
+    fn close_clip(&mut self) {
+        if self.clip.take().is_some() {
+            self.open -= 1;
+            self.list.push(DisplayItem::PopClip);
+        }
+    }
+
+    /// Share a clip across consecutive draws. Reserve both its push and pop
+    /// before drawing the first item, including room for all enclosing pops.
+    fn add(&mut self, clip: Option<LayoutRect>, item: DisplayItem) {
+        if self.clip != clip {
+            self.close_clip();
+        }
+        let push = self.clip != clip;
+        if self.list.items.len() + self.open + 1 + 2 * usize::from(push) > MAX_ITEMS {
             self.reached(LimitReached::Items);
-            return false;
+            return;
+        }
+        if push && let Some(area) = clip {
+            self.list.push(DisplayItem::PushClip {
+                rect: rect(area),
+                radii: None,
+            });
+            self.clip = clip;
+            self.open += 1;
         }
         self.list.push(item);
-        true
     }
 
     /// A stacking context, composited as one group with its opacity (opaque past
     /// `MAX_LAYERS` open layers).
-    fn group(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
-        // the push and its pop, and room for one item between them
+    fn group(&mut self, b: &BoxFragment, space: Space, root: bool) {
+        self.close_clip();
+        // Reserve the push and its pop.
         if self.list.items.len() + self.open + 2 > MAX_ITEMS {
             self.reached(LimitReached::Items);
             return;
@@ -271,53 +353,55 @@ impl Painter<'_> {
         self.open += 1;
         self.layers += usize::from(counted);
         let mut layers = Vec::new();
-        collect_layers(&b.children, ox + b.content.x, oy + b.content.y, &mut layers);
+        // The root's overflow applies to the viewport, not its own padding box.
+        let inside = if root { space.offset(b.content) } else { space.inside(b) };
+        collect_layers(&b.children, inside, &mut layers);
         // Stable sort preserves tree order within each level, including auto
         // and explicit zero. Negative contexts go above this box's background
         // and below all in-flow descendants.
-        layers.sort_by_key(|(inner, _, _)| stacking_level(inner));
-        let split = layers.partition_point(|(inner, _, _)| stacking_level(inner) < 0);
-        self.decorations(b, ox, oy);
-        for &(inner, x, y) in &layers[..split] {
-            self.group(inner, x, y);
+        layers.sort_by_key(|(inner, _)| stacking_level(inner));
+        let split = layers.partition_point(|(inner, _)| stacking_level(inner) < 0);
+        self.decorations(b, space);
+        for &(inner, origin) in &layers[..split] {
+            self.group(inner, origin, false);
         }
-        self.contents(b, ox, oy);
-        for &(inner, x, y) in &layers[split..] {
+        self.contents(b, inside);
+        for &(inner, origin) in &layers[split..] {
             if makes_stacking_context(inner) {
-                self.group(inner, x, y);
+                self.group(inner, origin, false);
             } else {
-                self.whole(inner, x, y);
+                self.whole(inner, origin);
             }
         }
+        self.close_clip();
         self.layers -= usize::from(counted);
         self.open -= 1;
         self.list.push(DisplayItem::PopStackingContext);
     }
 
     /// A box and its in-flow contents. The enclosing group handles deferred descendants.
-    fn whole(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
-        self.decorations(b, ox, oy);
-        self.contents(b, ox, oy);
+    fn whole(&mut self, b: &BoxFragment, space: Space) {
+        self.decorations(b, space);
+        self.contents(b, space.inside(b));
     }
 
-    fn contents(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
-        let (cx, cy) = (ox + b.content.x, oy + b.content.y);
+    fn contents(&mut self, b: &BoxFragment, inside: Space) {
         if b.kind != FragmentKind::Inline {
-            self.block_decorations(&b.children, cx, cy);
+            self.block_decorations(&b.children, inside);
         }
-        self.floats(&b.children, cx, cy);
+        self.floats(&b.children, inside);
         if b.kind == FragmentKind::Inline {
-            self.line_contents(&b.children, cx, cy);
+            self.line_contents(&b.children, inside);
             return;
         }
         if b.kind == FragmentKind::Replaced {
-            self.replaced(b, ox, oy);
+            self.replaced(b, inside);
         }
-        self.inline_content(&b.children, cx, cy);
+        self.inline_content(&b.children, inside);
     }
 
     /// Step 4: in-flow block-level descendants' backgrounds and borders, in tree order.
-    fn block_decorations(&mut self, children: &[Fragment], ox: f32, oy: f32) {
+    fn block_decorations(&mut self, children: &[Fragment], space: Space) {
         for child in children {
             let Fragment::Box(b) = child else {
                 continue;
@@ -325,76 +409,80 @@ impl Painter<'_> {
             if !paints_in_flow(b) {
                 continue;
             }
-            self.decorations(b, ox, oy);
-            self.block_decorations(&b.children, ox + b.content.x, oy + b.content.y);
+            self.decorations(b, space);
+            self.block_decorations(&b.children, space.inside(b));
         }
     }
 
     /// CSS 2.2 Appendix E, step 5. Follow in-flow blocks to find non-positioned
     /// floats in tree order. Each float and atomic inline paints its own floats.
     /// Its positioned descendants are still handled by the enclosing context.
-    fn floats(&mut self, children: &[Fragment], ox: f32, oy: f32) {
+    fn floats(&mut self, children: &[Fragment], space: Space) {
         for child in children {
             match child {
                 Fragment::Box(b) if !deferred(b) => {
                     if b.style.float != Float::None {
-                        self.whole(b, ox, oy);
+                        self.whole(b, space);
                     } else if b.kind != FragmentKind::InlineBlock {
-                        self.floats(&b.children, ox + b.content.x, oy + b.content.y);
+                        self.floats(&b.children, space.inside(b));
                     }
                 }
-                Fragment::Line(line) => self.floats(&line.children, ox + line.rect.x, oy + line.rect.y),
+                Fragment::Line(line) => self.floats(&line.children, space.offset(line.rect)),
                 _ => {}
             }
         }
     }
 
     /// Step 7: block-level replaced content and every line's content, in tree order.
-    fn inline_content(&mut self, children: &[Fragment], ox: f32, oy: f32) {
+    fn inline_content(&mut self, children: &[Fragment], space: Space) {
         for child in children {
             match child {
                 Fragment::Box(b) => {
                     if !paints_in_flow(b) {
                         continue;
                     }
+                    let inside = space.inside(b);
                     if b.kind == FragmentKind::Replaced {
-                        self.replaced(b, ox, oy);
+                        self.replaced(b, inside);
                     }
-                    self.inline_content(&b.children, ox + b.content.x, oy + b.content.y);
+                    self.inline_content(&b.children, inside);
                 }
-                Fragment::Line(line) => self.line_contents(&line.children, ox + line.rect.x, oy + line.rect.y),
-                Fragment::Text(t) => self.text_fragment(t, ox, oy),
+                Fragment::Line(line) => self.line_contents(&line.children, space.offset(line.rect)),
+                Fragment::Text(t) => self.text_fragment(t, space),
             }
         }
     }
 
-    fn line_contents(&mut self, children: &[Fragment], lx: f32, ly: f32) {
+    fn line_contents(&mut self, children: &[Fragment], space: Space) {
         for child in children {
             match child {
-                Fragment::Box(b) if paints_in_flow(b) => self.whole(b, lx, ly),
-                Fragment::Text(t) => self.text_fragment(t, lx, ly),
+                Fragment::Box(b) if paints_in_flow(b) => self.whole(b, space),
+                Fragment::Text(t) => self.text_fragment(t, space),
                 _ => {}
             }
         }
     }
 
     /// A box's background and border.
-    fn decorations(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
+    fn decorations(&mut self, b: &BoxFragment, space: Space) {
         let style = &b.style;
         if style.visibility != Visibility::Visible {
             return;
         }
-        let border_box = rect(b.border_box().translate(ox, oy));
+        let border_box = rect(b.border_box().translate(space.x, space.y));
         let radii = radii(style, &border_box);
         let background = style.resolve_color(style.background_color);
         // the element whose background became the canvas's does not draw it again
         let is_canvas = b.node.is_some() && b.node == self.canvas_node;
         if background.a > 0 && !is_canvas && b.kind != FragmentKind::AnonymousBlock {
-            self.add(DisplayItem::Rect {
-                rect: border_box,
-                color: color(background),
-                radii,
-            });
+            self.add(
+                space.clip,
+                DisplayItem::Rect {
+                    rect: border_box,
+                    color: color(background),
+                    radii,
+                },
+            );
         }
         let widths = Sides {
             top: px(b.border.top).max(0.0),
@@ -403,27 +491,30 @@ impl Painter<'_> {
             left: px(b.border.left).max(0.0),
         };
         if widths.to_array().iter().any(|w| *w > 0.0) {
-            self.add(DisplayItem::Border {
-                rect: border_box,
-                widths,
-                styles: Sides {
-                    top: border_style(style.border_top_style),
-                    right: border_style(style.border_right_style),
-                    bottom: border_style(style.border_bottom_style),
-                    left: border_style(style.border_left_style),
+            self.add(
+                space.clip,
+                DisplayItem::Border {
+                    rect: border_box,
+                    widths,
+                    styles: Sides {
+                        top: border_style(style.border_top_style),
+                        right: border_style(style.border_right_style),
+                        bottom: border_style(style.border_bottom_style),
+                        left: border_style(style.border_left_style),
+                    },
+                    colors: Sides {
+                        top: color(style.resolve_color(style.border_top_color)),
+                        right: color(style.resolve_color(style.border_right_color)),
+                        bottom: color(style.resolve_color(style.border_bottom_color)),
+                        left: color(style.resolve_color(style.border_left_color)),
+                    },
+                    radii,
                 },
-                colors: Sides {
-                    top: color(style.resolve_color(style.border_top_color)),
-                    right: color(style.resolve_color(style.border_right_color)),
-                    bottom: color(style.resolve_color(style.border_bottom_color)),
-                    left: color(style.resolve_color(style.border_left_color)),
-                },
-                radii,
-            });
+            );
         }
     }
 
-    fn replaced(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
+    fn replaced(&mut self, b: &BoxFragment, inside: Space) {
         if b.style.visibility != Visibility::Visible {
             return;
         }
@@ -442,11 +533,14 @@ impl Painter<'_> {
             return;
         }
         let index = self.list.add_image(descriptor);
-        self.add(DisplayItem::Image {
-            image: index,
-            rect: rect(b.content.translate(ox, oy)),
-            rendering: ImageRendering::Auto,
-        });
+        self.add(
+            inside.clip,
+            DisplayItem::Image {
+                image: index,
+                rect: rect(LayoutRect::new(inside.x, inside.y, b.content.width, b.content.height)),
+                rendering: ImageRendering::Auto,
+            },
+        );
     }
 
     /// A face instance's entry in the font table: the face, and the variations and synthesis
@@ -512,13 +606,13 @@ impl Painter<'_> {
 
     /// A text fragment as runs, one per font its glyphs use in a row, none longer than
     /// `MAX_RUN_GLYPHS`.
-    fn text_fragment(&mut self, t: &TextFragment, ox: f32, oy: f32) {
+    fn text_fragment(&mut self, t: &TextFragment, space: Space) {
         if t.style.visibility != Visibility::Visible || t.glyphs.is_empty() {
             return;
         }
         let origin = Point {
-            x: px(ox + t.rect.x),
-            y: px(oy + t.baseline),
+            x: px(space.x + t.rect.x),
+            y: px(space.y + t.baseline),
         };
         let mut start = 0;
         while start < t.glyphs.len() {
@@ -544,22 +638,25 @@ impl Painter<'_> {
                     _ => (t.text.clone(), 0),
                 };
                 self.glyphs += glyphs.len();
-                self.add(DisplayItem::Text(TextRun {
-                    font: index,
-                    size: t.font_size,
-                    color: color(t.style.color),
-                    origin,
-                    glyphs: glyphs
-                        .iter()
-                        .map(|g| Glyph {
-                            id: g.glyph_id,
-                            x: px(g.x),
-                            y: px(g.y),
-                        })
-                        .collect(),
-                    text,
-                    clusters: glyphs.iter().map(|g| g.cluster - base).collect(),
-                }));
+                self.add(
+                    space.clip,
+                    DisplayItem::Text(TextRun {
+                        font: index,
+                        size: t.font_size,
+                        color: color(t.style.color),
+                        origin,
+                        glyphs: glyphs
+                            .iter()
+                            .map(|g| Glyph {
+                                id: g.glyph_id,
+                                x: px(g.x),
+                                y: px(g.y),
+                            })
+                            .collect(),
+                        text,
+                        clusters: glyphs.iter().map(|g| g.cluster - base).collect(),
+                    }),
+                );
             }
             start = end;
         }
@@ -746,6 +843,64 @@ mod tests {
                 "Pop",
             ]
         );
+    }
+
+    #[test]
+    fn overflow_clips_content_at_padding_edges_but_leaves_the_border_and_sibling_alone() {
+        for value in ["auto", "scroll", "hidden", "clip"] {
+            let list = paint_html(&format!(
+                "<!doctype html><body style='margin:0'>\
+                 <div style='width:20px;height:10px;border:2px solid;padding:3px;overflow:{value}'>\
+                 <span style='overflow:hidden'>oversized</span></div><div>outside</div>"
+            ));
+            assert_eq!(list.validate(), Ok(()));
+            let [
+                DisplayItem::PushStackingContext { .. },
+                DisplayItem::Border { .. },
+                DisplayItem::PushClip { rect, radii: None },
+                DisplayItem::Text(inside),
+                DisplayItem::PopClip,
+                DisplayItem::Text(outside),
+                DisplayItem::PopStackingContext,
+            ] = list.items.as_slice()
+            else {
+                panic!("unexpected {value} paint order: {:?}", kinds(&list));
+            };
+            assert_eq!(*rect, Rect::new(2., 2., 26., 16.));
+            assert_eq!(inside.text, "oversized");
+            assert_eq!(outside.text, "outside");
+        }
+    }
+
+    #[test]
+    fn overflow_follows_floats_and_deferred_layers_to_their_containing_blocks() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0'>\
+             <div style='position:relative;overflow:auto;width:40px;height:30px'>\
+             <div style='overflow:hidden;margin-left:5px;width:70px;height:20px'>\
+             <div style='float:left'>float</div>\
+             <div style='position:relative;z-index:1'>relative</div>\
+             <div style='position:absolute;z-index:-1'>absolute</div>\
+             <div style='position:fixed'>fixed</div></div></div>",
+        );
+        assert_eq!(list.validate(), Ok(()));
+        let mut clip = None;
+        let mut clips = std::collections::BTreeMap::new();
+        for item in &list.items {
+            match item {
+                DisplayItem::PushClip { rect, .. } => assert!(clip.replace(*rect).is_none()),
+                DisplayItem::PopClip => assert!(clip.take().is_some()),
+                DisplayItem::Text(run) => {
+                    clips.insert(run.text.as_str(), clip);
+                }
+                _ => {}
+            }
+        }
+        let intersection = Some(Rect::new(5., 0., 35., 20.));
+        assert_eq!(clips["float"], intersection);
+        assert_eq!(clips["relative"], intersection);
+        assert_eq!(clips["absolute"], Some(Rect::new(0., 0., 40., 30.)));
+        assert_eq!(clips["fixed"], None);
     }
 
     #[test]
