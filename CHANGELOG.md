@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.1 (2026-12-11)
+
+T117 measured html5lib-tests `9329e64` offline. Counts are passes / failures / skips.
+
+| Upstream comparison | 0.4.0 | 0.4.1 |
+| --- | ---: | ---: |
+| Tree dumps | 1784 / 0 / 12 | 1784 / 0 / 12 |
+| Token streams | 7028 / 0 / 8 | 7028 / 0 / 8 |
+| Tree diagnostics | 1758 / 26 / 12 | 1490 / 294 / 12 |
+| Tokenizer diagnostics | 7028 / 0 / 8 | 6883 / 145 / 8 |
+
+Tree diagnostics now include `#new-errors`. Tokenizer diagnostics compare code, line and column
+in order. The ratchet identifies cases by their inputs and rejects transitions between fail and
+skip in either direction. Tree dumps order attribute names by UTF-16 code units.
+
+The parser counts each fostered character in a mixed run of pending table text, handles whitespace
+after a template row, and reports duplicate attributes at the end of the attribute name. All runnable
+local fixtures pass. [Per-file measurements and outstanding differences](CONFORMANCE.md).
+
 ## 0.4.0 (2026-12-11)
 
 T116 measured the following results against html5lib-tests `9329e64`. Counts are passes / failures / skips.

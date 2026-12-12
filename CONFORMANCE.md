@@ -5,6 +5,22 @@ Point `LHTML_HTML5LIB_TESTS` at a local html5lib-tests checkout containing `tree
 `tokenizer/`. For a source archive, set `LHTML_HTML5LIB_REVISION` to its recorded full commit ID.
 The runner reads the corpus offline. The checked-in `local/` fixtures are original 0BSD examples.
 
+## Upstream totals at 9329e64
+
+Each cell gives passes / failures / skips. The middle column runs the revised harness against
+the 0.4.0 parser, before fixing the table-text and duplicate-attribute diagnostics.
+
+| Comparison | 0.4.0 | Revised harness | 0.4.1 |
+| --- | ---: | ---: | ---: |
+| Tree dumps | 1784 / 0 / 12 | 1784 / 0 / 12 | 1784 / 0 / 12 |
+| Token streams | 7028 / 0 / 8 | 7028 / 0 / 8 | 7028 / 0 / 8 |
+| Tree diagnostics | 1758 / 26 / 12 | 1471 / 313 / 12 | 1490 / 294 / 12 |
+| Tokenizer diagnostics | 7028 / 0 / 8 | 6881 / 147 / 8 | 6883 / 145 / 8 |
+
+0.4.0 counted only `#errors` for trees and compared tokenizer error counts. The revised harness
+adds nonblank `#new-errors` lines to the tree total and compares each tokenizer diagnostic's code,
+one-based line and column in emission order. Both versions score outputs and diagnostics independently.
+
 <!-- BEGIN measured results -->
 
 Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
@@ -76,63 +92,63 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/adoption01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/adoption02.dat | tree-errors | 2 | 1 | 0 | 66.7% |
 | upstream/tree-construction/blocks.dat | tree-errors | 48 | 0 | 0 | 100.0% |
-| upstream/tree-construction/comments01.dat | tree-errors | 16 | 0 | 0 | 100.0% |
-| upstream/tree-construction/doctype01.dat | tree-errors | 37 | 0 | 0 | 100.0% |
-| upstream/tree-construction/domjs-unsafe.dat | tree-errors | 48 | 1 | 0 | 98.0% |
-| upstream/tree-construction/entities01.dat | tree-errors | 75 | 0 | 0 | 100.0% |
-| upstream/tree-construction/entities02.dat | tree-errors | 26 | 0 | 0 | 100.0% |
-| upstream/tree-construction/foreign-fragment.dat | tree-errors | 66 | 0 | 0 | 100.0% |
-| upstream/tree-construction/html5test-com.dat | tree-errors | 24 | 0 | 0 | 100.0% |
+| upstream/tree-construction/comments01.dat | tree-errors | 5 | 11 | 0 | 31.2% |
+| upstream/tree-construction/doctype01.dat | tree-errors | 15 | 22 | 0 | 40.5% |
+| upstream/tree-construction/domjs-unsafe.dat | tree-errors | 39 | 10 | 0 | 79.6% |
+| upstream/tree-construction/entities01.dat | tree-errors | 15 | 60 | 0 | 20.0% |
+| upstream/tree-construction/entities02.dat | tree-errors | 18 | 8 | 0 | 69.2% |
+| upstream/tree-construction/foreign-fragment.dat | tree-errors | 61 | 5 | 0 | 92.4% |
+| upstream/tree-construction/html5test-com.dat | tree-errors | 19 | 5 | 0 | 79.2% |
 | upstream/tree-construction/inbody01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/isindex.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/main-element.dat | tree-errors | 3 | 0 | 0 | 100.0% |
 | upstream/tree-construction/math.dat | tree-errors | 8 | 0 | 0 | 100.0% |
 | upstream/tree-construction/menuitem-element.dat | tree-errors | 20 | 0 | 0 | 100.0% |
-| upstream/tree-construction/namespace-sensitivity.dat | tree-errors | 0 | 1 | 0 | 0.0% |
+| upstream/tree-construction/namespace-sensitivity.dat | tree-errors | 1 | 0 | 0 | 100.0% |
 | upstream/tree-construction/noscript01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
 | upstream/tree-construction/pending-spec-changes.dat | tree-errors | 3 | 0 | 0 | 100.0% |
-| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 33 | 0 | 0 | 100.0% |
+| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 6 | 27 | 0 | 18.2% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
-| upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
+| upstream/tree-construction/scriptdata01.dat | tree-errors | 16 | 10 | 0 | 61.5% |
 | upstream/tree-construction/scripted/adoption01.dat | tree-errors | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/ark.dat | tree-errors | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/webkit01.dat | tree-errors | 0 | 0 | 2 | 0.0% |
 | upstream/tree-construction/search-element.dat | tree-errors | 3 | 0 | 0 | 100.0% |
 | upstream/tree-construction/svg.dat | tree-errors | 8 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tables01.dat | tree-errors | 18 | 1 | 0 | 94.7% |
-| upstream/tree-construction/template.dat | tree-errors | 110 | 2 | 0 | 98.2% |
-| upstream/tree-construction/tests1.dat | tree-errors | 111 | 1 | 0 | 99.1% |
-| upstream/tree-construction/tests10.dat | tree-errors | 54 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tables01.dat | tree-errors | 19 | 0 | 0 | 100.0% |
+| upstream/tree-construction/template.dat | tree-errors | 112 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests1.dat | tree-errors | 97 | 15 | 0 | 86.6% |
+| upstream/tree-construction/tests10.dat | tree-errors | 53 | 1 | 0 | 98.1% |
 | upstream/tree-construction/tests11.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests12.dat | tree-errors | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | tree-errors | 7 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests15.dat | tree-errors | 10 | 4 | 0 | 71.4% |
-| upstream/tree-construction/tests16.dat | tree-errors | 191 | 0 | 6 | 97.0% |
+| upstream/tree-construction/tests15.dat | tree-errors | 14 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests16.dat | tree-errors | 119 | 72 | 6 | 60.4% |
 | upstream/tree-construction/tests17.dat | tree-errors | 13 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests18.dat | tree-errors | 34 | 2 | 0 | 94.4% |
-| upstream/tree-construction/tests19.dat | tree-errors | 101 | 2 | 0 | 98.1% |
-| upstream/tree-construction/tests2.dat | tree-errors | 62 | 1 | 0 | 98.4% |
+| upstream/tree-construction/tests18.dat | tree-errors | 36 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests19.dat | tree-errors | 103 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests2.dat | tree-errors | 45 | 18 | 0 | 71.4% |
 | upstream/tree-construction/tests20.dat | tree-errors | 64 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests21.dat | tree-errors | 23 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests21.dat | tree-errors | 14 | 9 | 0 | 60.9% |
 | upstream/tree-construction/tests22.dat | tree-errors | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests23.dat | tree-errors | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests24.dat | tree-errors | 8 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests25.dat | tree-errors | 26 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests26.dat | tree-errors | 20 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests26.dat | tree-errors | 18 | 2 | 0 | 90.0% |
 | upstream/tree-construction/tests3.dat | tree-errors | 24 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests4.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests5.dat | tree-errors | 16 | 0 | 1 | 94.1% |
-| upstream/tree-construction/tests6.dat | tree-errors | 51 | 1 | 0 | 98.1% |
-| upstream/tree-construction/tests7.dat | tree-errors | 31 | 3 | 0 | 91.2% |
+| upstream/tree-construction/tests6.dat | tree-errors | 50 | 2 | 0 | 96.2% |
+| upstream/tree-construction/tests7.dat | tree-errors | 34 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests8.dat | tree-errors | 10 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests9.dat | tree-errors | 27 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 81 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tricky01.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit01.dat | tree-errors | 52 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit02.dat | tree-errors | 43 | 5 | 1 | 87.8% |
+| upstream/tree-construction/webkit01.dat | tree-errors | 43 | 9 | 0 | 82.7% |
+| upstream/tree-construction/webkit02.dat | tree-errors | 42 | 6 | 1 | 85.7% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
 | upstream/tokenizer/domjs.test | tokens | 59 | 0 | 0 | 100.0% |
@@ -150,49 +166,74 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tokenizer/xmlViolation.test | tokens | 0 | 0 | 4 | 0.0% |
 | local/tokenizer/local.test | tokenizer-errors | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokenizer-errors | 24 | 0 | 0 | 100.0% |
-| upstream/tokenizer/domjs.test | tokenizer-errors | 59 | 0 | 0 | 100.0% |
-| upstream/tokenizer/entities.test | tokenizer-errors | 80 | 0 | 0 | 100.0% |
+| upstream/tokenizer/domjs.test | tokenizer-errors | 53 | 6 | 0 | 89.8% |
+| upstream/tokenizer/entities.test | tokenizer-errors | 78 | 2 | 0 | 97.5% |
 | upstream/tokenizer/escapeFlag.test | tokenizer-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tokenizer/namedEntities.test | tokenizer-errors | 4210 | 0 | 0 | 100.0% |
 | upstream/tokenizer/numericEntities.test | tokenizer-errors | 336 | 0 | 0 | 100.0% |
 | upstream/tokenizer/pendingSpecChanges.test | tokenizer-errors | 1 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test1.test | tokenizer-errors | 69 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test2.test | tokenizer-errors | 45 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test3.test | tokenizer-errors | 1786 | 0 | 0 | 100.0% |
-| upstream/tokenizer/test4.test | tokenizer-errors | 85 | 0 | 0 | 100.0% |
+| upstream/tokenizer/test1.test | tokenizer-errors | 66 | 3 | 0 | 95.7% |
+| upstream/tokenizer/test2.test | tokenizer-errors | 41 | 4 | 0 | 91.1% |
+| upstream/tokenizer/test3.test | tokenizer-errors | 1671 | 115 | 0 | 93.6% |
+| upstream/tokenizer/test4.test | tokenizer-errors | 70 | 15 | 0 | 82.4% |
 | upstream/tokenizer/unicodeChars.test | tokenizer-errors | 323 | 0 | 0 | 100.0% |
 | upstream/tokenizer/unicodeCharsProblematic.test | tokenizer-errors | 1 | 0 | 4 | 20.0% |
 | upstream/tokenizer/xmlViolation.test | tokenizer-errors | 0 | 0 | 4 | 0.0% |
 
 <!-- END measured results -->
 
-Each row measures one file and one comparison. The denominator includes skips. An ID such as
-`local/tokenizer/local.test#4@RCDATA` means the fourth JSON case, run in its RCDATA initial state.
-One tree ID measures one document or fragment with scripting off. An explicit `#script-on` case is
-**skipped: no script engine (D13)** for both its tree and its errors. Cases under `tree-construction/scripted/`
-also require scripting unless marked `#script-off`. The script *tokenizer state* can
-still be tested with JavaScript disabled. Tree dumps preserve whitespace inside text and attribute values.
-Error rows compare counts, including dropped diagnostics, independently of the tree or token stream.
-They do not measure diagnostic names or source positions. The tokenizer counts XML-policy tests and inputs
-containing isolated UTF-16 surrogates as skips, with the reason recorded for each case.
+Each row measures one file and one comparison. The denominator includes skips. Explicit `#script-on`
+cases and cases under `tree-construction/scripted/` without `#script-off` require a script engine and
+are skipped (D13). The script tokenizer state runs independently. XML-policy cases and inputs with
+isolated UTF-16 surrogates account for the eight tokenizer skips.
+
+Tree dumps sort qualified attribute name strings by UTF-16 code units. Tree diagnostics include errors
+beyond the parser's retention limit. Tokenizer cases initialize the last start tag without consuming
+input. Legacy unlocated `ParseError` markers can only earn a skip for diagnostics when their count
+and any structured expectations match. This corpus uses structured expectations.
 
 ## Reproducing the ratchet
 
-`cargo test -p lhtml-conformance` runs the original fixtures and any supplied corpus against the four files
-in `crates/lhtml-conformance/expected/`. A recorded pass that fails or skips fails the test. A case missing
-from a supplied suite also fails the test. An absent upstream corpus is reported as **not run**. New passes
-and previously unseen cases are printed. The report command saves the observed TSVs and the first differing
-dump line, token comparison or diagnostic count in `target/lhtml-conformance/`. Review new case IDs against
-the recorded corpus revision before promoting their results to the checked-in TSVs.
+`cargo test --offline -p lhtml-conformance` checks the local fixtures and supplied upstream suites
+against all four TSVs in `crates/lhtml-conformance/expected/`. Each row stores a status, a file and
+SHA-256 case ID, and a source label. The tree hash covers data, fragment namespace and name, and
+effective scripting. The token hash covers input, initial state, last start tag and `doubleEscaped`.
+Repeated inputs in one file retain separate rows (`~2`, `~3`, …). Conflicting verdicts for identical
+inputs fail collection. Ordinals such as `4@RCDATA` help find the fixture and may change when it moves.
 
-## Ranked parser gaps
+A recorded pass that fails or skips fails the test. The test also rejects a failure becoming a skip,
+a skip becoming a failure, or a recorded case disappearing from an available suite. New passes and
+newly discovered cases are reported. With the corpus unset, both upstream suites are **not run**.
+The report writes observed TSVs and case differences to `target/lhtml-conformance/`.
 
-All 417 baseline tree failures now pass. The ranking below records the groups used to prioritize this round.
-The remaining 26 upstream failures are tree **error-count** comparisons. Nineteen involve pending table text
-whose expected count uses individual characters, five have empty error lists in `webkit02.dat#45–49`,
-one expects a premature table close diagnostic (`adoption02.dat#3`), and one expects no error for
-trailing whitespace in a template's table mode (`template.dat#111`). Counting every pending table
-character separately would regress the recorded local `original.dat#6` error count.
+## Remaining diagnostic differences
+
+Of the 294 tree-count differences, 288 cases contain 317 additional expectations under `#new-errors`.
+The summed scorer includes every one. For example, `comments01.dat` label 3 lists `eof-in-comment`
+in both sections for the same EOF. The corpus documents this overlap in its history.
+[Tree test format](https://github.com/html5lib/html5lib-tests/blob/9329e64/tree-construction/README.md)
+and [corpus commit 3438ae3](https://github.com/html5lib/html5lib-tests/commit/3438ae3).
+
+Five cases in `webkit02.dat` (labels 45–49) lack a doctype but list zero errors. In `adoption02.dat`
+label 3, the corpus also expects a premature `</table>` diagnostic. The table is in table scope, so
+the parser pops through the table and resets the insertion mode. [Initial insertion mode](https://html.spec.whatwg.org/multipage/parsing.html#the-initial-insertion-mode)
+and [in table](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-intable).
+
+In table text, the standard directs the parser to “reprocess the character tokens in the list of
+pending table character tokens” using the in-table “anything else” entry, which begins “Parse
+error.” For mixed runs the corpus counts one diagnostic per reprocessed character, including
+whitespace. The local `original.dat` label 6 expected one for `rim`; its corrected expectation is
+three. Eighteen of the 19 former pending-text failures now pass. The remaining case has the expected
+18 legacy errors and three additional NUL expectations. Whitespace alone after a template row also
+passes (`template.dat` label 111). [In table text](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-intabletext)
+and [template regression fixture](https://github.com/html5lib/html5lib-tests/commit/038c066).
+
+Of the 145 tokenizer diagnostic failures, 105 differ only in position and 40 only in emission
+order. In `domjs.test` label `1@Data`, the parser reports the question-mark diagnostic at column 1
+and the corpus expects column 2. In `test3.test` label `73@Data`, the input-stream and tag-name
+diagnostics arrive in reverse order at the same position.
+
+## Tree differences addressed in 0.4.0
 
 At base `d8284ef`, the runner found 417 failing upstream tree dumps. Each tree is counted once. Its first differing dump line is observed directly. The cause is inferred from the input, fragment context, expected node and parser rules. A case can need further fixes after that difference is resolved. Examples are case IDs under `upstream/tree-construction/`. A single example denotes a group of one. File names are relative to `crates/lhtml-parse/src/`.
 
