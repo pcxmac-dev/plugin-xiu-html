@@ -77,7 +77,7 @@ fn copied_goldens_and_fixtures_match_the_pinned_revision() {
         ),
         (
             "goldens/login.png",
-            "6a32b6cbc6e520eb070d7ff267c08d1cdc23d01d1aaf40945f0751f42dbf508b",
+            "1b90af287150aab0827af74aeb5045ce679bfcf87ef4d5b87b339c332089d0c7",
         ),
         (
             "fixtures/hello.lhdl",
@@ -85,7 +85,7 @@ fn copied_goldens_and_fixtures_match_the_pinned_revision() {
         ),
         (
             "fixtures/login.lhdl",
-            "5b68c1e99dd9a4837ed2e9e86248e28769d847c9276d668173cde484f53af2f3",
+            "8e6856d431cf0420e63e042648acef43819933fec151e7feaec28dcb1be9ebbc",
         ),
     ] {
         let bytes = std::fs::read(crate_path("tests").join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
