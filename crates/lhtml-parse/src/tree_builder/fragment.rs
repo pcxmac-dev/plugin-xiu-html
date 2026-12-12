@@ -410,7 +410,14 @@ mod tests {
         ] {
             builder.process(token, Default::default());
         }
-        let (doc, _) = builder.finish();
+        let (doc, errors) = builder.finish();
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|e| e.code.name() == "unexpected character in table")
+                .count(),
+            6
+        );
         assert_eq!(
             doc.to_html(doc.body().unwrap()),
             "before  word<table><tbody>  </tbody></table>"
@@ -418,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_table_text_counts_all_fostered_scalars_even_across_tokens() {
+    fn pending_table_text_counts_scalars_including_whitespace() {
         let parse = |input: &str| {
             crate::parse_fragment(
                 QualName::html("div"),
@@ -427,8 +434,8 @@ mod tests {
                 &Default::default(),
             )
         };
-        // The reference splits the tokenizer's character runs. The astral
-        // scalar is one character, and whitespace participates in the same run.
+        // The numeric reference emits one scalar. Both adjacent whitespace
+        // characters participate in the same pending run.
         let mixed = parse("<table> &#x1f412;\t<tr><td>x</table>");
         assert_eq!(mixed.errors.len(), 3);
         assert_eq!(mixed.errors_dropped, 0);
@@ -451,6 +458,7 @@ mod tests {
             assert_eq!(parsed.document.text_content(content), suffix);
         }
     }
+
     #[test]
     fn table_text_budget_keeps_completed_chunks_and_merges_without_a_node() {
         let mut options = TreeBuilderOptions::default();
