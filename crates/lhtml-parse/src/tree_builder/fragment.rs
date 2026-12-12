@@ -297,7 +297,7 @@ impl TreeBuilder {
                             return Step::Reprocess(token);
                         }
                     }
-                } else if !TABLE_PARTS.contains(&end) {
+                } else if !(TABLE_PARTS.contains(&end) || matches!(end, "html" | "body")) {
                     match token {
                         Token::Characters(_) if self.current_is(&["table", "tbody", "tfoot", "thead", "tr"]) => {
                             self.original_mode = self.mode;
@@ -372,6 +372,7 @@ mod tests {
             ("<tr><td><button></table>", 1),
             ("<caption><span></caption></table>", 1),
             ("<caption><p></caption></table>", 0),
+            ("</body></html></table>", 2),
             ("<table></table>", 1),
         ] {
             let parsed = crate::parse_str(
