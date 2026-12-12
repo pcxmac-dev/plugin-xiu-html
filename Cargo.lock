@@ -814,6 +814,7 @@ dependencies = [
  "lhtml-display-list",
  "lhtml-engine",
  "lhtml-image",
+ "lhtml-wpt",
  "png",
  "sha2",
  "wgpu",
@@ -839,6 +840,23 @@ dependencies = [
  "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "lhtml-wpt"
+version = "0.4.3"
+dependencies = [
+ "lhtml-cli",
+ "lhtml-css",
+ "lhtml-display-list",
+ "lhtml-dom",
+ "lhtml-engine",
+ "lhtml-image",
+ "lhtml-parse",
+ "lhtml-resource",
+ "lhtml-text",
+ "sha2",
+ "url",
 ]
 
 [[package]]

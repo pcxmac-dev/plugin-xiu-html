@@ -1,0 +1,8 @@
+# Root-relative globs. A star matches within the last component only.
+# The classifier selects reftests and excludes files with a reference name.
+/css/CSS2/box/*
+/css/CSS2/margin-padding-clear/{margin,padding}-*
+/css/CSS2/borders/*
+/css/CSS2/normal-flow/{width,height,min-width,min-height,max-width,max-height}-*
+/css/css-sizing/box-sizing-*
+/css/css-ui/box-sizing-*

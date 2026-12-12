@@ -419,3 +419,28 @@ workspace patch. The drawer skips an unknown display item and counts it in `Draw
 
 Before part E, verify that liminal-xiu still resolves offline after bumping its `lhtml-display-list` dependency to
 a plugin-xiu-html revision containing `lhtml-reftest`. Cargo parses every manifest in a Git source.
+
+## Offline WPT reftests (T34)
+
+The unpublished `lhtml-wpt` crate inventories the pinned local WPT tree and supplies a shared reftest driver. Its
+`Rasterizer` receives document bytes, media type, WPT base URL, viewport and a resource resolver. The CPU fixtures
+use the CLI's tiny-skia implementation. Drawing the measured tests belongs to `lhtml-reftest/tests/wpt.rs`, where
+one headless device, drawer and glyph cache serve the run. The engine and CLI keep their normal dependency graphs.
+
+`WptResolver` maps the single HTTP origin onto the corpus through the confined local file provider and decodes
+data URLs locally. It logs requested URLs and outcomes in memory. Dynamic resources, other origins, server headers and missing
+assets propagate to the test verdict across every reference. A feature the engine never requests leaves no resolver
+observation. XHTML candidates pass through a byte scanner, conservative conversion and element name/depth comparison
+against the HTML DOM. Per-page mode and rejected constructs remain visible in the results.
+
+Each URL and viewport pair is drawn once within a suite. Display-list validation checks item geometry independently
+of surface extents, so the runner can set the target size to the viewport and clip items outside it. Straight RGBA
+screenshots are composited over white. The maximum channel error is taken over pixels where PIL's RGB-to-L difference
+mask is nonzero. Both pages use the same drawer and device, so D1b's cross-renderer allowances do not apply.
+
+WPT's reftest authoring rules require one successful match when matches exist, plus every declared mismatch.
+Each comparison uses the original test's keyed or unkeyed fuzzy ranges. At the pin, wpttest.py:583–661 constructs
+immediate reference nodes without nested links. A file with references of its own can be a separate test. Our driver
+keeps the test image on the left even after a match. Wptrunner's graph compares that matching reference with later
+mismatches and consults its empty fuzzy table. The selected mixed-relation test fails its sole match on this engine. See [WPT.md](WPT.md) for
+the actual outcomes and assumptions.

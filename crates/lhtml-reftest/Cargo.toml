@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
+lhtml-wpt = { path = "../lhtml-wpt" }
 lhtml-cli = { path = "../lhtml-cli" }
 lhtml-engine.workspace = true
 lhtml-display-list.workspace = true

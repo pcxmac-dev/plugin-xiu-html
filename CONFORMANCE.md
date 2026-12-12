@@ -281,7 +281,7 @@ At base `d8284ef`, the runner found 417 failing upstream tree dumps. Each tree i
 
 ## Layout and text
 
-**Not covered by html5lib; WPT (T34).** The parser suites stop at tokens and the DOM. T34 covers the offline WPT
+**[Offline WPT box-model results (T34)](WPT.md).** The parser suites stop at tokens and the DOM. T34 covers the offline WPT
 inventory and the first box-model reftests for dimensions, padding, borders and margins. T35 tracks WPT revisions
 per renderer minor version. The layout and text items recorded in [GAPS.md](GAPS.md) include:
 

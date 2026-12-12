@@ -2,11 +2,11 @@
 
 ## This repository's code
 
-This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the thirteen `lhtml-*`
+This repository's own code is Liminal's, released under the **BSD Zero Clause License (0BSD)**: the fourteen `lhtml-*`
 crates (their Rust and their tests), their original test fixtures, the manifests, the CI workflow
 and the documents. The full text is in [LICENSE](LICENSE). You may use, copy, modify and distribute it for any purpose,
 with or without a fee, and nothing is asked of you in return: no notice to keep, no credit to give, no conditions. It
-comes with no warranty. The only exceptions are the WHATWG portions named in the next section.
+comes with no warranty. The third-party portions and test data carry the notices in the next section.
 
 The copyright holder (the Liminal authors, pcxmac-dev) may release *future* versions under a stricter licence if that is
 ever needed. Every version already released stays 0BSD: a copy you have under 0BSD stays yours under 0BSD.
@@ -18,6 +18,7 @@ under 0BSD, so it can go on with the code whatever licence a later version takes
 | Third-party data | Licence | Where used |
 | --- | --- | --- |
 | [WHATWG named character references](https://html.spec.whatwg.org/entities.json) | BSD-3-Clause for inclusion in source code (notice below) | All 2,231 spellings and their Unicode values in `crates/lhtml-parse/src/entities/named.rs`, generated offline from the WHATWG data mirrored by CPython's `html.entities.html5`. |
+| WPT sample | BSD-3-Clause | Files in `crates/lhtml-wpt/fixtures/wpt-sample/`. Upstream notice kept. Test data only, compiled into nothing. |
 | html5lib-tests | MIT | Optional external input supplied through `LHTML_HTML5LIB_TESTS`. No upstream cases are distributed in this revision. |
 
 **Text copied from the WHATWG HTML Standard** (https://html.spec.whatwg.org/), in four files, each of which says so in
@@ -68,7 +69,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 Because they hold these portions, `lhtml-css` and `lhtml-parse` declare `0BSD AND BSD-3-Clause` in their manifests (as
 encoding_rs, below, does for the Encoding Standard's data), so a tool that reads `cargo metadata` finds the notice's
-duty. The other eleven crates, including `lhtml-reftest`, declare `0BSD`.
+duty. The other twelve crates, including `lhtml-reftest`, declare `0BSD`.
 
 **Written by us from the standards, no text copied.** The rest of the parser, the CSS engine, the encoding sniffing and
 the image sniffing implement the WHATWG HTML, Encoding and MIME Sniffing Standards and the W3C's CSS specifications in
@@ -80,8 +81,7 @@ not copied text; should any of the WHATWG ones be held otherwise, the notice abo
 
 **Test data.** The tree-construction and tokenizer cases in `crates/lhtml-conformance/fixtures/` were written for
 this repository and are 0BSD. Their expected results measure those original cases. The CLI and display-list fixtures
-are also ours. No web-platform-tests (BSD-3-Clause) files are included. `FixedTextSystem` draws the em boxes used by
-WPT's Ahem font without distributing the font. The offline WPT inventory belongs to O14·T34.
+are also ours. The WPT sample and its BSD-3-Clause notice are listed in [SOURCES.md](crates/lhtml-wpt/fixtures/wpt-sample/SOURCES.md). The full WPT tree is an external test input. The synthetic comparison fixtures are ours. The fixed text system uses em boxes and distributes no Ahem font.
 
 ## Dependencies (compiled in)
 
@@ -184,7 +184,7 @@ locks even when the local tests do not use them.
 ## Data terms
 
 None: the engine renders the pages its embedder hands it and local files; no provider here opens a network
-connection (the default policy denies the network), no service's API is called, and no data under anyone's terms of
+connection (the default policy denies the network), no service's API is called, and the WPT data above is used only for tests. No service data under external terms of
 use is in the repository or compiled in.
 
 Liminal's master licence summary: https://github.com/pcxmac-dev/liminal/blob/main/LICENSES.md

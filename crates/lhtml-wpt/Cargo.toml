@@ -1,0 +1,24 @@
+[package]
+name = "lhtml-wpt"
+description = "Offline WPT inventory and box-model reftest comparisons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+lhtml-css.workspace = true
+lhtml-display-list.workspace = true
+lhtml-dom.workspace = true
+lhtml-engine.workspace = true
+lhtml-parse.workspace = true
+lhtml-resource.workspace = true
+lhtml-text.workspace = true
+sha2.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+lhtml-cli = { path = "../lhtml-cli" }
+lhtml-image.workspace = true

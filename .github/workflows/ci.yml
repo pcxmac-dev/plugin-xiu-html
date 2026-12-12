@@ -50,6 +50,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   # Copied from liminal-xiu ci.yml xiu-gpu at f171231. Keep the Mesa setup in step with that job.
+  # No job clones, caches or downloads WPT. T35 maintains the 1.1 GB pinned tree locally.
   reftest:
     strategy:
       fail-fast: false
@@ -136,6 +137,12 @@ jobs:
           name: lhtml-reftest-failures-${{ matrix.os }}-${{ matrix.backend }}
           path: target/lhtml-reftest-failures/
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: lhtml-wpt-${{ matrix.os }}-${{ matrix.backend }}
+          path: target/lhtml-wpt/
+          if-no-files-found: ignore
 
   # The engine crates build for wasm32-unknown-unknown with cosmic-text's default features,
   # as in Xiu's browser build (D19).
@@ -153,9 +160,9 @@ jobs:
             ~/.cargo/git
             target
           key: wasm-${{ hashFiles('Cargo.lock') }}
-      - run: cargo clippy --workspace --exclude lhtml-cli --exclude lhtml-reftest --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo clippy --workspace --exclude lhtml-cli --exclude lhtml-reftest --exclude lhtml-wpt --target wasm32-unknown-unknown --locked -- -D warnings
       # built too, not only checked: code generation and linking for the browser
-      - run: cargo build --workspace --exclude lhtml-cli --exclude lhtml-reftest --target wasm32-unknown-unknown --locked
+      - run: cargo build --workspace --exclude lhtml-cli --exclude lhtml-reftest --exclude lhtml-wpt --target wasm32-unknown-unknown --locked
 
   # the oldest Rust the workspace names (rust-version in Cargo.toml: the newest floor of its locked graph, 1.89 for
   # cosmic-text 0.19, as in Xiu's workspace) builds it: read from Cargo.toml, so the two never disagree

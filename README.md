@@ -18,6 +18,8 @@ surface yet (a node interface, declared needs, API tabs, residency): [T31](#plan
 
 ## Scope
 
+[Offline WPT box-model results](WPT.md). There is no general HTML5 or CSS claim. Each line below claims only what its tests show.
+
 The 0.4.2 feature set includes:
 
 - HTML from 2.0 to the Living Standard through one WHATWG parser; the DOCTYPE picks quirks, limited-quirks or
@@ -110,7 +112,7 @@ The decisions and tasks named here are the project plan's (`liminal-project-plan
   pages are its first inputs. It is a Terminal XIU plug-in (repository pcxmac-dev/plugin-xiu-html).
 - **O14**: documents in Xiu's 3D workspace, the HTML renderer plug-in. **T31**: map Xiu's plug-in and graphics
   interfaces. **T32**: the direct rendering path, local files first (this scaffold). **T33**: the demonstration page.
-  **T34**: the offline WPT inventory and the first reftests. **T35**: keeping WPT current per minor version.
+  **T34**: [offline WPT inventory and measured box-model reftests](WPT.md). **T35**: keeping WPT current per minor version.
 
 ## Licence
 
