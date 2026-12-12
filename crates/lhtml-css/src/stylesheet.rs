@@ -104,6 +104,26 @@ pub const MAX_IMAGE_REFERENCES: usize = 1024;
 /// name three million).
 pub const MAX_IMPORT_REFERENCES: usize = 256;
 
+/// Maximum UTF-8 bytes in one original or resolved resource URL, including `data:`.
+pub const MAX_URL_BYTES: usize = 1024 * 1024;
+/// Original import and image references plus expanded import URLs kept by one sheet.
+pub const MAX_SHEET_URL_BYTES: u64 = 8 * 1024 * 1024;
+
+struct SheetUrls {
+    seen_images: HashSet<String>,
+    remaining: u64,
+}
+
+impl SheetUrls {
+    fn reserve(&mut self, bytes: usize) -> bool {
+        let Some(left) = self.remaining.checked_sub(bytes as u64) else {
+            return false;
+        };
+        self.remaining = left;
+        true
+    }
+}
+
 /// A parsed style sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleSheet {
@@ -113,9 +133,9 @@ pub struct StyleSheet {
     pub base_url: Option<Url>,
     pub rules: Vec<CssRule>,
     /// Original spellings, before URL normalization, for the host's resource policy: the
-    /// first [`MAX_IMPORT_REFERENCES`] top-level `@import`s.
+    /// first [`MAX_IMPORT_REFERENCES`] top-level `@import`s or until the first byte limit.
     pub import_references: Vec<String>,
-    /// How many `@import`s past the first [`MAX_IMPORT_REFERENCES`] were not kept.
+    /// How many `@import`s were not kept because of the count or byte limits.
     pub import_references_dropped: usize,
     /// Image references in background and list-style declarations, each once, in the order
     /// first named, at most [`MAX_IMAGE_REFERENCES`].
@@ -129,6 +149,24 @@ pub struct StyleSheet {
 
 impl StyleSheet {
     pub fn parse(css: &str, origin: Origin, base_url: Option<Url>, quirks_mode: QuirksMode) -> StyleSheet {
+        let mut remaining = MAX_SHEET_URL_BYTES;
+        Self::parse_with_url_budget(css, origin, base_url, quirks_mode, &mut remaining)
+    }
+
+    /// Also debit retained references from the caller's load budget. The caller
+    /// owns the charge for the base URL it supplies.
+    pub fn parse_with_url_budget(
+        css: &str,
+        origin: Origin,
+        base_url: Option<Url>,
+        quirks_mode: QuirksMode,
+        remaining: &mut u64,
+    ) -> StyleSheet {
+        let allowance = (*remaining).min(MAX_SHEET_URL_BYTES);
+        let mut urls = SheetUrls {
+            seen_images: HashSet::new(),
+            remaining: allowance,
+        };
         let mut sheet = StyleSheet {
             origin,
             base_url,
@@ -140,7 +178,8 @@ impl StyleSheet {
             dropped_rules: 0,
         };
         let parsed = parse_stylesheet(css);
-        sheet.rules = sheet.interpret(&parsed, quirks_mode, true, &mut HashSet::new());
+        sheet.rules = sheet.interpret(&parsed, quirks_mode, true, &mut urls);
+        *remaining -= allowance - urls.remaining;
         sheet
     }
 
@@ -149,7 +188,7 @@ impl StyleSheet {
         parsed: &[Rule],
         quirks_mode: QuirksMode,
         top_level: bool,
-        seen: &mut HashSet<String>,
+        urls: &mut SheetUrls,
     ) -> Vec<CssRule> {
         let mut out = Vec::new();
         for rule in parsed {
@@ -162,7 +201,7 @@ impl StyleSheet {
                                 declaration.name.to_ascii_lowercase().as_str(),
                                 "background" | "background-image" | "list-style" | "list-style-image"
                             ) {
-                                collect_images(&declaration.value, &mut self.image_references, seen);
+                                collect_images(&declaration.value, &mut self.image_references, urls);
                             }
                         }
                         let block =
@@ -179,7 +218,7 @@ impl StyleSheet {
                     match (name.as_str(), &at.block) {
                         ("media", Some(block)) => {
                             let inner = rules(block, false);
-                            let rules = self.interpret(&inner, quirks_mode, false, seen);
+                            let rules = self.interpret(&inner, quirks_mode, false, urls);
                             out.push(CssRule::Media {
                                 query: at.prelude.clone(),
                                 rules,
@@ -187,27 +226,36 @@ impl StyleSheet {
                         }
                         ("import", None) if top_level => {
                             let url = at.prelude.iter().find_map(|v| match v {
-                                ComponentValue::Token(Token::Url(u) | Token::String(u)) => Some(u.clone()),
+                                ComponentValue::Token(Token::Url(u) | Token::String(u)) => Some(u.as_str()),
                                 ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
                                     args.iter().find_map(|a| match a {
-                                        ComponentValue::Token(Token::String(u)) => Some(u.clone()),
+                                        ComponentValue::Token(Token::String(u)) => Some(u.as_str()),
                                         _ => None,
                                     })
                                 }
                                 _ => None,
                             });
                             if let Some(url) = url {
-                                if self.import_references.len() < MAX_IMPORT_REFERENCES {
-                                    self.import_references.push(url.clone());
-                                } else {
+                                // Check before joining. A small import can repeat a long base.
+                                if self.import_references_dropped != 0
+                                    || self.import_references.len() >= MAX_IMPORT_REFERENCES
+                                    || url.len() > MAX_URL_BYTES
+                                    || url.len() as u64 > urls.remaining
+                                    || self.base_url.as_ref().is_some_and(|b| b.as_str().len() > MAX_URL_BYTES)
+                                {
                                     self.import_references_dropped += 1;
+                                    continue;
                                 }
-                                let resolved = self
-                                    .base_url
-                                    .as_ref()
-                                    .and_then(|b| b.join(&url).ok())
-                                    .map_or(url, |u| u.to_string());
-                                out.push(CssRule::Import { url: resolved });
+                                let joined = self.base_url.as_ref().and_then(|b| b.join(url).ok());
+                                let resolved = joined.as_ref().map_or(url, Url::as_str);
+                                if resolved.len() > MAX_URL_BYTES || !urls.reserve(url.len() + resolved.len()) {
+                                    self.import_references_dropped += 1;
+                                    continue;
+                                }
+                                self.import_references.push(url.to_owned());
+                                out.push(CssRule::Import {
+                                    url: resolved.to_owned(),
+                                });
                             }
                         }
                         _ => out.push(CssRule::Unsupported(name)),
@@ -248,22 +296,26 @@ impl StyleSheet {
     }
 }
 
-fn collect_images(values: &[ComponentValue], out: &mut Vec<String>, seen: &mut HashSet<String>) {
-    fn add(url: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
-        if out.len() < MAX_IMAGE_REFERENCES && !seen.contains(url) {
-            seen.insert(url.to_owned());
+fn collect_images(values: &[ComponentValue], out: &mut Vec<String>, urls: &mut SheetUrls) {
+    fn add(url: &str, out: &mut Vec<String>, urls: &mut SheetUrls) {
+        if out.len() < MAX_IMAGE_REFERENCES
+            && url.len() <= MAX_URL_BYTES
+            && !urls.seen_images.contains(url)
+            && urls.reserve(url.len())
+        {
+            urls.seen_images.insert(url.to_owned());
             out.push(url.to_owned())
         }
     }
     for value in values {
         match value {
-            ComponentValue::Token(Token::Url(url)) => add(url, out, seen),
+            ComponentValue::Token(Token::Url(url)) => add(url, out, urls),
             ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
                 if let Some(ComponentValue::Token(Token::String(url))) = args.iter().find(|v| !v.is_whitespace()) {
-                    add(url, out, seen);
+                    add(url, out, urls);
                 }
             }
-            ComponentValue::Function { args, .. } => collect_images(args, out, seen),
+            ComponentValue::Function { args, .. } => collect_images(args, out, urls),
             _ => {}
         }
     }
@@ -305,10 +357,41 @@ mod tests {
         let css: String = (0..MAX_IMPORT_REFERENCES + 100)
             .map(|i| format!("@import 'i{i}.css';"))
             .collect();
-        let sheet = StyleSheet::parse(&css, Origin::Author, None, QuirksMode::NoQuirks);
+        let base = Url::parse(&format!("https://example.test/{}/", "a".repeat(4096))).unwrap();
+        let sheet = StyleSheet::parse(&css, Origin::Author, Some(base), QuirksMode::NoQuirks);
         assert_eq!(sheet.import_references.len(), MAX_IMPORT_REFERENCES);
+        assert_eq!(sheet.imports().len(), MAX_IMPORT_REFERENCES);
         assert_eq!(sheet.import_references[..2], ["i0.css", "i1.css"]);
         assert_eq!(sheet.import_references_dropped, 100);
+    }
+
+    #[test]
+    fn both_import_views_and_nested_images_spend_the_same_bytes() {
+        let base = Url::parse(&format!("https://example.test/{}/", "a".repeat(4096))).unwrap();
+        let cost = (base.as_str().len() + 2) as u64; // "x" plus the expanded URL
+        for initial in [cost - 1, cost, cost + 1] {
+            let mut budget = initial;
+            let sheet = StyleSheet::parse_with_url_budget(
+                "@import 'x'; @import 'y'; @media screen { p { background: url(a) } }",
+                Origin::Author,
+                Some(base.clone()),
+                QuirksMode::NoQuirks,
+                &mut budget,
+            );
+            let imports = usize::from(initial >= cost);
+            assert_eq!(sheet.imports().len(), imports);
+            assert_eq!(sheet.import_references.len(), imports);
+            assert_eq!(sheet.import_references_dropped, 2 - imports);
+            assert_eq!(sheet.image_references.len(), usize::from(initial != cost));
+            let kept = sheet.imports().iter().map(|u| u.len()).sum::<usize>()
+                + sheet
+                    .import_references
+                    .iter()
+                    .chain(&sheet.image_references)
+                    .map(String::len)
+                    .sum::<usize>();
+            assert_eq!(initial - budget, kept as u64);
+        }
     }
 
     /// Each image reference once, at most MAX_IMAGE_REFERENCES (T32 review B2: a sheet of

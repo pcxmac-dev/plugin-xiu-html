@@ -43,6 +43,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lhtml_css::media::{ColorScheme, MediaContext};
+use lhtml_css::stylesheet::MAX_URL_BYTES;
 use lhtml_css::syntax::{ComponentValue, parse_component_values};
 use lhtml_css::{Origin, StyleMap, StyleSheet, Stylist};
 use lhtml_display_list::{DisplayList, Size};
@@ -67,9 +68,8 @@ pub const MAX_IMAGES: usize = 1024;
 /// The most distinct images one document's style sheets name that are fetched (nothing draws
 /// `background-image` yet; they have their own budget so they cannot spend the `img`s').
 pub const MAX_STYLE_IMAGES: usize = 256;
-/// The most bytes one load brings in, the document and every reply together (Q6 of the T32
-/// review, proposed): beside the 64 MiB per file, so 256 sheets and 1,024 images of 64 MiB
-/// each cannot add up to tens of gigabytes.
+/// The document, replies (even refused ones) and URL metadata share this byte limit.
+/// Each file also has a separate 64 MiB ceiling.
 pub const MAX_LOAD_BYTES: u64 = 256 * 1024 * 1024;
 /// The most things not used that [`Diagnostics::missing`] lists; the rest are counted in
 /// [`Diagnostics::missing_dropped`].
@@ -218,7 +218,7 @@ pub enum RenderError {
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RenderError::DocumentTooLarge => f.write_str("document exceeds 64 MiB"),
+            RenderError::DocumentTooLarge => f.write_str("document exceeds 64 MiB or its URL exceeds 1 MiB"),
             RenderError::UnsupportedMediaType(t) => write!(f, "cannot render a {t} document"),
         }
     }
@@ -230,7 +230,7 @@ impl std::error::Error for RenderError {}
 #[derive(Clone, Debug)]
 struct SheetEntry {
     sheet: Arc<StyleSheet>,
-    media: Option<Vec<ComponentValue>>,
+    media: Option<Arc<[ComponentValue]>>,
 }
 
 /// The images a document's `img` elements show.
@@ -411,7 +411,7 @@ impl<T: TextSystem + Send> Engine<T> {
         policy: &'p (dyn resource::ResourcePolicy + Sync),
         decode_data: bool,
     ) -> Result<Loading<'p>, RenderError> {
-        if input.bytes.len() as u64 > resource::MAX_FILE_BYTES {
+        if input.bytes.len() as u64 > resource::MAX_FILE_BYTES || input.base_url.as_str().len() > MAX_URL_BYTES {
             return Err(RenderError::DocumentTooLarge);
         }
         let essence = input
@@ -441,15 +441,29 @@ impl<T: TextSystem + Send> Engine<T> {
             quirks_mode: format!("{:?}", document.quirks_mode()),
             ..Diagnostics::default()
         };
-        if let Some(href) = document
+        let mut document_bytes = input.bytes.len() as u64 + document.url().as_str().len() as u64;
+        let href = document
             .descendants(NodeId::DOCUMENT)
             .filter(|&n| document.is_html_element(n, "base"))
-            .find_map(|n| document.attr(n, "href"))
+            .find_map(|n| document.attr(n, "href"));
+        if document.base_url().as_str().len() > MAX_URL_BYTES || href.is_some_and(|h| h.len() > MAX_URL_BYTES) {
+            // As for any invalid base, keep styling and resolve against the
+            // document address. Do not expand the oversized reference again.
+            missing(&mut diagnostics, "", "base URL too long");
+            document.set_base_url(input.base_url.clone());
+        } else if let Some(href) = href
             && let Err(reason) = resource::resolve_reference(document.url(), href)
         {
-            missing(&mut diagnostics, href, reason);
+            let bytes = href.len().saturating_add(reason.len());
+            if bytes <= MAX_URL_BYTES {
+                document_bytes += bytes as u64;
+                missing(&mut diagnostics, href, reason);
+            } else {
+                diagnostics.missing_dropped += 1;
+            }
             document.set_base_url(input.base_url.clone());
         }
+        document_bytes += document.base_url().as_str().len() as u64;
         let elements = elements::Elements::discover(&mut document);
         let session = DocumentSession {
             elements,
@@ -475,7 +489,7 @@ impl<T: TextSystem + Send> Engine<T> {
                 diagnostics,
             },
         };
-        Ok(Loading::new(session, policy, input.bytes.len() as u64, decode_data))
+        Ok(Loading::new(session, policy, document_bytes, decode_data))
     }
 
     /// The incremental relayout hook: renders a loaded document for a new viewport without

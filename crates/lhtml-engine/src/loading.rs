@@ -7,8 +7,8 @@
 //!   whichever and however many sheets name it (at most [`MAX_STYLE_IMAGES`]); a sheet keeps
 //!   at most [`lhtml_css::MAX_IMPORT_REFERENCES`] `@import`s, and none is discovered once the
 //!   sheets are all placed;
-//! - bytes: every reply's bytes count against [`MAX_LOAD_BYTES`], kept or refused; once it
-//!   is spent every outstanding and later request is refused without being asked for.
+//! - bytes: URL expansion, retained metadata and every reply count against [`MAX_LOAD_BYTES`],
+//!   kept or refused. Once spent, outstanding and later requests are refused without a fetch.
 //!   [`Engine::load`], and a host that fetches one request at a time (or keeps a byte bound
 //!   on what is in flight) and checks [`Loading::is_pending`] before each fetch, reads at
 //!   most the budget and the one reply that crossed it;
@@ -22,6 +22,16 @@ use std::collections::{BTreeMap, HashSet};
 
 fn over_budget() -> String {
     format!("the page's resources exceed {} MiB", MAX_LOAD_BYTES / (1024 * 1024))
+}
+
+/// Reserve before policy, deduplication or insertion, including denied requests.
+/// At peak an image has the URL in the distinct set, cache key and value, resource
+/// key and value, and the node's ImageInfo. Allow four more for a request
+/// snapshot, layout box, fragment and display list. The same allowance covers
+/// pending indexes, diagnostics and sheet bases. Count an initiator in the
+/// shared request and one in a snapshot. Never refund on refusal or completion.
+fn request_bytes(url: &Url, initiator: &Url) -> u64 {
+    10 * url.as_str().len() as u64 + 2 * initiator.as_str().len() as u64
 }
 
 /// The synchronous caller's resolver makes its own policy decision inside fetch.
@@ -48,20 +58,14 @@ pub enum Step {
 #[derive(Clone)]
 struct SheetSlot {
     path: Vec<usize>,
-    ancestors: Vec<Url>,
-    media: Option<Vec<ComponentValue>>,
+    ancestors: Vec<Arc<Url>>,
+    media: Option<Arc<[ComponentValue]>>,
 }
 
 enum Target {
     Sheet(SheetSlot),
     /// An `img`; an image a style sheet names has no target (nothing draws it yet).
     Image(Option<NodeId>),
-}
-
-struct Discovery {
-    base: Url,
-    reference: String,
-    target: Target,
 }
 
 #[derive(Clone)]
@@ -74,9 +78,9 @@ pub struct Loading<'p> {
     session: Option<DocumentSession>,
     policy: &'p (dyn ResourcePolicy + Sync),
     /// Outstanding requests in the order they were discovered, by sequence number.
-    pending: BTreeMap<u64, ResourceRequest>,
+    pending: BTreeMap<u64, Arc<ResourceRequest>>,
     /// Each outstanding request's sequence number and what its reply goes to.
-    targets: HashMap<ResourceRequest, (u64, Vec<Target>)>,
+    targets: HashMap<Arc<ResourceRequest>, (u64, Vec<Target>)>,
     /// The sequence numbers of the outstanding requests for each URL ([`Loading::supply`]).
     pending_by_url: HashMap<Url, Vec<u64>>,
     /// How many outstanding requests are for style sheets ([`Loading::styles_ready`]).
@@ -93,8 +97,11 @@ pub struct Loading<'p> {
     /// The sheets whose image references were discovered, by their address (each is held by
     /// `cache` or `sheets` for the load's life, so an address is never reused).
     sheets_with_images: HashSet<usize>,
-    /// Bytes the replies may still bring ([`MAX_LOAD_BYTES`] at the start).
+    /// Bytes left for reply payloads and URL metadata.
     budget: u64,
+    /// Stop expanding references after the first reservation that cannot fit.
+    /// Already approved requests may still use the remaining reply bytes.
+    urls_full: bool,
     /// The most bytes one reply may bring ([`resource::MAX_FILE_BYTES`]).
     max_resource: u64,
     dirty: bool,
@@ -123,32 +130,42 @@ impl<'p> Loading<'p> {
             style_image_urls: HashSet::new(),
             sheets_with_images: HashSet::new(),
             budget: MAX_LOAD_BYTES.saturating_sub(document_bytes),
+            urls_full: false,
             max_resource: resource::MAX_FILE_BYTES,
             dirty: true,
         };
         let doc = &load.session.as_ref().unwrap().document;
         let base = doc.base_url().clone();
+        let initiator = doc.url().clone();
         let nodes: Vec<_> = doc.descendants(NodeId::DOCUMENT).collect();
         for (index, node) in nodes.into_iter().enumerate() {
             let doc = &load.session.as_ref().unwrap().document;
             let slot = || SheetSlot {
                 path: vec![index],
                 ancestors: Vec::new(),
-                media: doc.attr(node, "media").map(parse_component_values),
+                media: doc.attr(node, "media").map(|s| parse_component_values(s).into()),
             };
             if doc.is_html_element(node, "style") {
                 let kind = doc.attr(node, "type").unwrap_or("").trim();
                 if kind.is_empty() || kind.eq_ignore_ascii_case("text/css") {
                     if load.sheet_count == MAX_STYLE_SHEETS {
-                        load.missing(base.as_str(), "too many style sheets");
+                        if load.reserve_urls(base.as_str().len() as u64) {
+                            load.missing(base.as_str(), "too many style sheets");
+                        }
                         continue;
                     }
                     let slot = slot();
-                    let sheet = StyleSheet::parse(
+                    // Inline sheet base plus the two possible import diagnostics.
+                    if !load.reserve_urls(3 * base.as_str().len() as u64) {
+                        continue;
+                    }
+                    let doc = &load.session.as_ref().unwrap().document;
+                    let sheet = StyleSheet::parse_with_url_budget(
                         &doc.text_content(node),
                         Origin::Author,
                         Some(base.clone()),
                         doc.quirks_mode(),
+                        &mut load.budget,
                     );
                     load.sheet_count += 1;
                     load.add_sheet(slot, Arc::new(sheet));
@@ -175,16 +192,29 @@ impl<'p> Loading<'p> {
                     continue;
                 };
                 if let Some(reference) = reference {
-                    let d = Discovery {
-                        base: base.clone(),
-                        reference: reference.into(),
-                        target,
-                    };
-                    load.discover(d, true);
+                    if reference.len() > MAX_URL_BYTES {
+                        load.missing("", "resource reference too long");
+                        continue;
+                    }
+                    let reference = reference.to_owned();
+                    load.discover(&base, &reference, target, &initiator);
                 }
             }
         }
+        if load.budget == 0 {
+            load.refuse_pending();
+        }
         load
+    }
+
+    fn reserve_urls(&mut self, bytes: u64) -> bool {
+        if self.urls_full || bytes > self.budget {
+            self.urls_full = true;
+            self.missing("", &over_budget());
+            return false;
+        }
+        self.budget -= bytes;
+        true
     }
 
     fn missing(&mut self, url: &str, reason: &str) {
@@ -205,17 +235,33 @@ impl<'p> Loading<'p> {
         changed
     }
 
-    fn discover(&mut self, d: Discovery, from_document: bool) {
-        let url = match resource::resolve_reference(&d.base, &d.reference) {
+    fn discover(&mut self, base: &Url, reference: &str, target: Target, initiator: &Url) {
+        // Even a refused or normalized-short address can require copying the base.
+        if !self.reserve_urls(base.as_str().len() as u64) {
+            return;
+        }
+        let url = match resource::resolve_reference(base, reference) {
             Ok(url) => url,
             Err(e) => {
-                self.missing(&d.reference, &e);
+                // A local refusal may embed the expanded address in its reason.
+                if e.len() > MAX_URL_BYTES {
+                    self.missing("", "resolved URL too long");
+                } else if self.reserve_urls(reference.len() as u64 + e.len() as u64) {
+                    self.missing(reference, &e);
+                }
                 return;
             }
         };
-        let destination = match &d.target {
+        if url.as_str().len() > MAX_URL_BYTES {
+            self.missing("", "resolved URL too long");
+            return;
+        }
+        if !self.reserve_urls(request_bytes(&url, initiator)) {
+            return;
+        }
+        let destination = match &target {
             Target::Sheet(slot) => {
-                if slot.ancestors.contains(&url) {
+                if slot.ancestors.iter().any(|u| **u == url) {
                     return;
                 }
                 if self.sheet_count >= MAX_STYLE_SHEETS || slot.path.len() > MAX_IMPORT_DEPTH + 1 {
@@ -244,33 +290,29 @@ impl<'p> Loading<'p> {
                 Destination::Image
             }
         };
-        let initiator = if from_document {
-            self.session.as_ref().unwrap().document.url().clone()
-        } else {
-            d.base
-        };
         let request = ResourceRequest {
             url,
             destination,
-            initiator: Some(initiator),
+            initiator: Some(initiator.clone()),
         };
         if let Decision::Deny(reason) = self.policy.decide(&request) {
             self.missing(request.url.as_str(), &format!("denied: {reason}"));
         } else if let Some(asset) = self.cache.get(&request).cloned() {
-            self.apply(&request, d.target, &asset);
+            self.apply(&request, target, &asset);
         } else if let Some((_, targets)) = self.targets.get_mut(&request) {
-            if !matches!(d.target, Target::Image(None)) {
-                targets.push(d.target);
+            if !matches!(target, Target::Image(None)) {
+                targets.push(target);
             }
         } else if self.budget == 0 {
             self.missing(request.url.as_str(), &over_budget());
         } else {
-            let targets = match d.target {
+            let targets = match target {
                 Target::Image(None) => Vec::new(),
                 target => vec![target],
             };
             let seq = self.next_request;
             self.next_request += 1;
+            let request = Arc::new(request);
             self.targets.insert(request.clone(), (seq, targets));
             self.pending_by_url.entry(request.url.clone()).or_default().push(seq);
             self.pending_styles += usize::from(request.destination == Destination::Style);
@@ -337,7 +379,7 @@ impl<'p> Loading<'p> {
         let requests: Vec<_> = std::mem::take(&mut self.pending).into_values().collect();
         for request in requests {
             let targets = self.take_pending(&request).unwrap_or_default();
-            self.cache.insert(request.clone(), refused.clone());
+            self.cache.insert(request.as_ref().clone(), refused.clone());
             if targets.is_empty() {
                 self.missing(request.url.as_str(), &over_budget());
             }
@@ -361,36 +403,24 @@ impl<'p> Loading<'p> {
             }
             let mut child = slot.clone();
             child.path.push(index);
-            self.discover(
-                Discovery {
-                    base: base.clone(),
-                    reference: reference.clone(),
-                    target: Target::Sheet(child),
-                },
-                false,
-            );
+            self.discover(base, reference, Target::Sheet(child), base);
         }
         // a sheet linked many times names its images once
         if self.sheets_with_images.insert(Arc::as_ptr(&sheet) as usize) {
             if sheet.import_references_dropped > 0 {
-                self.missing(
-                    base.as_str(),
-                    &format!(
-                        "{} @imports past the first {} not loaded",
-                        sheet.import_references_dropped,
+                let dropped = sheet.import_references_dropped;
+                let reason = if sheet.import_references.len() == lhtml_css::MAX_IMPORT_REFERENCES {
+                    format!(
+                        "{dropped} @imports past the first {} not loaded",
                         lhtml_css::MAX_IMPORT_REFERENCES
-                    ),
-                );
+                    )
+                } else {
+                    format!("{dropped} @imports not loaded: URL limit")
+                };
+                self.missing(base.as_str(), &reason);
             }
             for reference in &sheet.image_references {
-                self.discover(
-                    Discovery {
-                        base: base.clone(),
-                        reference: reference.clone(),
-                        target: Target::Image(None),
-                    },
-                    false,
-                );
+                self.discover(base, reference, Target::Image(None), base);
             }
         }
         slot.path.push(usize::MAX);
@@ -405,7 +435,7 @@ impl<'p> Loading<'p> {
 
     /// A snapshot of unfulfilled, policy-approved requests, stylesheets first.
     pub fn requests(&self) -> Vec<ResourceRequest> {
-        let mut requests: Vec<_> = self.pending.values().cloned().collect();
+        let mut requests: Vec<_> = self.pending.values().map(|r| r.as_ref().clone()).collect();
         requests.sort_by_key(|request| request.destination != Destination::Style);
         requests
     }
@@ -454,12 +484,16 @@ impl<'p> Loading<'p> {
                 return Err(over_budget());
             }
             if request.destination == Destination::Style {
-                return Ok(Asset::Sheet(Arc::new(StyleSheet::parse(
+                let mut remaining = budget - spent;
+                let sheet = StyleSheet::parse_with_url_budget(
                     &css_text(&resource.bytes),
                     Origin::Author,
                     Some(request.url.clone()),
                     session.document.quirks_mode(),
-                ))));
+                    &mut remaining,
+                );
+                spent = budget - remaining;
+                return Ok(Asset::Sheet(Arc::new(sheet)));
             }
             let size = intrinsic_size(&resource.bytes).ok_or_else(|| match sniff(&resource.bytes) {
                 Some(format) => format!("a {} image whose size could not be read", format.media_type()),
@@ -506,7 +540,7 @@ impl<'p> Loading<'p> {
         match (target, asset) {
             (_, Err(reason)) => self.missing(request.url.as_str(), reason),
             (Target::Sheet(mut slot), Ok(Asset::Sheet(sheet))) => {
-                slot.ancestors.push(request.url.clone());
+                slot.ancestors.push(Arc::new(request.url.clone()));
                 self.add_sheet(slot, sheet.clone());
             }
             (Target::Image(Some(node)), Ok(Asset::Image(info))) => {
@@ -573,6 +607,87 @@ mod tests {
 
     fn missing_count(load: &Loading) -> usize {
         load.session.as_ref().unwrap().rendered.diagnostics.missing.len()
+    }
+
+    #[test]
+    fn expanded_addresses_share_the_load_budget_even_when_denied() {
+        let engine = Engine::with_fixed_font();
+        for (root, allowed) in [("file:///site/", true), ("https://example.test/", false)] {
+            let base = Url::parse(&format!("{root}{}/", "a".repeat(4096))).unwrap();
+            let expanded = base.join("a").unwrap();
+            let mut load = begin(&engine, "");
+            let cost = base.as_str().len() as u64 + request_bytes(&expanded, &base);
+            load.budget = 2 * cost + 1;
+            for name in ["a", "b", "c", "d", "e"] {
+                let target = if name == "a" {
+                    Target::Sheet(SheetSlot {
+                        path: vec![0],
+                        ancestors: vec![],
+                        media: None,
+                    })
+                } else {
+                    Target::Image(None)
+                };
+                load.discover(&base, name, target, &base);
+            }
+            let diagnostics = &load.session.as_ref().unwrap().rendered.diagnostics;
+            let pending_bytes: usize = load.pending.values().map(|request| request.url.as_str().len()).sum();
+            let denied_bytes: usize = diagnostics.missing.iter().map(|m| m.url.len()).sum();
+            assert_eq!(pending_bytes + denied_bytes, 2 * expanded.as_str().len());
+            assert_eq!(load.requests().len(), if allowed { 2 } else { 0 });
+            assert_eq!(load.style_image_urls.len(), 1);
+            assert_eq!(load.reply_limit(), 1);
+            assert_eq!(diagnostics.missing.iter().filter(|m| m.url.is_empty()).count(), 3);
+        }
+    }
+
+    #[test]
+    fn oversized_bases_do_not_multiply_or_hide_inline_styles() {
+        let engine = Engine::with_fixed_font();
+        let long = "x".repeat(MAX_URL_BYTES);
+        let input = DocumentInput::html("", url(&long));
+        assert!(matches!(
+            engine.begin(&input, Viewport::new(100., 100.)),
+            Err(RenderError::DocumentTooLarge)
+        ));
+        // The authored spelling fits, the expanded base does not.
+        let html = format!("<base href='{long}'><style>p {{ color:red }}</style><img src=x>");
+        let load = begin(&engine, &html);
+        assert_eq!(load.document().unwrap().base_url(), &url("index.html"));
+        assert_eq!(load.sheets.len(), 1);
+        assert_eq!(load.requests()[0].url, url("x"));
+        let missing = &load.session.as_ref().unwrap().rendered.diagnostics.missing;
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].url.is_empty());
+    }
+
+    #[test]
+    fn import_slots_share_their_media_tokens() {
+        let engine = Engine::with_fixed_font();
+        let html = format!("<style media='{}'>@import 'a'; @import 'b';</style>", "x".repeat(4096));
+        let load = begin(&engine, &html);
+        let shared = load.sheets.values().next().unwrap().media.as_ref().unwrap();
+        assert_eq!(load.targets.len(), 2);
+        for (_, targets) in load.targets.values() {
+            let [Target::Sheet(slot)] = targets.as_slice() else {
+                panic!("expected one import")
+            };
+            assert!(Arc::ptr_eq(shared, slot.media.as_ref().unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_long_base_can_cross_the_individual_url_limit() {
+        let engine = Engine::with_fixed_font();
+        let prefix = url("").as_str().len();
+        let base = "a".repeat(MAX_URL_BYTES - prefix - 2);
+        let html = format!("<base href='{base}/'><img src=x><img src=xx>");
+        let load = begin(&engine, &html);
+        assert_eq!(load.image_urls.len(), 1);
+        assert_eq!(load.pending[&0].url.as_str().len(), MAX_URL_BYTES);
+        let diagnostics = &load.session.as_ref().unwrap().rendered.diagnostics;
+        assert_eq!(diagnostics.missing.len(), 1);
+        assert!(diagnostics.missing[0].url.is_empty());
     }
 
     /// B2: one sheet of twenty thousand references, linked 256 times. 0.2.0's first build
@@ -728,12 +843,16 @@ mod tests {
         let engine = Engine::with_fixed_font();
         let input = DocumentInput::html("<link rel=stylesheet href=a.css>", url("index.html"));
         let css = "@import 'data:;base64,YWJjZA==';";
+        // The sheet keeps both spellings, then discovery joins and reserves the request.
+        let data = Url::parse("data:;base64,YWJjZA==").unwrap();
+        let base = url("a.css");
+        let metadata = 2 * data.as_str().len() as u64 + base.as_str().len() as u64 + request_bytes(&data, &base);
         for decode_data in [false, true] {
             for remaining in [3, 4] {
                 let mut load = engine
                     .begin_loading(&input, Viewport::new(100., 100.), &resource::LocalOnly, decode_data)
                     .unwrap();
-                load.budget = css.len() as u64 + remaining;
+                load.budget = css.len() as u64 + metadata + remaining;
                 let mut site = MemoryResolver::new();
                 site.insert(&url("a.css"), Some("text/css"), css);
                 let resolver: Box<dyn ResourceResolver> = Box::new(resource::PolicyResolver::local_only(site));
