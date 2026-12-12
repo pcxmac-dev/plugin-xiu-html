@@ -1169,7 +1169,11 @@ impl TreeBuilder {
             }
             Token::StartTag(tag) if tag.name == "html" => self.in_body(Token::StartTag(tag), switch),
             Token::EndTag(tag) if tag.name == "html" => {
-                self.mode = InsertionMode::AfterAfterBody;
+                if self.context.is_some() {
+                    self.error("html end tag after body in fragment");
+                } else {
+                    self.mode = InsertionMode::AfterAfterBody;
+                }
                 Step::Done
             }
             Token::Eof => Step::Done,
@@ -1702,6 +1706,22 @@ mod tests {
     #[test]
     fn an_empty_document_still_has_html_head_and_body() {
         assert_eq!(dump(""), "| <html>\n|   <head>\n|   <body>\n");
+    }
+
+    #[test]
+    fn comment_after_html_end_tag_stays_in_html_fragment() {
+        use crate::{QualName, parse_fragment};
+        let parsed = parse_fragment(
+            QualName::html("html"),
+            "</html><!--tail-->",
+            "about:blank".parse().unwrap(),
+            &ParseOptions::default(),
+        );
+        assert_eq!(
+            parsed.document.dump_children(parsed.root),
+            "| <head>\n| <body>\n| <!-- tail -->\n"
+        );
+        assert_eq!(parsed.errors.len(), 1);
     }
 
     #[test]

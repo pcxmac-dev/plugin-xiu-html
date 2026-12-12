@@ -67,7 +67,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests7.dat | trees | 34 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests8.dat | trees | 10 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests9.dat | trees | 27 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests_innerHTML_1.dat | trees | 80 | 1 | 0 | 98.8% |
+| upstream/tree-construction/tests_innerHTML_1.dat | trees | 81 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tricky01.dat | trees | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/void-in-phrasing.dat | trees | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | trees | 52 | 0 | 0 | 100.0% |
@@ -124,11 +124,11 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tests3.dat | tree-errors | 22 | 2 | 0 | 91.7% |
 | upstream/tree-construction/tests4.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests5.dat | tree-errors | 16 | 0 | 1 | 94.1% |
-| upstream/tree-construction/tests6.dat | tree-errors | 39 | 13 | 0 | 75.0% |
+| upstream/tree-construction/tests6.dat | tree-errors | 40 | 12 | 0 | 76.9% |
 | upstream/tree-construction/tests7.dat | tree-errors | 31 | 3 | 0 | 91.2% |
 | upstream/tree-construction/tests8.dat | tree-errors | 9 | 1 | 0 | 90.0% |
 | upstream/tree-construction/tests9.dat | tree-errors | 19 | 8 | 0 | 70.4% |
-| upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 75 | 6 | 0 | 92.6% |
+| upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 76 | 5 | 0 | 93.8% |
 | upstream/tree-construction/tricky01.dat | tree-errors | 3 | 6 | 0 | 33.3% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | tree-errors | 44 | 8 | 0 | 84.6% |

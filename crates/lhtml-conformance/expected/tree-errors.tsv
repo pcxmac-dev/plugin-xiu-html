@@ -1517,7 +1517,7 @@ pass	upstream/tree-construction/tests6.dat#41
 fail	upstream/tree-construction/tests6.dat#42
 fail	upstream/tree-construction/tests6.dat#43
 pass	upstream/tree-construction/tests6.dat#44
-fail	upstream/tree-construction/tests6.dat#45
+pass	upstream/tree-construction/tests6.dat#45
 pass	upstream/tree-construction/tests6.dat#46
 fail	upstream/tree-construction/tests6.dat#47
 pass	upstream/tree-construction/tests6.dat#48
@@ -1677,7 +1677,7 @@ pass	upstream/tree-construction/tests_innerHTML_1.dat#75
 pass	upstream/tree-construction/tests_innerHTML_1.dat#76
 pass	upstream/tree-construction/tests_innerHTML_1.dat#77
 pass	upstream/tree-construction/tests_innerHTML_1.dat#78
-fail	upstream/tree-construction/tests_innerHTML_1.dat#79
+pass	upstream/tree-construction/tests_innerHTML_1.dat#79
 pass	upstream/tree-construction/tests_innerHTML_1.dat#8
 pass	upstream/tree-construction/tests_innerHTML_1.dat#80
 pass	upstream/tree-construction/tests_innerHTML_1.dat#81
