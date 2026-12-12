@@ -92,13 +92,13 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/adoption01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
 | upstream/tree-construction/adoption02.dat | tree-errors | 2 | 1 | 0 | 66.7% |
 | upstream/tree-construction/blocks.dat | tree-errors | 48 | 0 | 0 | 100.0% |
-| upstream/tree-construction/comments01.dat | tree-errors | 5 | 11 | 0 | 31.2% |
-| upstream/tree-construction/doctype01.dat | tree-errors | 15 | 22 | 0 | 40.5% |
-| upstream/tree-construction/domjs-unsafe.dat | tree-errors | 39 | 10 | 0 | 79.6% |
-| upstream/tree-construction/entities01.dat | tree-errors | 15 | 60 | 0 | 20.0% |
-| upstream/tree-construction/entities02.dat | tree-errors | 18 | 8 | 0 | 69.2% |
+| upstream/tree-construction/comments01.dat | tree-errors | 16 | 0 | 0 | 100.0% |
+| upstream/tree-construction/doctype01.dat | tree-errors | 37 | 0 | 0 | 100.0% |
+| upstream/tree-construction/domjs-unsafe.dat | tree-errors | 49 | 0 | 0 | 100.0% |
+| upstream/tree-construction/entities01.dat | tree-errors | 75 | 0 | 0 | 100.0% |
+| upstream/tree-construction/entities02.dat | tree-errors | 26 | 0 | 0 | 100.0% |
 | upstream/tree-construction/foreign-fragment.dat | tree-errors | 61 | 5 | 0 | 92.4% |
-| upstream/tree-construction/html5test-com.dat | tree-errors | 19 | 5 | 0 | 79.2% |
+| upstream/tree-construction/html5test-com.dat | tree-errors | 24 | 0 | 0 | 100.0% |
 | upstream/tree-construction/inbody01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/isindex.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/main-element.dat | tree-errors | 3 | 0 | 0 | 100.0% |
@@ -106,12 +106,12 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/menuitem-element.dat | tree-errors | 20 | 0 | 0 | 100.0% |
 | upstream/tree-construction/namespace-sensitivity.dat | tree-errors | 1 | 0 | 0 | 100.0% |
 | upstream/tree-construction/noscript01.dat | tree-errors | 18 | 0 | 0 | 100.0% |
-| upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 0 | 1 | 0 | 0.0% |
+| upstream/tree-construction/pending-spec-changes-plain-text-unsafe.dat | tree-errors | 1 | 0 | 0 | 100.0% |
 | upstream/tree-construction/pending-spec-changes.dat | tree-errors | 3 | 0 | 0 | 100.0% |
-| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 6 | 27 | 0 | 18.2% |
+| upstream/tree-construction/plain-text-unsafe.dat | tree-errors | 33 | 0 | 0 | 100.0% |
 | upstream/tree-construction/quirks01.dat | tree-errors | 4 | 0 | 0 | 100.0% |
 | upstream/tree-construction/ruby.dat | tree-errors | 21 | 0 | 0 | 100.0% |
-| upstream/tree-construction/scriptdata01.dat | tree-errors | 16 | 10 | 0 | 61.5% |
+| upstream/tree-construction/scriptdata01.dat | tree-errors | 26 | 0 | 0 | 100.0% |
 | upstream/tree-construction/scripted/adoption01.dat | tree-errors | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/ark.dat | tree-errors | 0 | 0 | 1 | 0.0% |
 | upstream/tree-construction/scripted/webkit01.dat | tree-errors | 0 | 0 | 2 | 0.0% |
@@ -119,36 +119,36 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/svg.dat | tree-errors | 8 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tables01.dat | tree-errors | 19 | 0 | 0 | 100.0% |
 | upstream/tree-construction/template.dat | tree-errors | 112 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests1.dat | tree-errors | 97 | 15 | 0 | 86.6% |
-| upstream/tree-construction/tests10.dat | tree-errors | 53 | 1 | 0 | 98.1% |
+| upstream/tree-construction/tests1.dat | tree-errors | 112 | 0 | 0 | 100.0% |
+| upstream/tree-construction/tests10.dat | tree-errors | 54 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests11.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests12.dat | tree-errors | 2 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests14.dat | tree-errors | 7 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests15.dat | tree-errors | 14 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests16.dat | tree-errors | 119 | 72 | 6 | 60.4% |
+| upstream/tree-construction/tests16.dat | tree-errors | 191 | 0 | 6 | 97.0% |
 | upstream/tree-construction/tests17.dat | tree-errors | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests18.dat | tree-errors | 36 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests19.dat | tree-errors | 103 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests2.dat | tree-errors | 45 | 18 | 0 | 71.4% |
+| upstream/tree-construction/tests2.dat | tree-errors | 63 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests20.dat | tree-errors | 64 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests21.dat | tree-errors | 14 | 9 | 0 | 60.9% |
+| upstream/tree-construction/tests21.dat | tree-errors | 23 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests22.dat | tree-errors | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests23.dat | tree-errors | 5 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests24.dat | tree-errors | 8 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests25.dat | tree-errors | 26 | 0 | 0 | 100.0% |
-| upstream/tree-construction/tests26.dat | tree-errors | 18 | 2 | 0 | 90.0% |
+| upstream/tree-construction/tests26.dat | tree-errors | 20 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests3.dat | tree-errors | 24 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests4.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests5.dat | tree-errors | 16 | 0 | 1 | 94.1% |
-| upstream/tree-construction/tests6.dat | tree-errors | 50 | 2 | 0 | 96.2% |
+| upstream/tree-construction/tests6.dat | tree-errors | 52 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests7.dat | tree-errors | 34 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests8.dat | tree-errors | 10 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests9.dat | tree-errors | 27 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tests_innerHTML_1.dat | tree-errors | 81 | 0 | 0 | 100.0% |
 | upstream/tree-construction/tricky01.dat | tree-errors | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/void-in-phrasing.dat | tree-errors | 13 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit01.dat | tree-errors | 43 | 9 | 0 | 82.7% |
-| upstream/tree-construction/webkit02.dat | tree-errors | 42 | 6 | 1 | 85.7% |
+| upstream/tree-construction/webkit01.dat | tree-errors | 51 | 1 | 0 | 98.1% |
+| upstream/tree-construction/webkit02.dat | tree-errors | 43 | 5 | 1 | 87.8% |
 | local/tokenizer/local.test | tokens | 10 | 0 | 0 | 100.0% |
 | upstream/tokenizer/contentModelFlags.test | tokens | 24 | 0 | 0 | 100.0% |
 | upstream/tokenizer/domjs.test | tokens | 59 | 0 | 0 | 100.0% |
@@ -191,6 +191,29 @@ Tree dumps sort qualified attribute name strings by UTF-16 code units. Tree diag
 beyond the parser's retention limit. Tokenizer cases initialize the last start tag without consuming
 input. Legacy unlocated `ParseError` markers can only earn a skip for diagnostics when their count
 and any structured expectations match. This corpus uses structured expectations.
+
+## How the tree fixtures count errors
+
+The tree README requires “one line per parse error that a conformant checker would return” in
+`#errors`. It also describes `#new-errors` as “adding more errors to the expected number of
+errors.” That wording, added in `4fffa16`, conflicts with subsequent fixture maintenance.
+[Pinned tree format](https://github.com/html5lib/html5lib-tests/blob/9329e64/tree-construction/README.md)
+
+Commit `3438ae3` settles the count for this revision: “Currently, the number of errors in the
+`#errors` section of the test is the correct number of errors.” It added an EOF diagnostic to
+the legacy list while keeping the same occurrence in the new list. Commit `8d9655a` did the same
+for repeated NULs. Commit `71bd617` introduced the new entries to identify standard error codes.
+[EOF correction](https://github.com/html5lib/html5lib-tests/commit/3438ae3),
+[NUL correction](https://github.com/html5lib/html5lib-tests/commit/8d9655a),
+[named errors](https://github.com/html5lib/html5lib-tests/commit/71bd617).
+
+The harness requires the exact total from the nonblank `#errors` lines. Each nonblank
+`#new-errors` line replaces the description of one occurrence within that total and must match
+one emitted code. The remaining legacy entries still count, regardless of their wording.
+For example, `comments01.dat` case 3 requires two errors, one of them `eof-in-comment`.
+The pending table-text fixture with three NULs requires three separate
+`unexpected-null-character` emissions among its 18 errors. The tree comparison checks counts
+and annotated codes. The tokenizer suite also checks locations and emission order.
 
 ## Reproducing the ratchet
 

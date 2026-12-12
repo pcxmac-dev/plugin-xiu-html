@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use lhtml_dom::{Namespace, QualName};
-use lhtml_parse::{ParseOptions, parse_fragment, parse_str};
+use lhtml_parse::{ParseError, ParseOptions, parse_fragment, parse_str};
 
 use crate::{Case, Outcome};
 
@@ -52,9 +52,9 @@ fn run_case(ordinal: usize, lines: &[&str], scripted_directory: bool) -> Result<
         .get("#errors")
         .ok_or("missing #errors")?
         .iter()
-        .chain(sections.get("#new-errors").into_iter().flatten())
         .filter(|line| !line.trim().is_empty())
         .count();
+    let annotations = sections.get("#new-errors").map(Vec::as_slice).unwrap_or_default();
     if sections.contains_key("#script-on") && sections.contains_key("#script-off") {
         return Err("conflicting scripting flags".into());
     }
@@ -86,19 +86,25 @@ fn run_case(ordinal: usize, lines: &[&str], scripted_directory: bool) -> Result<
     }
 
     let url = "about:blank".parse().expect("valid static URL");
-    let options = ParseOptions::default();
-    let (dump, error_count, limit) = if let Some(context) = context {
+    let mut options = ParseOptions::default();
+    if !annotations.is_empty() {
+        // A named occurrence may come after the usual retention limit.
+        options.max_errors = options.max_errors.max(expected_errors);
+    }
+    let (dump, errors, dropped, limit) = if let Some(context) = context {
         let parsed = parse_fragment(context, &data, url, &options);
         (
             parsed.document.dump_children(parsed.root),
-            parsed.errors.len() + parsed.errors_dropped,
+            parsed.errors,
+            parsed.errors_dropped,
             parsed.tree_limit,
         )
     } else {
         let parsed = parse_str(&data, url, &options);
         (
             parsed.document.dump(),
-            parsed.errors.len() + parsed.errors_dropped,
+            parsed.errors,
+            parsed.errors_dropped,
             parsed.tree_limit,
         )
     };
@@ -115,12 +121,36 @@ fn run_case(ordinal: usize, lines: &[&str], scripted_directory: bool) -> Result<
         id,
         label,
         output: compare_dump(expected, dump.strip_suffix('\n').unwrap_or(&dump)),
-        errors: if expected_errors == error_count {
-            Outcome::Pass
-        } else {
-            Outcome::Fail(format!("expected {expected_errors} errors, got {error_count}"))
-        },
+        errors: compare_errors(expected_errors, annotations, &errors, dropped),
     })
+}
+
+// #errors gives the total. Each #new-errors line names one occurrence within
+// that total (html5lib-tests 71bd617 and 3438ae3). Legacy descriptions are free text.
+fn compare_errors(expected: usize, annotations: &[&str], errors: &[ParseError], dropped: usize) -> Outcome {
+    let actual = errors.len() + dropped;
+    if expected != actual {
+        return Outcome::Fail(format!("expected {expected} errors, got {actual}"));
+    }
+    if !annotations.is_empty() {
+        let mut available = BTreeMap::new();
+        for error in errors {
+            *available.entry(error.code.name()).or_insert(0usize) += 1;
+        }
+        for line in annotations
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+        {
+            // Upstream prefixes codes with a parenthesized position or source range.
+            let code = line.split_once(") ").map_or(line, |(_, code)| code);
+            match available.get_mut(code) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => return Outcome::Fail(format!("missing #new-errors occurrence of {code}")),
+            }
+        }
+    }
+    Outcome::Pass
 }
 
 fn fragment_name(context: &str) -> Result<QualName, String> {
@@ -206,12 +236,27 @@ mod tests {
     }
 
     #[test]
-    fn missing_new_error_fails_even_when_old_count_matches() {
-        let source = "#data\n<p/>\n#errors\nunacknowledged slash\n#new-errors\n  \nextra diagnostic\n#document-fragment\ndiv\n#document\n| <p>";
-        let case = run(source).unwrap().pop().unwrap();
-        assert_eq!(case.output, Outcome::Pass);
-        assert_eq!(case.errors, Outcome::Fail("expected 2 errors, got 1".into()));
-        let source = source.replace("extra diagnostic\n", "");
+    fn new_error_codes_identify_distinct_occurrences_within_the_legacy_total() {
+        let source = "#data\n</aside><!--\n#errors\nignored end tag\nunfinished comment\n#new-errors\n  \n(1:13) eof-in-comment\n#document-fragment\ndiv\n#document\n| <!--  -->";
+        let verdict = |source: &str| run(source).unwrap().remove(0).errors;
+        assert_eq!(verdict(source), Outcome::Pass);
+        for wrong in [
+            source.replace("ignored end tag\n", ""),
+            source.replace("eof-in-comment", "eof-in-tag"),
+            source.replace("eof-in-comment", "eof-in-comment\n(1:13) eof-in-comment"),
+        ] {
+            assert!(matches!(verdict(&wrong), Outcome::Fail(_)));
+        }
+    }
+
+    #[test]
+    fn checks_named_occurrences_past_default_retention() {
+        let count = ParseOptions::default().max_errors;
+        let data = "</aside>".repeat(count);
+        let errors = "unmatched end tag\n".repeat(count);
+        let source = format!(
+            "#data\n{data}<!--\n#errors\n{errors}unfinished comment\n#new-errors\neof-in-comment\n#document-fragment\ndiv\n#document\n| <!--  -->"
+        );
         assert_eq!(run(&source).unwrap()[0].errors, Outcome::Pass);
     }
 
