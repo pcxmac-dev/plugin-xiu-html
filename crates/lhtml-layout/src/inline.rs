@@ -619,6 +619,12 @@ impl Layout<'_> {
                 return false;
             }
             let mut fragment = cx.build_line(block_style, spec, &mut open, atomics, cb.width);
+            if let Some(id) = spec.forced {
+                // A clearing br advances the next line below matching
+                // floats, including when it is alone on the line.
+                let floor = cx.floats.clear(tree.get(id).style.clear);
+                fragment.rect.height = fragment.rect.height.max(floor - fragment.rect.y);
+            }
             if empty {
                 fragment.rect.height = 0.0;
                 fragment.baseline = 0.0;
@@ -1072,6 +1078,7 @@ impl Layout<'_> {
         }
         LineFragment {
             rect: Rect { height, ..spec.band },
+            forced_break: spec.forced.is_some(),
             baseline,
             children,
         }
@@ -1141,14 +1148,15 @@ impl Layout<'_> {
                 }
                 Item::Break(_) => {
                     max = max.max(line - hang);
+                    min = min.max(unbreakable - hang);
                     (line, unbreakable, hang) = (0.0, 0.0, 0.0);
                 }
                 Item::Placeholder(_) => {}
                 Item::Atomic(b) => {
                     let (atomic_min, atomic_max) = self.outer_intrinsic_widths(b);
-                    min = min.max(atomic_min);
+                    min = min.max(unbreakable - hang);
                     line += atomic_max;
-                    unbreakable = 0.0;
+                    unbreakable = atomic_min;
                     hang = 0.0;
                 }
                 Item::Text(b, before) => {
@@ -1160,6 +1168,7 @@ impl Layout<'_> {
                                 || before == Boundary::Ordinary
                                 || before == Boundary::Emergency && style.overflow_wrap == OverflowWrap::Anywhere)
                         {
+                            min = min.max(unbreakable - hang);
                             unbreakable = 0.0;
                         }
                         let whole = &segment.whole;
@@ -1168,14 +1177,14 @@ impl Layout<'_> {
                                 && style.overflow_wrap != OverflowWrap::Anywhere)
                         {
                             unbreakable += whole.width;
-                            min = min.max(unbreakable - whole.trailing);
                         } else {
                             for (j, part) in segment.parts.iter().enumerate() {
                                 if j != 0 && (part.regular || style.overflow_wrap == OverflowWrap::Anywhere) {
+                                    min = min.max(unbreakable - hang);
                                     unbreakable = 0.0;
                                 }
                                 unbreakable += part.width;
-                                min = min.max(unbreakable - part.trailing);
+                                hang = part.trailing;
                             }
                         }
                         line += whole.width;
@@ -1185,6 +1194,9 @@ impl Layout<'_> {
             }
         }
         max = max.max(line - hang);
+        // Measure a word at the next break, after any closing inline
+        // margins. A negative end margin can reduce its contribution.
+        min = min.max(unbreakable - hang);
         (min, max.max(min))
     }
 }

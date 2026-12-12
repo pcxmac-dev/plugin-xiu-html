@@ -158,10 +158,19 @@ impl LengthPercentage {
     }
 }
 
-/// A specified `<length-percentage> | auto`.
+/// Intrinsic keywords supported on horizontal widths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntrinsicWidth {
+    MinContent,
+    MaxContent,
+    FitContent,
+}
+
+/// A specified length, percentage, auto or intrinsic width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LengthPercentageOrAuto {
     Auto,
+    Intrinsic(IntrinsicWidth),
     LengthPercentage(LengthPercentage),
 }
 
@@ -169,6 +178,7 @@ impl LengthPercentageOrAuto {
     pub fn compute(&self, cx: &LengthContext<'_>) -> ComputedLengthOrAuto {
         match self {
             LengthPercentageOrAuto::Auto => ComputedLengthOrAuto::Auto,
+            LengthPercentageOrAuto::Intrinsic(kind) => ComputedLengthOrAuto::Intrinsic(*kind),
             LengthPercentageOrAuto::LengthPercentage(lp) => ComputedLengthOrAuto::Length(lp.compute(cx)),
         }
     }
@@ -215,6 +225,7 @@ impl ComputedLength {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ComputedLengthOrAuto {
     Auto,
+    Intrinsic(IntrinsicWidth),
     Length(ComputedLength),
 }
 
@@ -226,7 +237,7 @@ impl ComputedLengthOrAuto {
     /// The used value against a basis, or `None` for `auto`.
     pub fn resolve(self, basis: Option<f32>) -> Option<f32> {
         match self {
-            ComputedLengthOrAuto::Auto => None,
+            ComputedLengthOrAuto::Auto | ComputedLengthOrAuto::Intrinsic(_) => None,
             ComputedLengthOrAuto::Length(l) => Some(l.resolve(basis)),
         }
     }

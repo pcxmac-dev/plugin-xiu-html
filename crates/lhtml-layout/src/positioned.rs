@@ -158,7 +158,7 @@ impl Layout<'_> {
             let width_limit = |v| content_size(v, s, dx);
             let height_limit = |v| content_size(v, s, dy);
             let w = resolve_size(s.width, width).map(width_limit).unwrap_or_else(|| {
-                if horizontal.both() {
+                if horizontal.both() && s.width.is_auto() {
                     horizontal.available()
                 } else {
                     self.shrink_to_fit(id, horizontal.available())

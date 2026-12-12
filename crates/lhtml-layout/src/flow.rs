@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
 use lhtml_css::properties::{BoxSizing, Clear, Direction, Display, Overflow};
-use lhtml_css::values::{ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone};
+use lhtml_css::values::{ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone, IntrinsicWidth};
 use lhtml_text::TextSystem;
 
 use crate::box_tree::{BoxId, BoxKind, BoxTree, ImageInfo};
@@ -385,7 +385,7 @@ impl Placement {
 /// A size property's used value: `None` for `auto`, or a percentage of an unknown basis.
 pub(crate) fn resolve_size(value: ComputedLengthOrAuto, basis: Option<f32>) -> Option<f32> {
     match value {
-        ComputedLengthOrAuto::Auto => None,
+        ComputedLengthOrAuto::Auto | ComputedLengthOrAuto::Intrinsic(_) => None,
         ComputedLengthOrAuto::Length(ComputedLength::Px(px)) => Some(px),
         // Percentages, including those in calc(), require a definite basis.
         ComputedLengthOrAuto::Length(length) => basis.map(|b| length.resolve(Some(b))),
@@ -583,10 +583,12 @@ impl Layout<'_> {
             .or_else(|| {
                 // Shared intrinsic width for floats (§10.3.5) and the outer
                 // auto table wrapper (§17.5.2.2).
-                (style.display == Display::Table).then(|| {
-                    let margin = margins_auto_zero(&style, cb.width);
-                    self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
-                })
+                (style.display == Display::Table || matches!(style.width, ComputedLengthOrAuto::Intrinsic(_))).then(
+                    || {
+                        let margin = margins_auto_zero(&style, cb.width);
+                        self.shrink_to_fit(id, available - margin.horizontal() - horizontal)
+                    },
+                )
             });
         let (width, margin_left, margin_right) =
             block_width(&style, cb.width, available, horizontal, specified, direction);
@@ -969,7 +971,11 @@ impl Layout<'_> {
     /// CSS 2.2 §§10.3.5, 10.3.7 and 10.3.9.
     pub(crate) fn shrink_to_fit(&mut self, id: BoxId, available: f32) -> f32 {
         let (min, max) = self.intrinsic_widths(id);
-        min.max(available.max(0.)).min(max)
+        match self.tree.get(id).style.width {
+            ComputedLengthOrAuto::Intrinsic(IntrinsicWidth::MinContent) => min,
+            ComputedLengthOrAuto::Intrinsic(IntrinsicWidth::MaxContent) => max,
+            _ => min.max(available.max(0.)).min(max),
+        }
     }
 
     pub(crate) fn independent_contents(&mut self, id: BoxId, cb: ContainingBlock) -> (Vec<Fragment>, f32) {
@@ -1031,7 +1037,14 @@ impl Layout<'_> {
                 let w = content_size(w, &style, horizontal);
                 (w, w)
             }
-            None => self.intrinsic_widths(id),
+            None => {
+                let (min, max) = self.intrinsic_widths(id);
+                match style.width {
+                    ComputedLengthOrAuto::Intrinsic(IntrinsicWidth::MinContent) => (min, min),
+                    ComputedLengthOrAuto::Intrinsic(IntrinsicWidth::MaxContent) => (max, max),
+                    _ => (min, max),
+                }
+            }
         };
         // An intrinsic contribution includes definite child constraints.
         // Percentages still have no basis during this pass.

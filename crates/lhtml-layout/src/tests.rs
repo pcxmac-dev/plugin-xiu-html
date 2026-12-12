@@ -966,6 +966,31 @@ fn relative_percentages_respect_the_length_limit() {
 mod table;
 
 #[test]
+fn clearing_break_keeps_later_floats_off_the_completed_line() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px;width:200px'>\
+         <div style='float:left;width:30px;height:40px'></div>\
+         <div style='float:right;width:30px;height:70px'></div>\
+         <br style='clear:left'><div id=a style='float:left;width:30px;height:10px'></div>\
+         <br style='clear:both'><div id=b style='float:left;width:30px;height:10px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(0., 40., 30., 10.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(0., 70., 30., 10.));
+}
+
+#[test]
+fn intrinsic_widths_include_projecting_inline_edges() {
+    for (width, expected) in [("min-content", 40.), ("fit-content", 70.), ("max-content", 90.)] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='width:70px;margin:0;font-size:10px'>\
+             <span id=p style='display:inline-block;width:{width}'>\
+             <span style='margin-inline:-10px -20px'>abcde fghijk</span></span>"
+        ));
+        assert_eq!(by_id(&laid, "p").width, expected, "{width}");
+    }
+}
+
+#[test]
 fn horizontal_logical_margins_compete_with_physical_margins_in_cascade_order() {
     let laid = lay_out(
         "<!doctype html><body style='margin:0;width:100px'>\

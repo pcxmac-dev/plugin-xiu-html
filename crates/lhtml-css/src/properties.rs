@@ -610,7 +610,7 @@ longhands! {
         inherited: false, initial: ComputedCornerRadius::ZERO, parse: parse_corner_radius, compute: compute_corner);
     /// `width`
     Width("width", width: LengthPercentageOrAuto => ComputedLengthOrAuto,
-        inherited: false, initial: ComputedLengthOrAuto::Auto, parse: parse_size, compute: compute_or_auto);
+        inherited: false, initial: ComputedLengthOrAuto::Auto, parse: parse_width, compute: compute_or_auto);
     /// `height`
     Height("height", height: LengthPercentageOrAuto => ComputedLengthOrAuto,
         inherited: false, initial: ComputedLengthOrAuto::Auto, parse: parse_size, compute: compute_or_auto);
@@ -938,6 +938,19 @@ fn parse_length_percentage_or_auto(input: &mut ValueParser<'_>) -> Option<Length
 
 fn parse_padding(input: &mut ValueParser<'_>) -> Option<LengthPercentage> {
     input.non_negative_length_percentage()
+}
+
+fn parse_width(input: &mut ValueParser<'_>) -> Option<LengthPercentageOrAuto> {
+    use crate::values::IntrinsicWidth::*;
+    let keywords = [
+        ("min-content", MinContent),
+        ("max-content", MaxContent),
+        ("fit-content", FitContent),
+    ];
+    input
+        .attempt(|p| keyword_of(p, &keywords))
+        .map(LengthPercentageOrAuto::Intrinsic)
+        .or_else(|| parse_size(input))
 }
 
 fn parse_size(input: &mut ValueParser<'_>) -> Option<LengthPercentageOrAuto> {

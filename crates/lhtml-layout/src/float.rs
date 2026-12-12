@@ -89,6 +89,7 @@ impl Floats {
         if let Some(Fragment::Box(prev)) = previous
             && prev.kind == FragmentKind::AnonymousBlock
             && let Some(Fragment::Line(line)) = prev.children.last_mut()
+            && !line.forced_break
             && prev.content.y + line.rect.y >= floor
         {
             let occupied = line

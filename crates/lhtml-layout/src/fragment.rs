@@ -62,6 +62,8 @@ impl BoxFragment {
 pub struct LineFragment {
     /// Relative to the block container's content box.
     pub rect: Rect,
+    /// Content after a forced break cannot share this line.
+    pub forced_break: bool,
     /// The baseline, from the line's top.
     pub baseline: f32,
     /// What the line holds, in painting order: an inline box's fragment comes before the
