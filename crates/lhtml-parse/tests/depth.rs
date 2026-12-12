@@ -157,6 +157,18 @@ fn templates_past_the_cap_flatten_without_exceeding_depth() {
     assert_eq!(doc.to_html(doc.body().unwrap()), expected);
 }
 
+#[test]
+fn flattened_templates_share_the_outer_templates_contents() {
+    let start = "<div>".repeat(509);
+    assert_eq!(
+        body_html(&format!("{start}<template><template><template>x")),
+        format!(
+            "{start}<template><template></template><template></template>x</template>{}",
+            "</div>".repeat(509)
+        )
+    );
+}
+
 fn timed(count: usize) -> Duration {
     let input = "<div>".repeat(count);
     let url = Url::parse("file:///deep.html").unwrap();

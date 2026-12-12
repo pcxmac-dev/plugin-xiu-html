@@ -4,8 +4,8 @@
 
 - T32A (T103 review follow-ups):
   - Depth cap Blink parity (R1): past `MAX_TREE_DEPTH`, `insertion_parent` takes the current element's parent before
-    redirecting into a `template`'s contents, so a `template` at the cap gets siblings and neither elements nor
-    `template` contents nest deeper than 512. This changes trees compared with 0.2.0 (284d332) for inputs such as
+    redirecting into a `template`'s contents. With exactly 512 elements open a new node can still nest one
+    level deeper. With more than 512 open, new nodes become siblings. This changes trees compared with 0.2.0 (284d332) for inputs such as
     `<div>`x600 + `<template>`x100000 + `x`.
   - Trusted doctype name (R3): `Document::to_html` omits doctype names that fail the checked export's ASCII identifier
     rule, matching how unrepresentable doctype public and system identifiers are omitted.
@@ -13,7 +13,7 @@
     processed as in body instead of closing the `colgroup`.
   - Tests and docs (R2, R4): added depth regression tests for repeated `<span><i></span>` at the cap, `form` and
     `template` at the cap, and templates past the cap; updated `tree_builder` and `parse_fragment` docs, `DESIGN.md`,
-    and `README.md` for 0.3.0.
+    and `README.md` for 0.3.1.
 
 ## 0.3.0 (2026-12-08)
 
@@ -153,7 +153,7 @@ workspace checked with Rust 1.89.
 - Resources: `file:` URLs naming another machine (`file://server/share`, `file://./pipe/name`) are denied before any
   provider is asked, and the file provider checks a path's text (no network, verbatim or device path, device name,
   stream or `..`; inside its folder) before it touches the disk.
-- Depth: elements nest no deeper than 512 (as Blink and WebKit), deeper boxes are flattened, the recursive stages run
+- Depth: node insertion flattens above 512 open elements (one further level can nest), deeper boxes are flattened, the recursive stages run
   on the engine's own 32 MiB stack, and the walks on the caller's thread (dumps, the overflow extent, dropping a
   fragment tree) are iterative; CSS blocks nest no deeper than 64 and a `var()` substitution makes at most 65,536
   values.

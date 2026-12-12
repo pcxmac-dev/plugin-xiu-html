@@ -277,9 +277,10 @@ What the review found that is cheaper to change now than later, kept here until 
 A Rust stack overflow cannot be caught, and running out of memory aborts too, so one hostile or broken page could end
 Xiu, or a whole reftest run, unless every walk of what a page builds is bounded:
 
-- **Elements nest no deeper than 512.** Past 512 open elements (`lhtml_parse::MAX_TREE_DEPTH`), the tree builder
+- **Depth limiting starts above 512 open elements.** At exactly 512, a new node can still nest one level deeper.
+  Past 512 open elements (`lhtml_parse::MAX_TREE_DEPTH`), the tree builder
   inserts beside the current element (taking the current element's parent before redirecting into a `template`'s
-  contents, as Blink does), so neither elements nor `template` contents nest deeper than the limit. Flattened siblings
+  contents, as Blink does). Flattened siblings
   stay on the open-element stack until closed. The parser indexes open tag names and scope boundaries so each scope
   query is independent of nesting depth.
 - **The parser arena defaults to 262,144 nodes and 64 MiB of UTF-8 text and comment content.**
