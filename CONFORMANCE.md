@@ -71,7 +71,7 @@ Upstream html5lib-tests commit: 9329e64694e7835d0dcff9811e22856ef6ad16f9.
 | upstream/tree-construction/tricky01.dat | trees | 9 | 0 | 0 | 100.0% |
 | upstream/tree-construction/void-in-phrasing.dat | trees | 13 | 0 | 0 | 100.0% |
 | upstream/tree-construction/webkit01.dat | trees | 52 | 0 | 0 | 100.0% |
-| upstream/tree-construction/webkit02.dat | trees | 43 | 5 | 1 | 87.8% |
+| upstream/tree-construction/webkit02.dat | trees | 44 | 4 | 1 | 89.8% |
 | local/tree-construction/original.dat | tree-errors | 8 | 1 | 1 | 80.0% |
 | upstream/tree-construction/adoption01.dat | tree-errors | 15 | 3 | 0 | 83.3% |
 | upstream/tree-construction/adoption02.dat | tree-errors | 2 | 1 | 0 | 66.7% |

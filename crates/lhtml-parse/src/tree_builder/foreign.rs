@@ -8,7 +8,7 @@ pub(super) fn adjust_attributes(ns: Namespace, attrs: &mut [Attribute]) {
         let qualified = match local {
             "xlink:actuate" | "xlink:arcrole" | "xlink:href" | "xlink:role" | "xlink:show" | "xlink:title"
             | "xlink:type" => Some(Namespace::XLink),
-            "xml:base" | "xml:lang" | "xml:space" => Some(Namespace::Xml),
+            "xml:lang" | "xml:space" => Some(Namespace::Xml),
             "xmlns" | "xmlns:xlink" => Some(Namespace::Xmlns),
             _ => None,
         };
