@@ -17,6 +17,42 @@ pub struct ParseError {
     pub position: SourcePosition,
 }
 
+/// Each producer emits errors in source order. Keeping its first N is sufficient
+/// to recover the first N of their stable, position-sorted merge.
+#[derive(Clone, Debug)]
+pub(crate) struct ParseErrors {
+    pub(crate) kept: Vec<ParseError>,
+    pub(crate) dropped: usize,
+    limit: usize,
+}
+
+impl Default for ParseErrors {
+    fn default() -> Self {
+        Self {
+            kept: Vec::new(),
+            dropped: 0,
+            limit: usize::MAX,
+        }
+    }
+}
+
+impl ParseErrors {
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        // Fragment scaffold construction can already have reported a tree limit.
+        self.dropped += self.kept.len().saturating_sub(limit);
+        self.kept.truncate(limit);
+    }
+
+    pub(crate) fn record(&mut self, position: SourcePosition, code: impl FnOnce() -> ParseErrorCode) {
+        if self.kept.len() < self.limit {
+            self.kept.push(ParseError { code: code(), position });
+        } else {
+            self.dropped += 1;
+        }
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

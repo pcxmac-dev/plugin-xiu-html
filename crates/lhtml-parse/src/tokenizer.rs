@@ -18,7 +18,7 @@
 use lhtml_dom::Attribute;
 
 use crate::entities::{match_named, numeric_value};
-use crate::errors::{ParseError, ParseErrorCode, SourcePosition};
+use crate::errors::{ParseError, ParseErrorCode, ParseErrors, SourcePosition};
 
 /// A DOCTYPE token. An identifier is `None` when the DOCTYPE did not give one, which the
 /// quirks-mode choice tells apart from an empty one.
@@ -175,7 +175,7 @@ pub struct Tokenizer {
     column: u32,
     state: TokenizerState,
     last_start_tag: Option<String>,
-    errors: Vec<ParseError>,
+    pub(crate) errors: ParseErrors,
     /// Whether `<![CDATA[` starts a CDATA section: the adjusted current node is not an
     /// HTML element (13.2.5.42).
     cdata_allowed: bool,
@@ -190,7 +190,7 @@ impl Tokenizer {
             column: 1,
             state: TokenizerState::Data,
             last_start_tag: None,
-            errors: Vec::new(),
+            errors: ParseErrors::default(),
             cdata_allowed: false,
         }
     }
@@ -222,7 +222,7 @@ impl Tokenizer {
 
     /// The parse errors found so far, handed over.
     pub fn take_errors(&mut self) -> Vec<ParseError> {
-        std::mem::take(&mut self.errors)
+        std::mem::take(&mut self.errors.kept)
     }
 
     /// The next token; [`Token::Eof`] at the end, and again after it.
@@ -306,7 +306,7 @@ impl Tokenizer {
 
     fn error(&mut self, code: ParseErrorCode) {
         let position = self.position();
-        self.errors.push(ParseError { code, position });
+        self.errors.record(position, || code);
     }
 
     // ---- the states ----
@@ -469,14 +469,17 @@ impl Tokenizer {
         if !(self.peek(0) == Some('<') && self.peek(1) == Some('/')) {
             return false;
         }
-        let matches = name
-            .chars()
-            .enumerate()
-            .all(|(i, c)| self.peek(2 + i).is_some_and(|p| p.eq_ignore_ascii_case(&c)));
-        matches
-            && self
-                .peek(2 + name.chars().count())
-                .is_some_and(|c| is_space(c) || c == '/' || c == '>')
+        // The end tag name states accumulate only ASCII letters in the candidate.
+        // The tree builder normally selects a letter-only name, but the public
+        // tokenizer can enter one of these states after any start tag.
+        let mut offset = 2;
+        for c in name.bytes() {
+            if !c.is_ascii_alphabetic() || !self.peek(offset).is_some_and(|p| p.eq_ignore_ascii_case(&(c as char))) {
+                return false;
+            }
+            offset += 1;
+        }
+        self.peek(offset).is_some_and(|c| is_space(c) || c == '/' || c == '>')
     }
 
     /// At a `<`: a tag, a comment, a DOCTYPE, or text.
@@ -970,11 +973,16 @@ impl Tokenizer {
                         out.push_str(m.value);
                     }
                     None => {
-                        let word = rest.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
-                        if rest.get(word) == Some(&';') {
+                        out.push('&');
+                        // Ambiguous ampersand state: emit the name as it is consumed.
+                        // A following semicolon gets the diagnostic at its own position.
+                        while let Some(c) = self.peek(0).filter(char::is_ascii_alphanumeric) {
+                            self.bump();
+                            out.push(c);
+                        }
+                        if self.peek(0) == Some(';') {
                             self.error(ParseErrorCode::UnknownNamedCharacterReference);
                         }
-                        out.push('&');
                     }
                 }
             }
@@ -1183,6 +1191,23 @@ mod tests {
     }
 
     #[test]
+    fn unknown_reference_is_diagnosed_at_its_semicolon() {
+        let long_name = "q".repeat(2048);
+        let mut t = Tokenizer::new(&format!("<p v='&{long_name};'>&unlisted;"));
+        assert_eq!(t.next_token(), start("p", &[("v", &format!("&{long_name};"))]));
+        assert_eq!(t.next_token(), Token::Characters("&unlisted;".into()));
+        let errors = t.take_errors();
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.code == ParseErrorCode::UnknownNamedCharacterReference)
+        );
+        assert_eq!(errors[0].position.column, 8 + long_name.len() as u32);
+        assert_eq!(errors[1].position.column, 20 + long_name.len() as u32);
+    }
+
+    #[test]
     fn numeric_reference_diagnostics_precede_legacy_remapping() {
         let mut t = Tokenizer::new("&#x80;&#13;&#x10ffff;&#9;");
         assert_eq!(t.next_token(), Token::Characters("\u{20ac}\r\u{10ffff}\t".into()));
@@ -1194,6 +1219,21 @@ mod tests {
                 &ParseErrorCode::NoncharacterCharacterReference
             ]
         );
+    }
+
+    #[test]
+    fn raw_end_tag_candidates_only_accumulate_ascii_letters() {
+        for state in [
+            TokenizerState::ScriptData,
+            TokenizerState::RawText,
+            TokenizerState::RcData,
+        ] {
+            let mut t = Tokenizer::new("<v2></v2>");
+            assert_eq!(t.next_token(), start("v2", &[]));
+            t.set_state(state);
+            assert_eq!(t.next_token(), Token::Characters("</v2>".into()));
+            assert_eq!(t.next_token(), Token::Eof);
+        }
     }
 
     #[test]

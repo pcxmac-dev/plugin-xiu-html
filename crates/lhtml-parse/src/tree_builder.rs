@@ -29,7 +29,7 @@ use open_elements::{Boundary, OpenElements};
 
 use lhtml_dom::{Attribute, Doctype, Document, Element, Namespace, NodeId, QualName};
 
-use crate::errors::{ParseError, ParseErrorCode, SourcePosition};
+use crate::errors::{ParseError, ParseErrorCode, ParseErrors, SourcePosition};
 use crate::quirks::{DoctypeInfo, quirks_mode_for_doctype, quirks_mode_without_doctype};
 use crate::tokenizer::{Tag, Token, TokenizerState};
 
@@ -371,7 +371,7 @@ pub struct TreeBuilder {
     ignore_lf: bool,
     foster: bool,
     pending_table_text: String,
-    errors: Vec<ParseError>,
+    pub(crate) errors: ParseErrors,
     position: SourcePosition,
     /// The fragment case's context element (made in the document, never inserted).
     context: Option<NodeId>,
@@ -434,7 +434,7 @@ impl TreeBuilder {
             ignore_lf: false,
             foster: false,
             pending_table_text: String::new(),
-            errors: Vec::new(),
+            errors: ParseErrors::default(),
             position: SourcePosition::default(),
             context: None,
             encoding_request: None,
@@ -557,7 +557,7 @@ impl TreeBuilder {
 
     /// The document and the tree construction errors.
     pub fn finish(self) -> (Document, Vec<ParseError>) {
-        (self.doc, self.errors)
+        (self.doc, self.errors.kept)
     }
 
     // ---- the dispatcher ----
@@ -627,10 +627,8 @@ impl TreeBuilder {
     }
 
     fn error(&mut self, what: &str) {
-        self.errors.push(ParseError {
-            code: ParseErrorCode::TreeConstruction(what.to_string()),
-            position: self.position,
-        });
+        self.errors
+            .record(self.position, || ParseErrorCode::TreeConstruction(what.to_owned()));
     }
 
     /// The appropriate place for inserting a node: the current node, or a `template`'s

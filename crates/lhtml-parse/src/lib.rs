@@ -237,6 +237,8 @@ fn run(
     let preprocessed = input::preprocess(text);
     let mut tokenizer = Tokenizer::new(&preprocessed);
     tokenizer.set_state(state);
+    tokenizer.errors.set_limit(options.max_errors);
+    builder.errors.set_limit(options.max_errors);
     while builder.limit_reached().is_none() {
         tokenizer.set_cdata_allowed(builder.adjusted_current_node_is_foreign());
         let token = tokenizer.next_token();
@@ -250,11 +252,12 @@ fn run(
     }
     let request = builder.encoding_request();
     let tree_limit = builder.limit_reached();
+    let dropped = tokenizer.errors.dropped + builder.errors.dropped;
     let (document, mut errors) = builder.finish();
     let mut all = tokenizer.take_errors();
     all.append(&mut errors);
     all.sort_by_key(|e| e.position);
-    let errors_dropped = all.len().saturating_sub(options.max_errors);
+    let errors_dropped = dropped + all.len().saturating_sub(options.max_errors);
     all.truncate(options.max_errors);
     let parsed = Parsed {
         document,
@@ -273,6 +276,39 @@ mod tests {
 
     fn url() -> Url {
         Url::parse("file:///page.html").unwrap()
+    }
+
+    #[test]
+    fn retained_errors_keep_the_sorted_prefix_and_count_both_producers() {
+        let input = "<p>x\u{b}</z><p a='\0'>\u{ffff}";
+        let full = parse_str(input, url(), &ParseOptions::default());
+        assert!(
+            full.errors
+                .iter()
+                .any(|e| e.code == ParseErrorCode::UnexpectedNullCharacter)
+        );
+        assert!(
+            full.errors
+                .iter()
+                .any(|e| matches!(e.code, ParseErrorCode::TreeConstruction(_)))
+        );
+        for max_errors in 0..=full.errors.len() {
+            let limited = parse_str(
+                input,
+                url(),
+                &ParseOptions {
+                    max_errors,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(limited.errors, full.errors[..max_errors]);
+            assert_eq!(limited.errors_dropped, full.errors.len() - max_errors);
+        }
+        let mut t = Tokenizer::new(&"\u{80}".repeat(4096));
+        t.errors.set_limit(2);
+        t.next_token();
+        assert_eq!(t.take_errors().len(), 2);
+        assert_eq!(t.errors.dropped, 4094);
     }
 
     #[test]
