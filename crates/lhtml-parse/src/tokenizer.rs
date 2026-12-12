@@ -867,7 +867,7 @@ impl Tokenizer {
                         if !m.semicolon {
                             self.error(ParseErrorCode::MissingSemicolonAfterCharacterReference);
                         }
-                        out.push(m.value);
+                        out.push_str(m.value);
                     }
                     None => {
                         let word = rest.iter().take_while(|c| c.is_ascii_alphanumeric()).count();

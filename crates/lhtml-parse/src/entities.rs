@@ -1,111 +1,18 @@
-// Third-party text: the named character references below (names and code points) and the C1 replacement table in
-// `numeric_value` are copied from the WHATWG HTML Standard (13.5, named character references; 13.2.5.80, the numeric
-// character reference end state). Copyright © WHATWG (Apple, Google, Mozilla, Microsoft); these portions are under
-// the BSD 3-Clause License, whose notice is in this repository's LICENSE.md. The rest of the file is 0BSD.
+// Third-party text: the C1 replacement table in numeric_value comes from the WHATWG HTML
+// Standard, numeric character reference end state. Copyright WHATWG (Apple, Google,
+// Mozilla, Microsoft). These values are BSD-3-Clause; see LICENSE.md.
 
-//! Named character references: the part of the standard's table the stub knows.
-//!
-//! The standard's table has 2,231 names (`entities.json`); this one has the legacy names
-//! that may appear without a semicolon (`&amp`, `&nbsp`, Latin-1's letters: pages from
-//! HTML's first versions lean on them) and the punctuation pages use most. The whole table
-//! comes with the full tokenizer.
+//! HTML named and numeric character references.
 
-/// Latin-1's names, U+00A0 to U+00FF in order: all legacy (a semicolon is optional).
-const LATIN1: [&str; 96] = [
-    "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf", "laquo", "not", "shy",
-    "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro", "para", "middot", "cedil", "sup1", "ordm",
-    "raquo", "frac14", "frac12", "frac34", "iquest", "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring", "AElig",
-    "Ccedil", "Egrave", "Eacute", "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml", "ETH", "Ntilde", "Ograve",
-    "Oacute", "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute", "THORN",
-    "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave", "eacute", "ecirc",
-    "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde", "ouml",
-    "divide", "oslash", "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml",
-];
-
-/// The other legacy names.
-const LEGACY: &[(&str, char)] = &[
-    ("amp", '&'),
-    ("lt", '<'),
-    ("gt", '>'),
-    ("quot", '"'),
-    ("AMP", '&'),
-    ("LT", '<'),
-    ("GT", '>'),
-    ("QUOT", '"'),
-    ("COPY", '\u{a9}'),
-    ("REG", '\u{ae}'),
-];
-
-/// Names that need their semicolon.
-const OTHERS: &[(&str, char)] = &[
-    ("apos", '\''),
-    ("OElig", '\u{152}'),
-    ("oelig", '\u{153}'),
-    ("Scaron", '\u{160}'),
-    ("scaron", '\u{161}'),
-    ("Yuml", '\u{178}'),
-    ("fnof", '\u{192}'),
-    ("circ", '\u{2c6}'),
-    ("tilde", '\u{2dc}'),
-    ("ensp", '\u{2002}'),
-    ("emsp", '\u{2003}'),
-    ("thinsp", '\u{2009}'),
-    ("zwnj", '\u{200c}'),
-    ("zwj", '\u{200d}'),
-    ("lrm", '\u{200e}'),
-    ("rlm", '\u{200f}'),
-    ("ndash", '\u{2013}'),
-    ("mdash", '\u{2014}'),
-    ("lsquo", '\u{2018}'),
-    ("rsquo", '\u{2019}'),
-    ("sbquo", '\u{201a}'),
-    ("ldquo", '\u{201c}'),
-    ("rdquo", '\u{201d}'),
-    ("bdquo", '\u{201e}'),
-    ("dagger", '\u{2020}'),
-    ("Dagger", '\u{2021}'),
-    ("bull", '\u{2022}'),
-    ("hellip", '\u{2026}'),
-    ("permil", '\u{2030}'),
-    ("prime", '\u{2032}'),
-    ("Prime", '\u{2033}'),
-    ("lsaquo", '\u{2039}'),
-    ("rsaquo", '\u{203a}'),
-    ("euro", '\u{20ac}'),
-    ("trade", '\u{2122}'),
-    ("larr", '\u{2190}'),
-    ("uarr", '\u{2191}'),
-    ("rarr", '\u{2192}'),
-    ("darr", '\u{2193}'),
-    ("harr", '\u{2194}'),
-    ("minus", '\u{2212}'),
-    ("infin", '\u{221e}'),
-    ("ne", '\u{2260}'),
-    ("le", '\u{2264}'),
-    ("ge", '\u{2265}'),
-    ("spades", '\u{2660}'),
-    ("clubs", '\u{2663}'),
-    ("hearts", '\u{2665}'),
-    ("diams", '\u{2666}'),
-];
-
-/// A reference's character and whether it may appear without a semicolon.
-fn entry(name: &str) -> Option<(char, bool)> {
-    if let Some(i) = LATIN1.iter().position(|&n| n == name) {
-        return char::from_u32(0xa0 + i as u32).map(|c| (c, true));
-    }
-    if let Some(&(_, c)) = LEGACY.iter().find(|(n, _)| *n == name) {
-        return Some((c, true));
-    }
-    OTHERS.iter().find(|(n, _)| *n == name).map(|&(_, c)| (c, false))
-}
+mod named;
+use named::NAMED;
 
 /// A named reference matched at the start of `input` (the characters after `&`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NamedMatch {
     /// How many characters of `input` the reference used, its `;` included.
     pub len: usize,
-    pub value: char,
+    pub value: &'static str,
     /// Whether it ended with `;`.
     pub semicolon: bool,
 }
@@ -113,24 +20,43 @@ pub(crate) struct NamedMatch {
 /// The longest named reference at the start of `input`: the whole name with its `;`, or a
 /// legacy name without one.
 pub(crate) fn match_named(input: &[char]) -> Option<NamedMatch> {
-    let word_len = input.iter().take(32).take_while(|c| c.is_ascii_alphanumeric()).count();
-    let word: String = input[..word_len].iter().collect();
-    if input.get(word_len) == Some(&';')
-        && let Some((value, _)) = entry(&word)
+    // The longest spelling is 32 ASCII characters including its semicolon.
+    // Keep lookup allocation-free even for arbitrarily long unknown names.
+    let mut key = [0u8; 32];
+    let mut len = 0;
+    for (&c, slot) in input.iter().zip(&mut key) {
+        if !c.is_ascii_alphanumeric() && c != ';' {
+            break;
+        }
+        *slot = c as u8;
+        len += 1;
+        if c == ';' {
+            break;
+        }
+    }
+    let word = std::str::from_utf8(&key[..len]).ok()?;
+    let value = |key: &str| {
+        NAMED
+            .binary_search_by_key(&key, |&(name, _)| name)
+            .ok()
+            .map(|i| NAMED[i].1)
+    };
+    if word.ends_with(';')
+        && let Some(value) = value(word)
     {
         return Some(NamedMatch {
-            len: word_len + 1,
+            len,
             value,
             semicolon: true,
         });
     }
-    (1..=word_len).rev().find_map(|len| match entry(&word[..len]) {
-        Some((value, true)) => Some(NamedMatch {
+    // Only the legacy keys can match a shorter prefix. Their longest spelling is six.
+    (1..=word.trim_end_matches(';').len().min(6)).rev().find_map(|len| {
+        value(&word[..len]).map(|value| NamedMatch {
             len,
             value,
             semicolon: false,
-        }),
-        _ => None,
+        })
     })
 }
 
@@ -161,15 +87,34 @@ mod tests {
     #[test]
     fn names_with_and_without_semicolons() {
         let m = match_named(&chars("amp;x")).unwrap();
-        assert_eq!((m.len, m.value, m.semicolon), (4, '&', true));
+        assert_eq!((m.len, m.value, m.semicolon), (4, "&", true));
         let m = match_named(&chars("eacute")).unwrap();
-        assert_eq!((m.len, m.value, m.semicolon), (6, '\u{e9}', false));
+        assert_eq!((m.len, m.value, m.semicolon), (6, "\u{e9}", false));
         // the legacy "not" is found inside an unknown name
         let m = match_named(&chars("notit;")).unwrap();
-        assert_eq!((m.len, m.value), (3, '\u{ac}'));
+        assert_eq!((m.len, m.value), (3, "\u{ac}"));
         // a name that needs its semicolon is not matched without it
         assert_eq!(match_named(&chars("hellip x")), None);
-        assert_eq!(match_named(&chars("hellip;")).unwrap().value, '\u{2026}');
+        assert_eq!(match_named(&chars("hellip;")).unwrap().value, "\u{2026}");
+    }
+
+    #[test]
+    fn table_keys_are_sorted_and_fit_lookup_bounds() {
+        assert_eq!(NAMED.len(), 2231);
+        assert!(NAMED.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(
+            NAMED
+                .iter()
+                .all(|(key, _)| key.is_ascii() && key.len() <= 32 && (key.ends_with(';') || key.len() <= 6))
+        );
+        for &(name, value) in NAMED {
+            let found = match_named(&chars(name)).unwrap();
+            assert_eq!(
+                (found.len, found.value, found.semicolon),
+                (name.len(), value, name.ends_with(';'))
+            );
+        }
+        assert_eq!(match_named(&chars("NotEqualTilde;")).unwrap().value, "\u{2242}\u{338}");
     }
 
     #[test]

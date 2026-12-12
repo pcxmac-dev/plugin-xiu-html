@@ -15,19 +15,20 @@ under 0BSD, so it can go on with the code whatever licence a later version takes
 
 ## Third-party parts in this repository
 
-| Conformance test data | Licence | Where used |
+| Third-party data | Licence | Where used |
 | --- | --- | --- |
+| [WHATWG named character references](https://html.spec.whatwg.org/entities.json) | BSD-3-Clause for inclusion in source code (notice below) | All 2,231 spellings and their Unicode values in `crates/lhtml-parse/src/entities/named.rs`, generated offline from the WHATWG data mirrored by CPython's `html.entities.html5`. |
 | html5lib-tests | MIT | Optional external input supplied through `LHTML_HTML5LIB_TESTS`. No upstream cases are distributed in this revision. |
 
-**Text copied from the WHATWG HTML Standard** (https://html.spec.whatwg.org/), in three files, each of which says so in
+**Text copied from the WHATWG HTML Standard** (https://html.spec.whatwg.org/), in four files, each of which says so in
 a comment at its top:
 
 - `crates/lhtml-css/src/ua.rs`: the user agent style sheet in `UA_STYLESHEET` and `QUIRKS_STYLESHEET`, copied in part
   and adapted (logical properties written as physical ones) from the Rendering section (15.3, 15.4).
 - `crates/lhtml-parse/src/quirks.rs`: the DOCTYPE public and system identifier lists that decide quirks and
   limited-quirks mode (13.2.6.4.1, the "initial" insertion mode).
-- `crates/lhtml-parse/src/entities.rs`: the named character references it knows (names and code points, a subset of
-  13.5's table) and the C1 replacement table in `numeric_value` (13.2.5.80, the numeric character reference end state).
+- `crates/lhtml-parse/src/entities/named.rs`: the full named character reference table (13.5).
+- `crates/lhtml-parse/src/entities.rs`: the C1 replacement table in `numeric_value` (13.2.5.80, the numeric character reference end state).
 
 The WHATWG licenses its standards under CC BY 4.0 and, to the extent portions of them are incorporated into source code,
 those portions under the BSD 3-Clause License instead. These portions are therefore under the following notice (the
