@@ -47,6 +47,44 @@ pub struct WptResolver {
     requests: RefCell<Vec<RequestLog>>,
 }
 
+/// The offline runner has no HTTP cache. Ignore only cache directives and
+/// declarations of the type already supplied by the local file provider.
+fn inert_headers(bytes: &[u8], media_type: Option<&str>) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    !text.is_empty()
+        && text.lines().all(|line| {
+            let Some((name, value)) = line.split_once(':') else {
+                return false;
+            };
+            if value.bytes().any(|b| !matches!(b, b'\t' | b' '..=b'~')) {
+                return false;
+            }
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("Cache-Control") {
+                return !value.is_empty();
+            }
+            if !name.eq_ignore_ascii_case("Content-Type") {
+                return false;
+            }
+            let mut parts = value.split(';');
+            let mime = parts.next().unwrap().trim();
+            if !media_type.is_some_and(|ty| ty.eq_ignore_ascii_case(mime)) {
+                return false;
+            }
+            match parts.next() {
+                None => true,
+                Some(parameter) => {
+                    parts.next().is_none()
+                        && parameter.split_once('=').is_some_and(|(key, val)| {
+                            key.trim().eq_ignore_ascii_case("charset") && val.trim().eq_ignore_ascii_case("utf-8")
+                        })
+                }
+            }
+        })
+}
+
 impl WptResolver {
     pub fn new(root: &Path) -> io::Result<Self> {
         let files = LocalFileProvider::new(root)?;
@@ -85,16 +123,17 @@ impl WptResolver {
             .map(|r| r.outcome.clone())
     }
 
-    /// Probe through the same confined file handles as the resource itself. A
-    /// nonempty headers file exceeds a zero-byte limit without reading its body.
-    fn has_headers(&self, file: &Path) -> Result<bool, String> {
+    /// Both files must be inert. Read each through the confined provider
+    /// with an independent 1 KiB limit, including its growth check.
+    fn needs_headers(&self, file: &Path, media_type: Option<&str>) -> Result<bool, String> {
         let name = file.file_name().ok_or("resource has no filename")?;
         let mut sidecar = name.to_os_string();
         sidecar.push(".headers");
         for path in [file.with_file_name(sidecar), file.with_file_name("__dir__.headers")] {
             let url = Url::from_file_path(path).map_err(|()| "invalid headers URL")?;
             let request = ResourceRequest::new(url, Destination::Other);
-            match self.files.fetch_with_limit(&request, 0) {
+            match self.files.fetch_with_limit(&request, 1024) {
+                Ok(headers) if inert_headers(&headers.bytes, media_type) => {}
                 Ok(_) | Err(ResourceError::TooLarge { .. }) => return Ok(true),
                 Err(ResourceError::NotFound { .. }) => {}
                 Err(error) => return Err(error.to_string()),
@@ -137,7 +176,7 @@ impl WptResolver {
             .fetch_with_limit(&ResourceRequest::new(file, destination), limit)
             .map_err(asset_error)?;
         if self
-            .has_headers(&path)
+            .needs_headers(&path, resource.media_type.as_deref())
             .map_err(|_| format!("error:resource:{}", url.path()))?
         {
             return Err("harness:headers".into());
@@ -235,8 +274,59 @@ mod tests {
         let log = resolver.log();
         assert!(log.iter().all(|entry| entry.url.fragment().is_none()));
         assert_eq!(log.len(), 16);
+        let url = document_url("/test%20file").unwrap();
+        for name in ["test file.headers", "__dir__.headers"] {
+            let path = root.join(name);
+            let mut bytes = b"Cache-Control: public".to_vec();
+            bytes.resize(1024, b' ');
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(resolver.document(&url).unwrap(), b"inside");
+            bytes.push(b' ');
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(resolver.document(&url).unwrap_err(), "harness:headers");
+            fs::remove_file(path).unwrap();
+        }
         drop(resolver);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_inert_sidecar_and_directory_headers_are_accepted() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/synthetic/headers");
+        let resolver = WptResolver::new(&root).unwrap();
+        let sheet = ResourceRequest::new(document_url("/plain.css").unwrap(), Destination::Style);
+        let resource = resolver.fetch(&sheet).unwrap();
+        assert_eq!(resource.media_type.as_deref(), Some("text/css"));
+        assert_eq!(resolver.failure(), None);
+        for path in ["/extra.css", "/mismatch.txt"] {
+            assert_eq!(
+                resolver.document(&document_url(path).unwrap()).unwrap_err(),
+                "harness:headers",
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn header_allowlist_rejects_malformed_or_changed_types() {
+        assert!(inert_headers(
+            b"cache-control: no-cache\r\nCONTENT-TYPE: text/CSS\r\n",
+            Some("text/css")
+        ));
+        for value in [
+            "",
+            "Content-Type: text/html",
+            "Content-Type: text/css;charset=latin1",
+            "Content-Type: text/css;charset=utf-8;other=1",
+            "Cache-Control:",
+            "Cache-Control: public\rX-Extra: foo",
+            "Cache-Control: public\n\n",
+            "Cache-Control no-cache",
+        ] {
+            assert!(!inert_headers(value.as_bytes(), Some("text/css")), "{value:?}");
+        }
+        assert!(!inert_headers(b"Content-Type: text/css", None));
+        assert!(!inert_headers(b"Cache-Control: \xff", None));
     }
 
     #[test]
