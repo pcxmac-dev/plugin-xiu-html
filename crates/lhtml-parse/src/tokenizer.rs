@@ -221,6 +221,7 @@ impl Tokenizer {
     pub fn next_token(&mut self) -> Token {
         let token = match self.state {
             TokenizerState::PlainText => self.plaintext(),
+            TokenizerState::CdataSection => self.cdata_section().unwrap_or_else(|| self.data()),
             TokenizerState::RcData => self.raw_text(true),
             TokenizerState::RawText => self.raw_text(false),
             TokenizerState::ScriptData
@@ -458,7 +459,7 @@ impl Tokenizer {
         match self.peek(1) {
             Some('!') => {
                 self.bump_n(2);
-                Markup::Token(self.markup_declaration())
+                self.markup_declaration().map_or(Markup::Skip, Markup::Token)
             }
             Some('/') => {
                 self.bump_n(2);
@@ -626,14 +627,14 @@ impl Tokenizer {
     }
 
     /// After `<!`: a comment, a DOCTYPE, or a bogus comment.
-    fn markup_declaration(&mut self) -> Token {
+    fn markup_declaration(&mut self) -> Option<Token> {
         if self.lookahead("--") {
             self.bump_n(2);
-            return self.comment();
+            return Some(self.comment());
         }
         if self.lookahead_ignore_case("doctype") {
             self.bump_n(7);
-            return self.doctype();
+            return Some(self.doctype());
         }
         if self.lookahead("[CDATA[") {
             if self.cdata_allowed {
@@ -644,12 +645,12 @@ impl Tokenizer {
         } else {
             self.error(ParseErrorCode::IncorrectlyOpenedComment);
         }
-        self.bogus_comment()
+        Some(self.bogus_comment())
     }
 
     /// A CDATA section's contents, up to `]]>`, as text (U+0000 included, as the standard
     /// emits it).
-    fn cdata_section(&mut self) -> Token {
+    fn cdata_section(&mut self) -> Option<Token> {
         let mut text = String::new();
         loop {
             if self.lookahead("]]>") {
@@ -664,11 +665,8 @@ impl Tokenizer {
                 }
             }
         }
-        if text.is_empty() {
-            // an empty section emits nothing: the next token in its place
-            return self.next_token();
-        }
-        Token::Characters(text)
+        self.state = TokenizerState::Data;
+        (!text.is_empty()).then_some(Token::Characters(text))
     }
 
     fn comment(&mut self) -> Token {
@@ -1052,6 +1050,30 @@ mod tests {
         assert_eq!(t.next_token(), Token::Characters("a</b> { }".into()));
         assert_eq!(t.next_token(), end("style"));
         assert_eq!(t.next_token(), Token::Characters("x".into()));
+    }
+
+    #[test]
+    fn cdata_preserves_text_and_resumes_data_on_the_first_delimiter() {
+        let mut t = Tokenizer::new("a&copy;\0]]]>&amp;");
+        t.set_state(TokenizerState::CdataSection);
+        assert_eq!(t.next_token(), Token::Characters("a&copy;\0]".into()));
+        assert_eq!(t.next_token(), Token::Characters("&".into()));
+        assert!(t.take_errors().is_empty());
+
+        let mut t = Tokenizer::new("]]");
+        t.set_state(TokenizerState::CdataSection);
+        assert_eq!(t.next_token(), Token::Characters("]]".into()));
+        assert_eq!(t.next_token(), Token::Eof);
+        assert_eq!(t.take_errors()[0].code, ParseErrorCode::EofInCdata);
+    }
+
+    #[test]
+    fn consecutive_empty_foreign_cdata_sections_emit_no_tokens() {
+        let mut t = Tokenizer::new(&format!("{}x", "<![CDATA[]]>".repeat(4096)));
+        t.set_cdata_allowed(true);
+        assert_eq!(t.next_token(), Token::Characters("x".into()));
+        assert_eq!(t.next_token(), Token::Eof);
+        assert!(t.take_errors().is_empty());
     }
 
     #[test]
