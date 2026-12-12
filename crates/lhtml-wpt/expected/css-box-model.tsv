@@ -123,9 +123,9 @@ pass	/css/CSS2/borders/border-bottom-width-applies-to-012.xht	-
 pass	/css/CSS2/borders/border-bottom-width-applies-to-013.xht	-
 fail	/css/CSS2/borders/border-bottom-width-applies-to-014.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht
 pass	/css/CSS2/borders/border-bottom-width-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-color-001.xht	fail:==/css/CSS2/borders/border-color-001-ref.xht
+pass	/css/CSS2/borders/border-color-001.xht	-
 pass	/css/CSS2/borders/border-color-005.xht	-
-fail	/css/CSS2/borders/border-color-006.xht	fail:==/css/CSS2/borders/border-color-006-ref.xht
+pass	/css/CSS2/borders/border-color-006.xht	-
 pass	/css/CSS2/borders/border-color-010.xht	-
 pass	/css/CSS2/borders/border-color-011.xht	-
 fail	/css/CSS2/borders/border-color-012.xht	fail:==/css/CSS2/borders/border-color-012-ref.xht
@@ -141,7 +141,7 @@ pass	/css/CSS2/borders/border-color-applies-to-012.xht	-
 fail	/css/CSS2/borders/border-color-applies-to-013.xht	fail:==/css/CSS2/borders/border-applies-to-001-ref.xht
 fail	/css/CSS2/borders/border-color-applies-to-014.xht	fail:==/css/CSS2/borders/border-applies-to-001-ref.xht
 pass	/css/CSS2/borders/border-color-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-color-shorthand-001.xht	fail:==/css/CSS2/borders/border-color-shorthand-001-ref.xht
+pass	/css/CSS2/borders/border-color-shorthand-001.xht	-
 fail	/css/CSS2/borders/border-conflict-style-101.xht	fail:==/css/CSS2/borders/border-conflict-style-101-ref.xht
 fail	/css/CSS2/borders/border-conflict-style-102.xht	fail:==/css/CSS2/borders/border-conflict-style-101-ref.xht
 unsupported	/css/CSS2/borders/border-conflict-style-103.xht	xhtml-needs-xml-parser:tree-differs
@@ -276,7 +276,7 @@ fail	/css/CSS2/borders/border-right-applies-to-014.xht	fail:==/css/CSS2/borders/
 pass	/css/CSS2/borders/border-right-applies-to-015.xht	-
 fail	/css/CSS2/borders/border-right-color-129.xht	fail:==/css/CSS2/borders/border-right-color-129-ref.xht
 pass	/css/CSS2/borders/border-right-color-174.xht	-
-fail	/css/CSS2/borders/border-right-color-175.xht	fail:==/css/CSS2/borders/border-right-color-175-ref.xht
+pass	/css/CSS2/borders/border-right-color-175.xht	-
 fail	/css/CSS2/borders/border-right-color-applies-to-001.xht	fail:==/css/CSS2/borders/border-left-applies-to-001-ref.xht
 fail	/css/CSS2/borders/border-right-color-applies-to-002.xht	fail:==/css/CSS2/borders/border-left-applies-to-001-ref.xht
 fail	/css/CSS2/borders/border-right-color-applies-to-003.xht	fail:==/css/CSS2/borders/border-left-applies-to-001-ref.xht
@@ -499,10 +499,10 @@ unsupported	/css/CSS2/borders/border-width-applies-to-008.xht	xhtml-needs-xml-pa
 pass	/css/CSS2/borders/border-width-applies-to-009.xht	-
 pass	/css/CSS2/borders/border-width-applies-to-012.xht	-
 pass	/css/CSS2/borders/border-width-applies-to-015.xht	-
-fail	/css/CSS2/borders/border-width-shorthand-001.xht	fail:==/css/CSS2/borders/border-width-shorthand-001-ref.xht
-fail	/css/CSS2/borders/border-width-shorthand-002.xht	fail:==/css/CSS2/borders/border-width-shorthand-002-ref.xht
-fail	/css/CSS2/borders/border-width-shorthand-003.xht	fail:==/css/CSS2/borders/border-width-shorthand-003-ref.xht
-fail	/css/CSS2/borders/border-width-shorthand-004.xht	fail:==/css/CSS2/borders/border-width-shorthand-004-ref.xht
+pass	/css/CSS2/borders/border-width-shorthand-001.xht	-
+pass	/css/CSS2/borders/border-width-shorthand-002.xht	-
+pass	/css/CSS2/borders/border-width-shorthand-003.xht	-
+pass	/css/CSS2/borders/border-width-shorthand-004.xht	-
 unsupported	/css/CSS2/borders/groove-default.html	border-style:groove
 unsupported	/css/CSS2/borders/ridge-default.html	border-style:ridge
 pass	/css/CSS2/borders/shand-border-000.xht	-
@@ -1450,7 +1450,7 @@ pass	/css/CSS2/normal-flow/max-width-104.xht	-
 harness	/css/CSS2/normal-flow/max-width-105.xht	harness:headers
 harness	/css/CSS2/normal-flow/max-width-106.xht	harness:headers
 harness	/css/CSS2/normal-flow/max-width-107.xht	harness:headers
-fail	/css/CSS2/normal-flow/max-width-110.xht	fail:==/css/CSS2/reference/ref-filled-green-100px-square.xht
+pass	/css/CSS2/normal-flow/max-width-110.xht	-
 fail	/css/CSS2/normal-flow/max-width-applies-to-001.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht
 fail	/css/CSS2/normal-flow/max-width-applies-to-002.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht
 fail	/css/CSS2/normal-flow/max-width-applies-to-003.xht	fail:==/css/CSS2/reference/ref-filled-black-96px-square.xht

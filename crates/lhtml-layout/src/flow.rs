@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lhtml_css::ComputedValues;
-use lhtml_css::properties::{BoxSizing, Display, Float};
+use lhtml_css::properties::{BoxSizing, Clear, Display, Overflow};
 use lhtml_css::values::{ComputedLength, ComputedLengthOrAuto, ComputedLengthOrNone};
 use lhtml_text::TextSystem;
 
 use crate::box_tree::{BoxId, BoxKind, BoxTree, ImageInfo};
-use crate::fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree, LineFragment};
+use crate::fragment::{BoxFragment, Fragment, FragmentKind, FragmentTree};
 use crate::inline::{FontInfo, Segment};
 use crate::{Edges, Rect, Size};
 
@@ -51,7 +51,8 @@ pub fn layout_changed(
     // Reusable fragments already include their final offsets. Replaying the
     // positioning pass on them would translate unchanged descendants twice.
     let positioned = tree.has_positioned_boxes();
-    if let Some((old, dirty)) = previous.filter(|_| !positioned) {
+    let floating = tree.has_floats();
+    if let Some((old, dirty)) = previous.filter(|_| !positioned && !floating) {
         let mut stack: Vec<_> = old.root.take().into_iter().collect();
         while let Some(fragment) = stack.pop() {
             if let Some(node) = fragment.node
@@ -92,6 +93,8 @@ pub fn layout_changed(
         segments: HashMap::new(),
         fonts: HashMap::new(),
         pending: HashMap::new(),
+        floats: crate::float::Floats::default(),
+        floating,
     };
     let icb = ContainingBlock {
         width: size.width,
@@ -156,6 +159,8 @@ pub(crate) struct Layout<'a> {
     reusable: HashMap<NodeId, BoxFragment>,
     /// Out-of-flow elements awaiting the size of their positioned ancestor.
     pub(crate) pending: HashMap<NodeId, BoxId>,
+    pub(crate) floats: crate::float::Floats,
+    floating: bool,
     pub(crate) tree: &'a BoxTree,
     pub(crate) text: &'a mut dyn TextSystem,
     /// Each text box's shaped segments (they do not depend on the available width).
@@ -246,12 +251,22 @@ impl Placement {
         self.current = margins.end;
     }
 
-    fn place_line(&mut self, line: &mut LineFragment) {
-        self.position += self.current.solve();
-        self.current = CollapsedMargin::default();
-        self.collapses_with_parent_start = false;
-        line.rect.y = self.position;
-        self.position += line.rect.height;
+    fn next_top(&self, margin: f32) -> f32 {
+        let mut current = self.current;
+        if !self.collapses_with_parent_start {
+            current.adjoin(CollapsedMargin::new(margin));
+        }
+        self.position + current.solve()
+    }
+
+    // CSS 2.2 §9.5.2. Use the hypothetical top after adjoining margins.
+    // Clearance separates the box from previous margins and the parent's start.
+    fn clear_to(&mut self, floor: f32, margin: f32) {
+        if self.next_top(margin) < floor {
+            self.collapses_with_parent_start = false;
+            self.current = CollapsedMargin::default();
+            self.position = floor - margin;
+        }
     }
 
     fn finish(self, children: Vec<Fragment>) -> Flow {
@@ -369,6 +384,19 @@ fn block_width(style: &ComputedValues, cb_width: f32, padding_border: f32, width
     used
 }
 
+fn independent(style: &ComputedValues) -> bool {
+    !matches!(style.overflow, Overflow::Visible | Overflow::Clip)
+        || matches!(
+            style.display,
+            Display::FlowRoot
+                | Display::Table
+                | Display::TableCell
+                | Display::TableCaption
+                | Display::Flex
+                | Display::Grid
+        )
+}
+
 impl Layout<'_> {
     /// Lays out a block-level box in its containing block. The fragment's border box top is
     /// at y = 0 (the caller places it); its x is final.
@@ -417,7 +445,7 @@ impl Layout<'_> {
             .or_else(|| {
                 // Shared intrinsic width for floats (§10.3.5) and the outer
                 // auto table wrapper (§17.5.2.2). Rows and cells still stack.
-                (style.float != Float::None || style.display == Display::Table).then(|| {
+                (style.display == Display::Table).then(|| {
                     let margin = margins_auto_zero(&style, cb.width);
                     self.shrink_to_fit(id, cb.width - margin.horizontal() - horizontal)
                 })
@@ -428,17 +456,7 @@ impl Layout<'_> {
         let margin_bottom = style.margin_bottom.resolve(Some(cb.width)).unwrap_or(0.0);
         // flow-root, and the containers whose own layouts are still to come, start a new
         // block formatting context
-        let establishes_bfc = bfc_root
-            || style.float != Float::None
-            || matches!(
-                style.display,
-                Display::FlowRoot
-                    | Display::Table
-                    | Display::TableCell
-                    | Display::TableCaption
-                    | Display::Flex
-                    | Display::Grid
-            );
+        let establishes_bfc = bfc_root || independent(&style);
         let (content_height, children, margins) = self.block_container(
             id,
             &style,
@@ -504,7 +522,7 @@ impl Layout<'_> {
         };
         let start_collapses = !establishes_bfc && padding.top == 0.0 && border.top == 0.0;
         let children_cb = ContainingBlock { width, height };
-        let flow = self.contents(id, children_cb, start_collapses);
+        let (flow, float_bottom) = self.flow_in_context(id, children_cb, establishes_bfc, start_collapses);
         let mut margins = CollapsedBlockMargins {
             collapsed_through: false,
             start: CollapsedMargin::new(margin_top),
@@ -526,13 +544,30 @@ impl Layout<'_> {
         } else {
             content_height += flow_end.solve();
         }
-        let used_height = clamp(height.unwrap_or(content_height), min_height, max_height);
+        let used_height = clamp(
+            height.unwrap_or(content_height.max(float_bottom)),
+            min_height,
+            max_height,
+        );
         margins.collapsed_through = !establishes_bfc
             && flow.margins.collapsed_through
             && vertical == 0.0
             && used_height == 0.0
             && min_height <= 0.0;
         (used_height, flow.children, margins)
+    }
+
+    /// CSS 2.2 §10.6.7. Only a BFC root encloses the floats in its
+    /// context, including floats inside ordinary block descendants.
+    fn flow_in_context(&mut self, id: BoxId, cb: ContainingBlock, independent: bool, collapse: bool) -> (Flow, f32) {
+        if !independent {
+            return (self.contents(id, cb, collapse), 0.);
+        }
+        let outer = std::mem::take(&mut self.floats);
+        let flow = self.contents(id, cb, false);
+        let bottom = self.floats.clear(Clear::Both).max(0.);
+        self.floats = outer;
+        (flow, bottom)
     }
 
     /// Lays out a block container's children: block-level boxes one under another, or its
@@ -554,21 +589,83 @@ impl Layout<'_> {
                     children.push(Fragment::Box(self.placeholder(child, 0., y)));
                     continue;
                 }
-                let (mut fragment, margins) = self.block_level(child, cb, false);
-                placement.place_block(&mut fragment, margins);
+                if tree.get(child).is_float() {
+                    // Like an inline-block, a float has auto margins of zero,
+                    // shrink-to-fit width and an independent formatting context.
+                    let mut fragment = self.atomic(child, cb);
+                    if fragment.kind == FragmentKind::InlineBlock {
+                        fragment.kind = FragmentKind::Block;
+                    }
+                    self.floats
+                        .place(&mut fragment, cb.width, placement.next_top(0.), &mut children);
+                    children.push(Fragment::Box(fragment));
+                    continue;
+                }
+                let fragment = if self.floating {
+                    self.flow_child(child, cb, &mut placement)
+                } else {
+                    let (mut fragment, margins) = self.block_level(child, cb, false);
+                    placement.place_block(&mut fragment, margins);
+                    fragment
+                };
                 children.push(Fragment::Box(fragment));
             }
         } else {
-            for mut line in self.inline_content(id, cb) {
-                if crate::inline::is_placeholder_line(&line) {
-                    line.rect.y = placement.position + placement.current.solve();
-                } else {
-                    placement.place_line(&mut line);
+            for line in self.inline_content(id, cb) {
+                if !crate::inline::is_placeholder_line(&line) {
+                    placement.collapses_with_parent_start = false;
+                    placement.position = line.rect.bottom();
                 }
                 children.push(Fragment::Line(line));
             }
         }
         placement.finish(children)
+    }
+
+    fn flow_child(&mut self, id: BoxId, cb: ContainingBlock, placement: &mut Placement) -> BoxFragment {
+        let b = self.tree.get(id);
+        let s = &b.style;
+        let margin = margins_auto_zero(s, cb.width);
+        let floor = self.floats.clear(s.clear);
+        let mut top = placement.next_top(margin.top).max(floor);
+        let mut dx = 0.;
+        let mut child_cb = cb;
+        let pad = padding(s, cb.width);
+        let edge = border(s);
+        // A BFC root must not overlap another float's margin box. Preserve
+        // definite widths, and fit auto widths in the remaining interval.
+        let avoids = independent(s) || matches!(b.kind, BoxKind::Replaced(_));
+        if !self.floats.is_empty() && avoids {
+            let edges = pad.horizontal() + edge.horizontal();
+            let required = resolve_size(s.width, Some(cb.width))
+                .or_else(|| resolve_size(s.min_width, Some(cb.width)))
+                .map_or(0., |v| content_size(v, s, edges));
+            let height = resolve_size(s.height, cb.height).unwrap_or(0.) + pad.vertical() + edge.vertical();
+            let (left, y, width) = self
+                .floats
+                .band(top, height, cb.width, required + edges + margin.horizontal());
+            dx = left;
+            top = y;
+            if s.width.is_auto() {
+                child_cb.width = width;
+            }
+        }
+        let origin = self.floats.origin;
+        let index = self.floats.len();
+        let x = dx + margin.left + pad.left + edge.left;
+        let y = top + pad.top + edge.top;
+        self.floats.origin.x += x;
+        self.floats.origin.y += y;
+        let (mut fragment, margins) = self.block_level(id, child_cb, false);
+        self.floats.origin = origin;
+        // Descendant margins can change the final origin. Carry their
+        // floats with them for following siblings in this same context.
+        fragment.content.x += dx;
+        placement.clear_to(if avoids { top } else { floor }, margins.start.solve());
+        placement.place_block(&mut fragment, margins);
+        self.floats
+            .translate_from(index, fragment.content.x - x, fragment.content.y - y);
+        fragment
     }
 
     /// A block-level replaced element: its used size, centred by `auto` margins.
@@ -694,8 +791,11 @@ impl Layout<'_> {
     }
 
     pub(crate) fn independent_contents(&mut self, id: BoxId, cb: ContainingBlock) -> (Vec<Fragment>, f32) {
-        let flow = self.contents(id, cb, false);
-        (flow.children, (flow.content_height + flow.margins.end.solve()).max(0.))
+        let (flow, bottom) = self.flow_in_context(id, cb, true, false);
+        (
+            flow.children,
+            (flow.content_height + flow.margins.end.solve()).max(bottom),
+        )
     }
 
     /// A block container's min-content and max-content widths (its content box's), for
@@ -707,12 +807,21 @@ impl Layout<'_> {
             return self.inline_intrinsic_widths(id);
         }
         let mut widths = (0.0f32, 0.0f32);
+        let mut floats = 0.;
         for &child in &b.children {
             if tree.get(child).style.position.is_absolute() {
                 continue;
             }
             let (min, max) = self.outer_intrinsic_widths(child);
-            widths = (widths.0.max(min), widths.1.max(max));
+            if tree.get(child).is_float() {
+                if tree.get(child).style.clear != Clear::None {
+                    floats = 0.;
+                }
+                floats += max;
+            } else {
+                floats = 0.;
+            }
+            widths = (widths.0.max(min), widths.1.max(max).max(floats));
         }
         widths
     }
@@ -733,7 +842,12 @@ impl Layout<'_> {
                 (w, w)
             }
             (BoxKind::Replaced(image), None) => {
-                let w = image.as_ref().map_or(0.0, |i| i.width);
+                let natural = image.as_ref().map_or(0.0, |i| i.width);
+                let w = clamp(
+                    natural,
+                    resolve_size(style.min_width, None).unwrap_or(0.),
+                    resolve_max(style.max_width, None),
+                );
                 (w, w)
             }
             (_, None) => self.intrinsic_widths(id),
@@ -742,8 +856,7 @@ impl Layout<'_> {
     }
 }
 
-/// A replaced element's used content size (CSS 2.1 10.3.2 and 10.6.2, then min and max
-/// sizes each on their own).
+/// A replaced element's used content size (CSS 2.2 §§10.3.2, 10.4 and 10.6.2).
 pub(crate) fn replaced_size(
     style: &ComputedValues,
     image: Option<&ImageInfo>,
@@ -768,5 +881,15 @@ pub(crate) fn replaced_size(
     let max_w = resolve_max(style.max_width, Some(cb.width));
     let min_h = resolve_size(style.min_height, cb.height).unwrap_or(0.0);
     let max_h = resolve_max(style.max_height, cb.height);
+    // §10.4. With two automatic dimensions, respect the intrinsic
+    // ratio unless the two sets of constraints conflict.
+    if style.width.is_auto() && style.height.is_auto() && width > 0. && height > 0. {
+        let lower = (min_w / width).max(min_h / height);
+        let upper = (max_w / width).min(max_h / height);
+        if lower <= upper {
+            let scale = clamp(1., lower, upper);
+            return (width * scale, height * scale);
+        }
+    }
     (clamp(width, min_w, max_w), clamp(height, min_h, max_h))
 }

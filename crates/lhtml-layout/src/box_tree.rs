@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use lhtml_css::properties::{Display, Position, WhiteSpace};
+use lhtml_css::properties::{Display, Float, Position, WhiteSpace};
 use lhtml_css::{ComputedValues, LonghandId, StyleMap};
 use lhtml_dom::{Document, NodeData, NodeId};
 
@@ -83,6 +83,16 @@ pub struct LayoutBox {
     pub children: Vec<BoxId>,
 }
 
+impl LayoutBox {
+    /// CSS 2.2 §9.7. Absolute positioning takes precedence over floating.
+    /// Text and breaks share a parent's style but never float on their own.
+    pub(crate) fn is_float(&self) -> bool {
+        self.style.float != Float::None
+            && !self.style.position.is_absolute()
+            && !matches!(self.kind, BoxKind::Text(_) | BoxKind::LineBreak)
+    }
+}
+
 /// The boxes of a document.
 #[derive(Clone, Debug, Default)]
 pub struct BoxTree {
@@ -112,6 +122,7 @@ impl BoxTree {
         if !matches!(owner.kind, BoxKind::Block | BoxKind::InlineBlock)
             || owner.style.display != style.display
             || owner.style.position.is_absolute() != style.position.is_absolute()
+            || owner.style.float != style.float
             || style.display == Display::Inline
         {
             return false;
@@ -179,6 +190,10 @@ impl BoxTree {
 
     pub(crate) fn has_positioned_boxes(&self) -> bool {
         self.boxes.iter().any(|b| b.style.position != Position::Static)
+    }
+
+    pub(crate) fn has_floats(&self) -> bool {
+        self.boxes.iter().any(LayoutBox::is_float)
     }
 
     /// The tree as indented text, one box per line (for the CLI and tests), walked with a
@@ -335,7 +350,9 @@ impl Builder<'_> {
                         self.after_space = true;
                         BoxKind::LineBreak
                     } else if self.doc.is_html_element(node, "img") {
-                        self.after_space = false;
+                        if style.float == Float::None && !style.position.is_absolute() {
+                            self.after_space = false;
+                        }
                         BoxKind::Replaced(self.images.image(node))
                     } else {
                         let start = stack.len();
@@ -343,11 +360,14 @@ impl Builder<'_> {
                         stack[start..].reverse();
                         continue;
                     };
+                    let floated = matches!(kind, BoxKind::Replaced(_))
+                        && style.float != Float::None
+                        && !style.position.is_absolute();
                     out.push(self.push(LayoutBox {
                         kind,
                         node: Some(node),
                         style,
-                        block_level: false,
+                        block_level: floated,
                         children: Vec::new(),
                     }));
                 }
@@ -385,9 +405,9 @@ impl Builder<'_> {
             _ => {}
         }
         // CSS 2.2 §9.7. Blockify without changing surrounding white space.
-        let absolute = style.position.is_absolute();
+        let out_of_flow = style.position.is_absolute() || style.float != Float::None;
         let before = self.after_space;
-        let inline_level = style.display.is_inline_level() && !absolute;
+        let inline_level = style.display.is_inline_level() && !out_of_flow;
         if self.doc.is_html_element(node, "br") {
             self.after_space = true;
             out.push(self.push(LayoutBox {
@@ -401,7 +421,7 @@ impl Builder<'_> {
         }
         if self.doc.is_html_element(node, "img") {
             let image = self.images.image(node);
-            self.after_space = if absolute { before } else { !inline_level };
+            self.after_space = if out_of_flow { before } else { !inline_level };
             out.push(self.push(LayoutBox {
                 kind: BoxKind::Replaced(image),
                 node: Some(node),
@@ -411,7 +431,7 @@ impl Builder<'_> {
             }));
             return;
         }
-        if style.display == Display::Inline && !absolute {
+        if style.display == Display::Inline && !out_of_flow {
             let children = self.children_of(node, &style);
             if children.iter().any(|c| {
                 let b = &self.boxes[c.index()];
@@ -449,7 +469,7 @@ impl Builder<'_> {
             BoxKind::Block
         };
         // after an atomic inline the line goes on; after a block a new one starts
-        self.after_space = if absolute { before } else { !inline_level };
+        self.after_space = if out_of_flow { before } else { !inline_level };
         out.push(self.push(LayoutBox {
             kind,
             node: Some(node),
@@ -475,23 +495,30 @@ impl Builder<'_> {
             }
             return children;
         }
+        let has_float_sibling = children.iter().any(|c| self.boxes[c.index()].is_float());
         let mut out = Vec::new();
         let mut run: Vec<BoxId> = Vec::new();
         for child in children {
             let b = &self.boxes[child.index()];
             if b.block_level && (run.is_empty() || !b.style.position.is_absolute()) {
-                self.flush_run(&mut run, parent, &mut out);
+                self.flush_run(&mut run, parent, &mut out, has_float_sibling);
                 out.push(child);
             } else {
                 self.boxes[child.index()].block_level = false;
                 run.push(child);
             }
         }
-        self.flush_run(&mut run, parent, &mut out);
+        self.flush_run(&mut run, parent, &mut out, has_float_sibling);
         out
     }
 
-    fn flush_run(&mut self, run: &mut Vec<BoxId>, parent: &Arc<ComputedValues>, out: &mut Vec<BoxId>) {
+    fn flush_run(
+        &mut self,
+        run: &mut Vec<BoxId>,
+        parent: &Arc<ComputedValues>,
+        out: &mut Vec<BoxId>,
+        has_float_sibling: bool,
+    ) {
         if run.is_empty() {
             return;
         }
@@ -503,10 +530,16 @@ impl Builder<'_> {
         if only_white_space {
             return;
         }
+        let mut style = anonymous_style(parent);
+        if has_float_sibling {
+            // Wrapping text around a float must not inset the lines by
+            // the initial medium width of a border whose style is none.
+            style.finish();
+        }
         out.push(self.push(LayoutBox {
             kind: BoxKind::AnonymousBlock,
             node: None,
-            style: Arc::new(anonymous_style(parent)),
+            style: Arc::new(style),
             block_level: true,
             children,
         }));
@@ -602,6 +635,31 @@ mod tests {
                 Piece::Break => "<br>".to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn floated_inlines_wrap_text_without_resetting_collapsed_space() {
+        use lhtml_css::{MediaContext, Stylist};
+        let html = b"<!doctype html><body>one <span style='float:left'>x<br>y</span> two\
+                     <img style='float:right'><span style='float:left;position:absolute'></span>";
+        let doc = lhtml_parse::parse_document(html, "text/html", url::Url::parse("file:///t.html").unwrap());
+        let styles = Stylist::new(MediaContext::screen(800.0, 600.0)).style_document(&doc);
+        let tree = build_box_tree(&doc, &styles, &NoImages);
+        let [before, left, after, right, absolute] = tree.get(tree.body().unwrap()).children.as_slice() else {
+            panic!("expected text runs separated by floats");
+        };
+        for id in [left, right] {
+            let b = tree.get(*id);
+            assert!(b.block_level && b.is_float());
+            assert!(b.children.iter().all(|c| !tree.get(*c).is_float()));
+        }
+        assert!(!tree.get(*absolute).is_float());
+        for (id, text) in [(before, "one "), (after, "two")] {
+            let run = tree.get(*id);
+            assert_eq!(run.kind, BoxKind::AnonymousBlock);
+            assert_eq!(run.style.border_left_width, 0.0);
+            assert_eq!(tree.get(run.children[0]).kind, BoxKind::Text(text.into()));
+        }
     }
 
     #[test]

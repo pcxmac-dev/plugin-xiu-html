@@ -371,6 +371,14 @@ Within a stacking context, stable sorting by integer z-index preserves tree orde
 Negative contexts paint between the context's decorations and its in-flow descendants. Zero, auto
 and positive levels follow in-flow content. The list already carries z-index on each context push.
 
+Float margin boxes use coordinates local to their block formatting context (BFC). Ordinary descendants
+share the exclusion list, translating any new entries when collapsed margins determine the final origin.
+An independent context saves and restores the enclosing list and includes its own float bottoms in
+auto height. Placement advances to the next obstructing bottom edge when a float or an unbreakable word
+does not fit. Lines use the available horizontal interval and advance by their measured height. Float
+painting follows in-flow block decorations and precedes inline content (Appendix E step 5).
+Floating pages disable fragment reuse because a preceding float can change an unchanged sibling's lines.
+
 ## Text
 
 `lhtml-text` is the only way layout reaches fonts. `CosmicTextSystem` is over cosmic-text 0.19, the version Xiu uses

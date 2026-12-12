@@ -4,8 +4,8 @@
 //! # What this crate owns
 //!
 //! - The painting order: for each stacking context, its root's background and border,
-//!   negative stacking levels, in-flow block descendants' backgrounds and borders, then
-//!   their inline content line by line (inline boxes' backgrounds and borders, text, and
+//!   negative stacking levels, in-flow block descendants' backgrounds and borders, floats,
+//!   inline content line by line (inline boxes' backgrounds and borders, text, and
 //!   atomic inlines painted whole), then positioned descendants and opacity groups at
 //!   level zero and finally positive stacking levels. Ties follow tree order.
 //! - Turning computed styles into display items: background colours with their corner
@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 pub use lhtml_display_list as display_list;
 
-use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Position, Visibility};
+use lhtml_css::properties::{BorderStyle as CssBorderStyle, ComputedCornerRadius, Float, Position, Visibility};
 use lhtml_css::{ComputedValues, Rgba};
 use lhtml_display_list::{
     BorderStyle, Color, DisplayItem, DisplayList, Fingerprint, FontDescriptor, FontIndex, FontSource, FontStyle,
@@ -193,6 +193,10 @@ fn deferred(b: &BoxFragment) -> bool {
     positioned(b) || makes_stacking_context(b)
 }
 
+fn paints_in_flow(b: &BoxFragment) -> bool {
+    !deferred(b) && b.style.float == Float::None
+}
+
 /// CSS 2.2 Appendix E, steps 3, 8 and 9. Walk lines as well as blocks to keep tree
 /// order across their boundaries. A positioned box with auto z-index and an
 /// atomic inline both leave their positioned descendants in this context.
@@ -298,11 +302,14 @@ impl Painter<'_> {
 
     fn contents(&mut self, b: &BoxFragment, ox: f32, oy: f32) {
         let (cx, cy) = (ox + b.content.x, oy + b.content.y);
+        if b.kind != FragmentKind::Inline {
+            self.block_decorations(&b.children, cx, cy);
+        }
+        self.floats(&b.children, cx, cy);
         if b.kind == FragmentKind::Inline {
             self.line_contents(&b.children, cx, cy);
             return;
         }
-        self.block_decorations(&b.children, cx, cy);
         if b.kind == FragmentKind::Replaced {
             self.replaced(b, ox, oy);
         }
@@ -315,11 +322,30 @@ impl Painter<'_> {
             let Fragment::Box(b) = child else {
                 continue;
             };
-            if deferred(b) {
+            if !paints_in_flow(b) {
                 continue;
             }
             self.decorations(b, ox, oy);
             self.block_decorations(&b.children, ox + b.content.x, oy + b.content.y);
+        }
+    }
+
+    /// CSS 2.2 Appendix E, step 5. Follow in-flow blocks to find non-positioned
+    /// floats in tree order. Each float and atomic inline paints its own floats.
+    /// Its positioned descendants are still handled by the enclosing context.
+    fn floats(&mut self, children: &[Fragment], ox: f32, oy: f32) {
+        for child in children {
+            match child {
+                Fragment::Box(b) if !deferred(b) => {
+                    if b.style.float != Float::None {
+                        self.whole(b, ox, oy);
+                    } else if b.kind != FragmentKind::InlineBlock {
+                        self.floats(&b.children, ox + b.content.x, oy + b.content.y);
+                    }
+                }
+                Fragment::Line(line) => self.floats(&line.children, ox + line.rect.x, oy + line.rect.y),
+                _ => {}
+            }
         }
     }
 
@@ -328,7 +354,7 @@ impl Painter<'_> {
         for child in children {
             match child {
                 Fragment::Box(b) => {
-                    if deferred(b) {
+                    if !paints_in_flow(b) {
                         continue;
                     }
                     if b.kind == FragmentKind::Replaced {
@@ -345,7 +371,7 @@ impl Painter<'_> {
     fn line_contents(&mut self, children: &[Fragment], lx: f32, ly: f32) {
         for child in children {
             match child {
-                Fragment::Box(b) if !deferred(b) => self.whole(b, lx, ly),
+                Fragment::Box(b) if paints_in_flow(b) => self.whole(b, lx, ly),
                 Fragment::Text(t) => self.text_fragment(t, lx, ly),
                 _ => {}
             }
@@ -690,6 +716,34 @@ mod tests {
                 "push 0", "push -2", "first", "pop", "push -1", "under", "pop", "bg 17", "flow", "auto", "push 0",
                 "bg 170", "push -9", "local", "pop", "zero", "pop", "push 1", "one", "pop", "push 1", "tie", "pop",
                 "push 3", "last", "pop", "pop",
+            ]
+        );
+    }
+
+    #[test]
+    fn floats_paint_after_block_backgrounds_before_lines() {
+        let list = paint_html(
+            "<!doctype html><body style='margin:0;font-size:10px'>\
+             <div>early</div>\
+             <div><div style='float:left;width:100px;background-color:#abc'>\
+             left<span style='position:relative'>front</span></div></div>\
+             <div style='float:right;width:100px;background-color:#def'>right</div>\
+             <div style='background-color:#123'>late</div>",
+        );
+        assert_eq!(list.validate(), Ok(()));
+        assert_eq!(
+            kinds(&list),
+            [
+                "Push 1",
+                "Rect #112233",
+                "Rect #aabbcc",
+                "Text left",
+                "Rect #ddeeff",
+                "Text right",
+                "Text early",
+                "Text late",
+                "Text front",
+                "Pop",
             ]
         );
     }

@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 mod box_tree;
+mod float;
 mod flow;
 mod fragment;
 mod inline;

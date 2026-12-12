@@ -296,6 +296,13 @@ current inline advance and line top. Split positioned inlines use the piece hold
 Integer z-index on positioned boxes creates a stacking context. Auto-width outer table wrappers use
 intrinsic sizing with the existing block fallback for rows and cells.
 
+Left and right floats shrink to fit, shorten line boxes and contribute to their formatting context's
+auto height. Clear uses the requested sides' lowest margin edge and the next block's hypothetical top.
+It does not iterate adjoining margins after clearance. Line breaking estimates the occupied height from
+the strut and first item. A taller later item can meet a lower float without a second line break.
+An inline containing a float uses the existing block conversion. Text runs separated by a float can
+form separate anonymous blocks. A float that fits the preceding line can share that line.
+
 **[Offline WPT box-model results (T34)](WPT.md).** The parser suites stop at tokens and the DOM. T34 covers the offline WPT
 inventory and the first box-model reftests for dimensions, padding, borders and margins. T35 tracks WPT revisions
 per renderer minor version. The layout and text items recorded in [GAPS.md](GAPS.md) include:

@@ -361,6 +361,15 @@ fn replaced_elements_use_their_natural_size_and_ratio() {
     assert_eq!(by_id(&laid, "b").height, 40.0);
     let c = by_id(&laid, "c");
     assert_eq!((c.x, c.width, c.height), (390.0, 20.0, 10.0));
+
+    let constrained = lay_out_with(
+        "<!doctype html><body style='margin:0'><div id=f style='float:left'>\
+         <img id=i style='max-width:20px;vertical-align:top'></div>",
+        800.,
+        &Images,
+    );
+    assert_eq!(by_id(&constrained, "i"), Rect::new(0., 0., 20., 10.));
+    assert_eq!(by_id(&constrained, "f").width, 20.);
 }
 
 #[test]
@@ -615,4 +624,98 @@ fn absolute_children_do_not_supply_an_inline_block_baseline_or_intrinsic_width()
     );
     assert_eq!(by_id(&laid, "a").width, 4.);
     assert_eq!(by_id(&laid, "a").bottom(), by_id(&laid, "i").bottom());
+}
+
+#[test]
+fn floats_pack_margin_boxes_and_drop_to_the_next_available_edge() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px'>\
+         <div id=a style='float:left;width:30px;height:10px;margin:2px 4px 3px 6px'></div>\
+         <div id=b style='float:right;width:20px;height:25px;margin:1px 3px 4px 2px'></div>\
+         <div id=c style='float:left;width:40px;height:10px'></div>\
+         <div id=d style='float:left;width:20px;height:10px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(6., 2., 30., 10.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(77., 1., 20., 25.));
+    // Only 35px remain until the first float ends. A later float cannot
+    // jump above its predecessor even if it fits that earlier gap.
+    assert_eq!(by_id(&laid, "c"), Rect::new(0., 15., 40., 10.));
+    assert_eq!(by_id(&laid, "d"), Rect::new(40., 15., 20., 10.));
+}
+
+#[test]
+fn clearance_tracks_the_requested_float_sides() {
+    for (clear, y) in [("none", 0.), ("left", 15.), ("right", 30.), ("both", 30.)] {
+        let laid = lay_out(&format!(
+            "<!doctype html><body style='margin:0;width:100px'>\
+             <div style='float:left;width:30px;height:10px;margin-bottom:5px'></div>\
+             <div style='float:right;width:20px;height:27px;margin-bottom:3px'></div>\
+             <div id=a style='clear:{clear};height:5px'></div>"
+        ));
+        assert_eq!(by_id(&laid, "a").y, y, "{clear}");
+    }
+}
+
+#[test]
+fn lines_recover_the_full_width_below_a_float() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px;font-size:10px'>\
+         <div style='float:left;width:40px;height:20px'></div>\
+         <div>aaa bbb ccc ddd</div>",
+    );
+    let lines = lines(&laid);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].0, Rect::new(40., 0., 60., 10.));
+    assert_eq!(lines[1].0, Rect::new(40., 10., 60., 10.));
+    assert_eq!(lines[2].0, Rect::new(0., 20., 100., 10.));
+    assert_eq!(lines[2].1.concat(), "ccc ddd");
+}
+
+#[test]
+fn flow_root_contains_floats_through_ordinary_descendants() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;font-size:10px'>\
+         <div id=root style='display:flow-root'><div id=ordinary>\
+         <span id=f style='float:left;margin:2px 5px 3px;height:20px'>abc</span></div></div>\
+         <div id=next style='height:1px'></div>",
+    );
+    assert_eq!(by_id(&laid, "f"), Rect::new(5., 2., 30., 20.));
+    assert_eq!(by_id(&laid, "ordinary").height, 0.);
+    assert_eq!(by_id(&laid, "root").height, 25.);
+    assert_eq!(by_id(&laid, "next").y, 25.);
+}
+
+#[test]
+fn flow_roots_avoid_external_float_margin_boxes() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px'>\
+         <div style='float:left;width:35px;height:50px;margin-right:5px'></div>\
+         <div id=a style='display:flow-root;width:50px;height:10px'></div>\
+         <div id=b style='display:flow-root;width:70px;height:10px'></div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(40., 0., 50., 10.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(0., 50., 70., 10.));
+}
+
+#[test]
+fn float_relayout_rewraps_an_unchanged_sibling() {
+    compare_relayout(
+        "<!doctype html><body style='margin:0;width:100px;font-size:10px'>\
+         <div id=dirty style='float:left;width:20px;height:20px'></div>\
+         <div>aaa bbb ccc ddd</div>",
+        "float:left;width:40px;height:20px",
+    );
+}
+
+#[test]
+fn floats_fit_beside_an_existing_line_and_lower_an_oversized_word() {
+    let laid = lay_out(
+        "<!doctype html><body style='margin:0;width:100px;font-size:10px'>\
+         <div><img id=a style='vertical-align:top;width:10px;height:15px'>\
+         <img id=b style='float:right;width:20px;height:15px'></div>\
+         <div style='float:left;width:60px;height:25px'></div><div>abcde</div>",
+    );
+    assert_eq!(by_id(&laid, "a"), Rect::new(0., 0., 10., 15.));
+    assert_eq!(by_id(&laid, "b"), Rect::new(80., 0., 20., 15.));
+    assert_eq!(lines(&laid)[1].0, Rect::new(0., 40., 100., 10.));
 }

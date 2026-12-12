@@ -90,8 +90,11 @@ enum Piece {
 #[derive(Debug, Default)]
 struct LineSpec {
     pieces: Vec<Piece>,
-    /// The line's width without its hanging trailing spaces.
+    /// The available band in the block, initially as tall as the strut.
+    band: Rect,
+    /// The advance so far, including hanging trailing spaces.
     width: f32,
+    trailing: f32,
     /// It ends at a forced break.
     forced: bool,
     /// It holds text or an atomic inline.
@@ -99,18 +102,36 @@ struct LineSpec {
 }
 
 impl LineSpec {
-    fn finish(&mut self, x: &mut f32, hang: &mut f32, lines: &mut Vec<Self>) {
-        self.width = *x - *hang;
-        lines.push(std::mem::take(self));
-        *x = 0.0;
-        *hang = 0.0;
+    fn new(y: f32, width: f32, strut: f32) -> Self {
+        Self {
+            band: Rect::new(0., y, width, strut),
+            ..Self::default()
+        }
     }
 
-    fn add_text(&mut self, piece: Piece, text: &TextPiece, x: &mut f32, hang: &mut f32) {
+    /// CSS 2.2 §9.5. If even the first unbreakable unit does not fit,
+    /// move the line down until it fits or has cleared the floats.
+    fn start(&mut self, cx: &Layout<'_>, min_width: f32, height: f32) {
+        if !self.has_content && !cx.floats.is_empty() {
+            let (x, y, width) = cx.floats.band(
+                self.band.y,
+                self.band.height.max(height),
+                self.band.width,
+                self.width + min_width,
+            );
+            self.band = Rect::new(x, y, width, self.band.height);
+        }
+    }
+
+    fn fits(&self, width: f32) -> bool {
+        self.width + width <= self.band.width + FIT_EPSILON
+    }
+
+    fn add_text(&mut self, piece: Piece, text: &TextPiece) {
         self.pieces.push(piece);
         self.has_content = true;
-        *x += text.width;
-        *hang = text.trailing;
+        self.width += text.width;
+        self.trailing = text.trailing;
     }
 }
 
@@ -476,74 +497,71 @@ impl Layout<'_> {
         segments
     }
 
-    /// A block container's inline content as line boxes, stacked from y = 0.
+    /// Break greedily at allowed opportunities, using each completed line's
+    /// actual height to find the available width beside floats on the next.
     pub(crate) fn inline_content(&mut self, id: BoxId, cb: ContainingBlock) -> Vec<LineFragment> {
         let tree = self.tree;
         let items = inline_items(tree, id);
-        let (specs, atomics) = self.break_lines(&items, cb);
-        let mut atomics: Vec<Option<BoxFragment>> = atomics.into_iter().map(Some).collect();
-        let block_style = tree.get(id).style.clone();
-        let mut open: Vec<BoxId> = Vec::new();
+        let continuations = self.word_continuations(&items, cb.width);
+        let block_style = &tree.get(id).style;
+        let strut = if self.floats.is_empty() {
+            0.0
+        } else {
+            let (above, below) = self.line_parts(block_style);
+            above + below
+        };
+        let mut atomics = Vec::new();
+        let mut open = Vec::new();
         let mut lines = Vec::new();
-        let mut y = 0.0;
-        for spec in specs {
+        let mut line = LineSpec::new(0., cb.width, strut);
+        let mut finish = |cx: &mut Self, spec: &mut LineSpec, atomics: &mut Vec<Option<BoxFragment>>| {
             // CSS 2.2 §9.4.2. Preserve the static positions and their inline
             // containing blocks even when there is no in-flow line box.
             let empty = !spec.has_content && !spec.forced;
             if empty && !spec.pieces.iter().any(|p| matches!(p, Piece::Placeholder(_))) {
-                open = carried_over(&open, &spec);
-                continue;
+                open = carried_over(&open, spec);
+                *spec = LineSpec::new(spec.band.y, cb.width, strut);
+                return;
             }
-            let mut line = self.build_line(&block_style, &spec, &mut open, &mut atomics, cb.width);
+            let mut fragment = cx.build_line(block_style, spec, &mut open, atomics, cb.width);
             if empty {
-                line.rect.height = 0.0;
-                line.baseline = 0.0;
+                fragment.rect.height = 0.0;
+                fragment.baseline = 0.0;
             }
-            line.rect.y = y;
-            y += line.rect.height;
-            lines.push(line);
-        }
-        lines
-    }
-
-    /// Greedy line breaking: as much as fits on each line, breaking only where allowed.
-    fn break_lines(&mut self, items: &[Item], cb: ContainingBlock) -> (Vec<LineSpec>, Vec<BoxFragment>) {
-        let tree = self.tree;
-        let available = cb.width;
-        let mut lines = Vec::new();
-        let mut atomics = Vec::new();
-        let mut line = LineSpec::default();
-        let mut x = 0.0;
-        let mut hang = 0.0;
-        let continuations = self.word_continuations(items, available);
+            *spec = LineSpec::new(fragment.rect.bottom(), cb.width, strut);
+            atomics.clear();
+            lines.push(fragment);
+        };
         for (item_index, &item) in items.iter().enumerate() {
             match item {
                 Item::Start(b) => {
                     line.pieces.push(Piece::Start(b));
-                    x += inline_edges(&tree.get(b).style, available).0;
-                    hang = 0.0;
+                    line.width += inline_edges(&tree.get(b).style, cb.width).0;
+                    line.trailing = 0.0;
                 }
                 Item::End(b) => {
                     line.pieces.push(Piece::End(b));
-                    x += inline_edges(&tree.get(b).style, available).1;
-                    hang = 0.0;
+                    line.width += inline_edges(&tree.get(b).style, cb.width).1;
+                    line.trailing = 0.0;
                 }
                 Item::Break => {
+                    line.start(self, 0., 0.);
                     line.forced = true;
-                    line.finish(&mut x, &mut hang, &mut lines);
+                    finish(self, &mut line, &mut atomics);
                 }
                 Item::Placeholder(b) => line.pieces.push(Piece::Placeholder(b)),
                 Item::Atomic(b) => {
                     let fragment = self.atomic(b, cb);
-                    let width = fragment.margin_box().width;
-                    if wraps(tree.get(b).style.white_space) && line.has_content && x + width > available + FIT_EPSILON {
-                        line.finish(&mut x, &mut hang, &mut lines);
+                    let margin = fragment.margin_box();
+                    if wraps(tree.get(b).style.white_space) && line.has_content && !line.fits(margin.width) {
+                        finish(self, &mut line, &mut atomics);
                     }
+                    line.start(self, margin.width, margin.height);
                     line.pieces.push(Piece::Atomic(atomics.len()));
-                    atomics.push(fragment);
+                    atomics.push(Some(fragment));
                     line.has_content = true;
-                    x += width;
-                    hang = 0.0;
+                    line.width += margin.width;
+                    line.trailing = 0.0;
                 }
                 Item::Text(b, before) => {
                     let style = &tree.get(b).style;
@@ -552,7 +570,6 @@ impl Layout<'_> {
                     for (i, segment) in segments.iter().enumerate() {
                         let may_break = wrap && (i != 0 || before == Boundary::Ordinary);
                         let whole = &segment.whole;
-                        let fits = |x: f32, width: f32| x + width <= available + FIT_EPSILON;
                         let width = whole.width - whole.trailing;
                         let tail = if i + 1 == segments.len() {
                             continuations[item_index]
@@ -561,19 +578,21 @@ impl Layout<'_> {
                         };
                         let has_break_all = style.word_break == WordBreak::BreakAll
                             && segment.parts.iter().skip(1).any(|part| part.regular);
-                        let ordinary_overflow = may_break && !has_break_all && !fits(x, width + tail);
+                        let ordinary_overflow = may_break && !has_break_all && !line.fits(width + tail);
                         let emergency_overflow =
-                            before == Boundary::Emergency && segment.parts.is_empty() && !fits(x, width);
+                            before == Boundary::Emergency && segment.parts.is_empty() && !line.fits(width);
                         if line.has_content && (ordinary_overflow || emergency_overflow) {
-                            line.finish(&mut x, &mut hang, &mut lines);
+                            finish(self, &mut line, &mut atomics);
                         }
+                        let first = segment.parts.first().map_or(width + tail, |p| p.width - p.trailing);
+                        line.start(self, first, 0.);
                         let piece = |part| Piece::Text {
                             id: b,
                             segment: i,
                             part,
                         };
-                        if segment.parts.is_empty() || fits(x, width + tail) {
-                            line.add_text(piece(None), whole, &mut x, &mut hang);
+                        if segment.parts.is_empty() || line.fits(width + tail) {
+                            line.add_text(piece(None), whole);
                             continue;
                         }
                         let mut index = 0;
@@ -584,17 +603,19 @@ impl Layout<'_> {
                             } else {
                                 width
                             };
-                            if (index != 0 || may_break) && line.has_content && !fits(x, width) {
-                                line.finish(&mut x, &mut hang, &mut lines);
+                            if (index != 0 || may_break) && line.has_content && !line.fits(width) {
+                                finish(self, &mut line, &mut atomics);
+                                line.start(self, group[0].width - group[0].trailing, 0.);
                             }
                             for part in group {
                                 if line.has_content
-                                    && !fits(x, part.width - part.trailing)
+                                    && !line.fits(part.width - part.trailing)
                                     && (index != 0 || before == Boundary::Emergency)
                                 {
-                                    line.finish(&mut x, &mut hang, &mut lines);
+                                    finish(self, &mut line, &mut atomics);
+                                    line.start(self, part.width - part.trailing, 0.);
                                 }
-                                line.add_text(piece(Some(index)), part, &mut x, &mut hang);
+                                line.add_text(piece(Some(index)), part);
                                 index += 1;
                             }
                         }
@@ -603,9 +624,9 @@ impl Layout<'_> {
             }
         }
         if !line.pieces.is_empty() {
-            line.finish(&mut x, &mut hang, &mut lines);
+            finish(self, &mut line, &mut atomics);
         }
-        (lines, atomics)
+        lines
     }
 
     /// The following width up to an ordinary break when a word continues in the
@@ -778,7 +799,7 @@ impl Layout<'_> {
         let tree = self.tree;
         let (baseline, height, baselines) = self.alignment(block_style, open, spec, atomics);
         let mut positions = baselines.into_iter();
-        let free = cb_width - spec.width;
+        let free = spec.band.width - (spec.width - spec.trailing);
         let mut x = if free > 0.0 {
             match block_style.text_align {
                 TextAlign::Right | TextAlign::End => free,
@@ -889,7 +910,7 @@ impl Layout<'_> {
             crate::positioned::finish_inline(&mut children, index, piece);
         }
         LineFragment {
-            rect: Rect::new(0.0, 0.0, cb_width, height),
+            rect: Rect { height, ..spec.band },
             baseline,
             children,
         }
@@ -1030,7 +1051,11 @@ fn atomic_baseline(fragment: &BoxFragment) -> f32 {
         children.iter().rev().find_map(|child| match child {
             Fragment::Line(line) if is_placeholder_line(line) => None,
             Fragment::Line(line) => Some(line.rect.y + line.baseline),
-            Fragment::Box(b) if b.style.position.is_absolute() => None,
+            Fragment::Box(b)
+                if b.style.position.is_absolute() || b.style.float != lhtml_css::properties::Float::None =>
+            {
+                None
+            }
             Fragment::Box(b) => last_line(&b.children).map(|y| b.content.y + y),
             Fragment::Text(_) => None,
         })

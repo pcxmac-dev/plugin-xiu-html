@@ -67,6 +67,14 @@ pub enum Float {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Clear {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Position {
     Static,
     Relative,
@@ -442,6 +450,9 @@ longhands! {
     /// `float`
     Float("float", float: Float => Float,
         inherited: false, initial: Float::None, parse: parse_float, compute: keep);
+    /// `clear`
+    Clear("clear", clear: Clear => Clear,
+        inherited: false, initial: Clear::None, parse: parse_clear, compute: keep);
     /// `position`
     Position("position", position: Position => Position,
         inherited: false, initial: Position::Static, parse: parse_position, compute: keep);
@@ -799,6 +810,18 @@ fn parse_float(input: &mut ValueParser<'_>) -> Option<Float> {
     keyword_of(
         input,
         &[("none", Float::None), ("left", Float::Left), ("right", Float::Right)],
+    )
+}
+
+fn parse_clear(input: &mut ValueParser<'_>) -> Option<Clear> {
+    keyword_of(
+        input,
+        &[
+            ("none", Clear::None),
+            ("left", Clear::Left),
+            ("right", Clear::Right),
+            ("both", Clear::Both),
+        ],
     )
 }
 
@@ -1734,6 +1757,21 @@ mod tests {
             assert_eq!(compute(&parse("float", css).unwrap()).float, expected);
         }
         assert!(parse("float", "both").is_err());
+    }
+
+    #[test]
+    fn clear_computes_the_requested_sides_without_inheriting() {
+        assert_eq!(ComputedValues::initial().clear, Clear::None);
+        assert!(!L::Clear.inherited());
+        for (css, expected) in [
+            ("none", Clear::None),
+            ("left", Clear::Left),
+            ("right", Clear::Right),
+            ("BOTH", Clear::Both),
+        ] {
+            assert_eq!(compute(&parse("clear", css).unwrap()).clear, expected);
+        }
+        assert!(parse("clear", "left right").is_err());
     }
 
     #[test]
