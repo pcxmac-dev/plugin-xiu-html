@@ -830,6 +830,14 @@ impl TreeBuilder {
         }
     }
 
+    /// Scope is checked before generating implied end tags. Anything still between
+    /// the current node and the requested end tag is a separate parse error.
+    fn expect_current(&mut self, name: &str) {
+        if !self.current_is(&[name]) {
+            self.error("end tag closes elements left open");
+        }
+    }
+
     fn close_p(&mut self) {
         if self.in_scope(&["p"], Boundary::Button) {
             self.generate_implied_end_tags(Some("p"));
@@ -1209,6 +1217,21 @@ impl TreeBuilder {
         }
     }
 
+    fn check_open_body_elements(&mut self) {
+        if self.open.iter().any(|&id| {
+            let name = &self.doc.element(id).unwrap().name;
+            let local = name.local.as_str();
+            name.ns != Namespace::Html
+                || !(IMPLIED_END.contains(&local)
+                    || matches!(
+                        local,
+                        "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "body" | "html"
+                    ))
+        }) {
+            self.error("elements left open in body");
+        }
+    }
+
     fn in_body(&mut self, token: Token, switch: &mut Option<TokenizerState>) -> Step {
         match token {
             Token::Characters(text) => {
@@ -1240,18 +1263,7 @@ impl TreeBuilder {
                 return Step::Reprocess(Token::Eof);
             }
             Token::Eof => {
-                if self.open.iter().any(|&id| {
-                    let name = &self.doc.element(id).unwrap().name;
-                    let local = name.local.as_str();
-                    name.ns != Namespace::Html
-                        || !(IMPLIED_END.contains(&local)
-                            || matches!(
-                                local,
-                                "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "body" | "html"
-                            ))
-                }) {
-                    self.error("elements left open at end of file");
-                }
+                self.check_open_body_elements();
                 self.open = OpenElements::default();
             }
         }
@@ -1320,6 +1332,7 @@ impl TreeBuilder {
                 if let Some(i) = self.open.find_html(closes, Boundary::ListStart) {
                     let item = self.doc.element(self.open[i]).unwrap().name.local.clone();
                     self.generate_implied_end_tags(Some(&item));
+                    self.expect_current(&item);
                     self.pop_until(&[item.as_str()]);
                 }
                 self.close_p();
@@ -1528,6 +1541,7 @@ impl TreeBuilder {
                     self.error("body end tag without a body");
                     return Step::Done;
                 }
+                self.check_open_body_elements();
                 self.mode = InsertionMode::AfterBody;
                 if name == "html" {
                     return Step::Reprocess(Token::EndTag(tag));
@@ -1539,6 +1553,7 @@ impl TreeBuilder {
                     return Step::Done;
                 }
                 self.generate_implied_end_tags(None);
+                self.expect_current(n);
                 self.pop_until(&[n]);
             }
             "form" => {
@@ -1580,6 +1595,7 @@ impl TreeBuilder {
                     return Step::Done;
                 }
                 self.generate_implied_end_tags(Some(&name));
+                self.expect_current(&name);
                 self.pop_until(&[name.as_str()]);
             }
             n if HEADINGS.contains(&n) => {
@@ -1588,14 +1604,18 @@ impl TreeBuilder {
                     return Step::Done;
                 }
                 self.generate_implied_end_tags(None);
+                self.expect_current(&name);
                 self.pop_until(HEADINGS);
             }
             n if FORMATTING.contains(&n) => self.adopt_formatting(n),
             "applet" | "marquee" | "object" => {
                 if self.in_scope(&[name.as_str()], Boundary::Default) {
                     self.generate_implied_end_tags(None);
+                    self.expect_current(&name);
                     self.pop_until(&[name.as_str()]);
                     self.clear_formatting();
+                } else {
+                    self.error("object end tag without an open element");
                 }
             }
             "br" => {
@@ -1687,6 +1707,21 @@ mod tests {
     fn dump(html: &str) -> String {
         let url = Url::parse("file:///t.html").unwrap();
         parse_str(html, url, &ParseOptions::default()).document.dump()
+    }
+
+    #[test]
+    fn body_end_and_misnested_closing_tags_diagnose_remaining_open_elements() {
+        let url = Url::parse("about:blank").unwrap();
+        for (input, expected) in [
+            ("<div></body>", 1),
+            ("<p></body>", 0),
+            ("<div><b></div></b>", 2),
+            ("<ul><li><span><li></ul>", 1),
+            ("<h1></h2>", 1),
+        ] {
+            let result = parse_str(&format!("<!doctype html>{input}"), url.clone(), &Default::default());
+            assert_eq!(result.errors.len(), expected, "{input}");
+        }
     }
 
     #[test]
